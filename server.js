@@ -16,6 +16,7 @@ const lmeta = require('./lib/meta');
 const lqualify = require('./lib/qualify');
 const lcal = require('./lib/cal');
 const lbookingmeta = require('./lib/bookingmeta');
+const lbookingcode = require('./lib/bookingcode');
 const ltrackingtest = require('./lib/trackingtest');
 const lodooleads = require('./lib/odooleads');
 const lodoosignals = require('./lib/odoosignals');
@@ -623,6 +624,8 @@ app.post('/api/submit-lead', async (req, res) => {
 
   let calAccepted = false;
   let rescheduleUrl = null;
+  // The booking code for Pranamya's WhatsApp flow (Cal.com metadata booking_code + "Ref …" in the confirm message)
+  let bookingCode = lbookingcode.newCode();
   let bookingUid = null;
   let googleMeetUrl = null;
   let timedOut = false;
@@ -687,6 +690,8 @@ app.post('/api/submit-lead', async (req, res) => {
     if (existing) {
       calAccepted = true;
       bookingUid = existing.uid;
+      // A retry: the booking that exists keeps its own code (none on an older booking: no "Ref" line)
+      bookingCode = lbookingcode.isCode(existing.bookingCode) ? existing.bookingCode : '';
       rescheduleUrl = bookingUid ? `https://cal.com/reschedule/${encodeURIComponent(bookingUid)}` : null;
     } else {
       try {
@@ -713,7 +718,7 @@ app.post('/api/submit-lead', async (req, res) => {
             timeZone: bookingZone,
             language: 'en',
             // Hidden: the source data and flags (never in the notes, which the lead sees)
-            metadata: lbookingmeta.buildBookingMetadata({ body: req.body, req, nudgeRec, test, qualified, leadEventId, scheduleId }),
+            metadata: lbookingmeta.buildBookingMetadata({ body: req.body, req, nudgeRec, test, qualified, leadEventId, scheduleId, bookingCode }),
             responses: { name, email, notes }
           })
         });
@@ -790,6 +795,7 @@ app.post('/api/submit-lead', async (req, res) => {
     message: 'Lead captured successfully.',
     whatsappNumber: config.WHATSAPP_NUMBER,
     rescheduleUrl,
+    bookingCode,
     lead: { name, company, email, bookedSlot: bookedSlot || 'Pending calendar confirmation' }
   });
 

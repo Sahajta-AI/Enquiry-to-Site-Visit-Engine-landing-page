@@ -1099,7 +1099,7 @@ test('6.2 + 12 NEW_TRACKING off: the booking holds only test and qualified, and 
   process.env.NEW_TRACKING = 'off';
   try {
     await post('/api/submit-lead', bookingBody({ email: 'off@example.com' }));
-    assert.deepStrictEqual(Object.keys(calBookingPosts[0].metadata).sort(), ['qualified', 'test']);
+    assert.deepStrictEqual(Object.keys(calBookingPosts[0].metadata).sort(), ['booking_code', 'qualified', 'test'], 'booking_code is always saved (Pranamya\'s WhatsApp flow)');
   } finally { delete process.env.NEW_TRACKING; }
 });
 
@@ -1243,6 +1243,36 @@ test('26 Nov short notice: a time that is no longer open -> 409 "taken" ("pick a
   assert.deepStrictEqual(j.startsByDate['2026-11-30'], ['2026-11-30T04:30:00.000Z', '2026-11-30T09:10:00.000Z']);
   assert.strictEqual(j.noticeMinutes, 300);
   assert.ok(Math.abs(j.serverNow - Date.now()) < 5000);
+});
+
+test('29 Nov booking code: 5 characters without look-alikes, saved in Cal.com\'s metadata as booking_code and given to the page; every booking a new one; a same-time retry keeps the existing booking\'s code', async () => {
+  const bc = require(path.join(tmp, 'lib', 'bookingcode.js'));
+  const seen = new Set();
+  for (let i = 0; i < 2000; i++) {
+    const c = bc.newCode();
+    assert.match(c, /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{5}$/);
+    assert.ok(!/[01OIL]/.test(c));
+    seen.add(c);
+  }
+  assert.ok(seen.size > 1990, 'codes vary');
+
+  reset();
+  const r = await post('/api/submit-lead', bookingBody({ email: 'code1@skyline.in', whatsapp_number: '9811110010' }));
+  const j = await r.json();
+  assert.strictEqual(r.status, 200);
+  assert.ok(bc.isCode(j.bookingCode));
+  assert.strictEqual(calBookingPosts[0].metadata.booking_code, j.bookingCode, 'the same code on the page and in Cal.com');
+  const r2 = await post('/api/submit-lead', bookingBody({ email: 'code2@skyline.in', whatsapp_number: '9811110011' }));
+  assert.notStrictEqual((await r2.json()).bookingCode, j.bookingCode, 'a new booking gets a new code');
+
+  // A retry at the same time: the booking that exists answers with its own code
+  reset();
+  const b = bookingBody({ email: 'retry@skyline.in', whatsapp_number: '9811110012' });
+  calByEmail['retry@skyline.in'] = [{ uid: 'bk-retry', createdAt: new Date().toISOString(), start: require(path.join(tmp, 'lib', 'time.js')).zonedTimeToUtc(b.slotDate, 11, 0, 'Asia/Kolkata').toISOString(), status: 'accepted', metadata: { booking_code: 'UD7K2' } }];
+  const r3 = await post('/api/submit-lead', b);
+  assert.strictEqual(r3.status, 200);
+  assert.strictEqual((await r3.json()).bookingCode, 'UD7K2');
+  assert.strictEqual(calBookingPosts.length, 0, 'not booked twice');
 });
 
 test('27 Nov one upcoming call per person: the same email -> no new booking, "the details are in your email" (never the time or the reschedule link: anyone can type an email), one alert, nudges stopped', async () => {

@@ -1038,7 +1038,8 @@ document.addEventListener('DOMContentLoaded', () => {
       slotDate: payload.slotDate,
       slotTime: payload.slotTime,
       timezone: payload.timezone,
-      rescheduleUrl: (result && result.rescheduleUrl) || ''
+      rescheduleUrl: (result && result.rescheduleUrl) || '',
+      bookingCode: (result && result.bookingCode) || '' // "Ref …" on the WhatsApp confirm message
     };
     try { sessionStorage.setItem('sv_booked', JSON.stringify(booked)); } catch (err) {}
 

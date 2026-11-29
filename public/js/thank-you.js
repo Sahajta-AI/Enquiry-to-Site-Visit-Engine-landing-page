@@ -103,6 +103,9 @@
       var shortDay = dp.weekday.slice(0, 3) + ' ' + dp.day + ' ' + dp.month.slice(0, 3);
       confirmMessage = 'YES, confirming my Lead Conversion Clarity Call on ' + shortDay + ' at ' + time +
         (isIndia(booking.timezone) ? '' : ' ' + zone) + '.' + (first ? ' ' + first : '');
+      // The booking code as its own last line (Pranamya's WhatsApp flow matches the confirm to its booking by it;
+      // the start of the message stays exactly as it was: his system recognises the confirm by it)
+      if (/^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{5}$/.test(booking.bookingCode || '')) confirmMessage += '\nRef ' + booking.bookingCode;
       document.title = 'Your Lead Conversion Clarity Call | Sahajta AI';
     } else {
       // Pre-call page
