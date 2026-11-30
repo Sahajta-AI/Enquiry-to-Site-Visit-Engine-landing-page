@@ -27,7 +27,7 @@
 
   <link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/syne-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/css/main.css?v=2.10.6">
+  <link rel="stylesheet" href="/css/main.css?v=2.11.0">
 
   <!-- A nudge email's link is /?r={code}. Keep the code in session memory and take it out of the address
        BEFORE the Meta Pixel (and Clarity, once added) load, so neither records it. -->
@@ -130,7 +130,10 @@
         <div class="cta-box" id="cta-hero">
           <p class="cta-box-question">Ready to get more site visits from the leads you already pay for?</p>
           <div class="cta-actions">
-          <button type="button" class="btn-primary js-open-modal">Check if you qualify</button>
+          <div class="cta-main">
+            <button type="button" class="btn-primary btn-book js-open-modal">Book My Call Now!</button>
+            <p class="cta-fee">₹299 application fee · Comes off your first bill if we work together</p>
+          </div>
           <div class="client-faces">
             <span class="faces-row" aria-hidden="true">
               <picture><source srcset="/images/clients/ashok.webp?v=3" type="image/webp"><img src="/images/clients/ashok.jpg?v=3" alt="" width="40" height="40"></picture>
@@ -147,92 +150,65 @@
       </div>
     </section>
 
-    <!-- 5.4 ON THIS CALL, WE'LL -->
-    <section class="call-block" aria-labelledby="call-label">
-      <div class="container">
-        <p class="call-label" id="call-label">On your Lead Conversion Clarity Call, we’ll:</p>
-        <ul class="call-list">
-          <li><svg class="tick" width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10.5l4 4 8-9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Map your lead journey</span></li>
-          <li><svg class="tick" width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10.5l4 4 8-9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Find where leads go cold</span></li>
-          <li><svg class="tick" width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10.5l4 4 8-9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Build a plan to fix it</span></li>
-        </ul>
+    <!-- FEE SECTION (Fee flow 04): replaces "On your Lead Conversion Clarity Call, we'll:". Copy word for word from Notion. -->
+    <section class="fee-section" id="book" aria-labelledby="book-title">
+      <div class="container fee-inner">
+        <header class="fee-head">
+          <h2 class="section-title fee-title" id="book-title">Book your Lead Conversion Clarity Call</h2>
+          <p class="fee-lead">45 minutes with me. One goal: more site visits from the leads you already pay for. You’ll leave knowing where your leads go cold.</p>
+        </header>
+
+        <div class="fee-grid">
+          <div class="fee-card fee-card-call">
+            <h3 class="fee-card-title">On the call, we’ll:</h3>
+            <ul class="call-list">
+              <li><svg class="tick" width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10.5l4 4 8-9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Map your lead journey, from ad to site visit.</span></li>
+              <li><svg class="tick" width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10.5l4 4 8-9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Find where your leads go cold.</span></li>
+              <li><svg class="tick" width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10.5l4 4 8-9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Build a plan to fix it.</span></li>
+            </ul>
+            <p class="fee-fit">If it’s a fit, I’ll show you how we’d set up the Warm-Chain System for your project, and what it costs. If it’s not, I’ll tell you straight.</p>
+          </div>
+
+          <div class="fee-card fee-card-steps">
+            <h3 class="fee-card-title">How to book</h3>
+            <ol class="fee-steps">
+              <li><span class="fee-step-n" aria-hidden="true">1</span><span>Pay the ₹299 application fee to book your slot.</span></li>
+              <li><span class="fee-step-n" aria-hidden="true">2</span><span>Pick a time that suits you.</span></li>
+              <li><span class="fee-step-n" aria-hidden="true">3</span><span>Fill a short form with your company’s details.</span></li>
+              <li><span class="fee-step-n" aria-hidden="true">4</span><span>Confirm on WhatsApp that you’ll show up.</span></li>
+            </ol>
+          </div>
+        </div>
+
+        <div class="fee-why">
+          <h3 class="fee-card-title">Why ₹299?</h3>
+          <p>The Warm-Chain System we set up for you screens your leads. So your team talks to serious buyers first.</p>
+          <p>This fee does the same for me. It screens the developers who book, so I talk to serious ones first.</p>
+          <p>If we work together, the ₹299 comes off your first bill.</p>
+        </div>
+
+        <p class="fee-note"><strong>This is not a free consultation.</strong> The call shows you what to fix. The setup and the work are what you pay for once we start working together.</p>
+
+        <p class="fee-serious">Book only if you want this running soon. If you’re just looking around, this isn’t for you yet.</p>
+
+        <div class="fee-cta">
+          <button type="button" class="btn-primary btn-book js-open-modal">Book My Call Now!</button>
+          <p class="cta-fee">₹299 application fee · Comes off your first bill if we work together</p>
+        </div>
       </div>
     </section>
 
     <!-- 5.5 CLIENT VIDEOS -->
     <section class="section" id="testimonials">
       <div class="container">
-        <div class="video-head">
-          <h2 class="section-title">Clients who trust us to set up and manage their systems</h2>
-          <div class="video-nav" aria-label="Scroll client videos">
-            <button type="button" class="video-nav-btn" id="video-prev" aria-label="Previous video"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
-            <button type="button" class="video-nav-btn" id="video-next" aria-label="Next video"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
-          </div>
-        </div>
+        <h2 class="section-title">Clients who trust us to set up and manage their systems</h2>
 
-        <div class="video-grid" id="video-grid">
-          <article class="video-card">
-            <div class="video-wrapper">
-              <video preload="metadata" playsinline poster="/videos/rahul-jain.webp?v=2">
-                <source src="/videos/rahul-jain.mp4" type="video/mp4">
-              </video>
-              <button type="button" class="video-play-overlay" aria-label="Play video from Rahul Jain">
-                <span class="play-icon-badge"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></span>
-              </button>
-            </div>
-            <div class="video-author-meta">
-              <h3 class="video-author-name">Rahul Jain</h3>
-              <p class="video-author-title">CEO, Selona AI, London</p>
-            </div>
-          </article>
-
-          <article class="video-card">
-            <div class="video-wrapper">
-              <video preload="metadata" playsinline poster="/videos/ashok-vidyasagar.webp?v=2">
-                <source src="/videos/ashok-vidyasagar.mp4" type="video/mp4">
-              </video>
-              <button type="button" class="video-play-overlay" aria-label="Play video from Ashok Vidyasagar">
-                <span class="play-icon-badge"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></span>
-              </button>
-            </div>
-            <div class="video-author-meta">
-              <h3 class="video-author-name">Ashok Vidyasagar</h3>
-              <p class="video-author-title">CEO, Stratapilot, Bangalore</p>
-            </div>
-          </article>
-
-          <article class="video-card">
-            <div class="video-wrapper">
-              <video preload="metadata" playsinline poster="/videos/renuka.webp?v=2">
-                <source src="/videos/renuka.mp4" type="video/mp4">
-              </video>
-              <button type="button" class="video-play-overlay" aria-label="Play video from Renuka">
-                <span class="play-icon-badge"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></span>
-              </button>
-            </div>
-            <div class="video-author-meta">
-              <h3 class="video-author-name">Renuka</h3>
-              <p class="video-author-title">Founder and CEO, Aroverse, Bangalore</p>
-            </div>
-          </article>
-
-          <article class="video-card">
-            <div class="video-wrapper">
-              <video preload="metadata" playsinline poster="/videos/jashwant.webp?v=2">
-                <source src="/videos/jashwant.mp4" type="video/mp4">
-              </video>
-              <button type="button" class="video-play-overlay" aria-label="Play video from Jashwant">
-                <span class="play-icon-badge"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></span>
-              </button>
-            </div>
-            <div class="video-author-meta">
-              <h3 class="video-author-name">Jashwant</h3>
-              <p class="video-author-title">CEO, Hexpertify, Chennai</p>
-            </div>
-          </article>
-
-          <article class="video-card">
-            <div class="video-wrapper">
+        <!-- Fee flow 04: cards instead of the slider. Video, the client's own words from their video, name and role.
+             No stars. A result box (<div class="t-result"><strong>…</strong><span>…</span></div> before .t-person) only
+             with real numbers from Shubhang. -->
+        <div class="t-grid">
+          <article class="t-card">
+            <div class="video-wrapper t-video">
               <video preload="metadata" playsinline poster="/videos/lorenz.webp?v=2">
                 <source src="/videos/lorenz.mp4" type="video/mp4">
               </video>
@@ -240,15 +216,102 @@
                 <span class="play-icon-badge"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></span>
               </button>
             </div>
-            <div class="video-author-meta">
-              <h3 class="video-author-name">Lorenz Mier</h3>
-              <p class="video-author-title">CEO, Mind and Vitals, Belgium</p>
+            <div class="t-body">
+              <blockquote class="t-quote"><p>“They have built an automation for me that makes my workflow much easier.”</p></blockquote>
+              <div class="t-person">
+                <picture><source srcset="/images/clients/lorenz.webp?v=3" type="image/webp"><img src="/images/clients/lorenz.jpg?v=3" alt="" width="44" height="44" loading="lazy"></picture>
+                <div>
+                  <h3 class="t-name">Lorenz Mier</h3>
+                  <p class="t-role">CEO, Mind and Vitals, Belgium</p>
+                </div>
+              </div>
+            </div>
+          </article>
+          <article class="t-card">
+            <div class="video-wrapper t-video">
+              <video preload="metadata" playsinline poster="/videos/renuka.webp?v=2">
+                <source src="/videos/renuka.mp4" type="video/mp4">
+              </video>
+              <button type="button" class="video-play-overlay" aria-label="Play video from Renuka">
+                <span class="play-icon-badge"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></span>
+              </button>
+            </div>
+            <div class="t-body">
+              <blockquote class="t-quote"><p>“There’s a huge difference, because we have been able to make faster progress.”</p></blockquote>
+              <div class="t-person">
+                <picture><source srcset="/images/clients/renuka.webp?v=3" type="image/webp"><img src="/images/clients/renuka.jpg?v=3" alt="" width="44" height="44" loading="lazy"></picture>
+                <div>
+                  <h3 class="t-name">Renuka</h3>
+                  <p class="t-role">Founder and CEO, Aroverse, Bangalore</p>
+                </div>
+              </div>
+            </div>
+          </article>
+          <article class="t-card">
+            <div class="video-wrapper t-video">
+              <video preload="metadata" playsinline poster="/videos/jashwant.webp?v=2">
+                <source src="/videos/jashwant.mp4" type="video/mp4">
+              </video>
+              <button type="button" class="video-play-overlay" aria-label="Play video from Jashwant">
+                <span class="play-icon-badge"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></span>
+              </button>
+            </div>
+            <div class="t-body">
+              <blockquote class="t-quote"><p>“I just wanted to thank Shubhang and his team for this excellent work.”</p></blockquote>
+              <div class="t-person">
+                <picture><source srcset="/images/clients/jashwant.webp?v=3" type="image/webp"><img src="/images/clients/jashwant.jpg?v=3" alt="" width="44" height="44" loading="lazy"></picture>
+                <div>
+                  <h3 class="t-name">Jashwant</h3>
+                  <p class="t-role">CEO, Hexpertify, Chennai</p>
+                </div>
+              </div>
+            </div>
+          </article>
+          <article class="t-card">
+            <div class="video-wrapper t-video">
+              <video preload="metadata" playsinline poster="/videos/rahul-jain.webp?v=2">
+                <source src="/videos/rahul-jain.mp4" type="video/mp4">
+              </video>
+              <button type="button" class="video-play-overlay" aria-label="Play video from Rahul Jain">
+                <span class="play-icon-badge"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></span>
+              </button>
+            </div>
+            <div class="t-body">
+              <blockquote class="t-quote"><p>“You guys have very good work ethics, certainly, and that means a lot.”</p></blockquote>
+              <div class="t-person">
+                <picture><source srcset="/images/clients/rahul.webp?v=3" type="image/webp"><img src="/images/clients/rahul.jpg?v=3" alt="" width="44" height="44" loading="lazy"></picture>
+                <div>
+                  <h3 class="t-name">Rahul Jain</h3>
+                  <p class="t-role">CEO, Selona AI, London</p>
+                </div>
+              </div>
+            </div>
+          </article>
+          <article class="t-card">
+            <div class="video-wrapper t-video">
+              <video preload="metadata" playsinline poster="/videos/ashok-vidyasagar.webp?v=2">
+                <source src="/videos/ashok-vidyasagar.mp4" type="video/mp4">
+              </video>
+              <button type="button" class="video-play-overlay" aria-label="Play video from Ashok Vidyasagar">
+                <span class="play-icon-badge"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></span>
+              </button>
+            </div>
+            <div class="t-body">
+              <blockquote class="t-quote"><p>“I’m very, very happy with the output that he generated and the way he explained the entire back end to me.”</p></blockquote>
+              <div class="t-person">
+                <picture><source srcset="/images/clients/ashok.webp?v=3" type="image/webp"><img src="/images/clients/ashok.jpg?v=3" alt="" width="44" height="44" loading="lazy"></picture>
+                <div>
+                  <h3 class="t-name">Ashok Vidyasagar</h3>
+                  <p class="t-role">CEO, Stratapilot, Bangalore</p>
+                </div>
+              </div>
             </div>
           </article>
         </div>
 
         <div class="section-cta">
-          <button type="button" class="btn-primary js-open-modal">Check if you qualify</button>
+          <button type="button" class="btn-primary btn-book js-open-modal">Book My Call Now!</button>
+          <p class="cta-fee">₹299 application fee · Comes off your first bill if we work together</p>
         </div>
       </div>
     </section>
@@ -282,6 +345,18 @@
         <h2 class="section-title">Questions</h2>
 
         <div class="faq-list">
+          <details class="faq-item">
+            <summary><span>Can I get a refund?</span><span class="faq-icon" aria-hidden="true"></span></summary>
+            <p>No, the fee is non-refundable. If you miss your call, you get one new time. If I can’t hold it and we can’t agree a new time, you get your ₹299 back within 7 days.</p>
+          </details>
+          <details class="faq-item">
+            <summary><span>Is this a consultation?</span><span class="faq-icon" aria-hidden="true"></span></summary>
+            <p>No. We find where your leads go cold and what to fix. The setup and the work happen once we start working together.</p>
+          </details>
+          <details class="faq-item">
+            <summary><span>What if I’m not a fit?</span><span class="faq-icon" aria-hidden="true"></span></summary>
+            <p>I’ll tell you on the call, straight.</p>
+          </details>
           <details class="faq-item">
             <summary><span>Does this replace our sales team?</span><span class="faq-icon" aria-hidden="true"></span></summary>
             <p>No. We handle the first reply, the follow-up and the booking. Your team does the site visits and closes the sale.</p>
@@ -320,7 +395,8 @@
         <div class="final-box">
           <h2 class="final-title">Ready to get more site visits from the leads you already pay for?</h2>
           <p class="final-line">Every lead that waits is ad money you’ve already spent.</p>
-          <button type="button" class="btn-primary js-open-modal">Check if you qualify</button>
+          <button type="button" class="btn-primary btn-book js-open-modal">Book My Call Now!</button>
+          <p class="cta-fee">₹299 application fee · Comes off your first bill if we work together</p>
         </div>
       </div>
     </section>
@@ -343,6 +419,7 @@
         <li><a href="https://www.linkedin.com/company/sahajta-ai/" target="_blank" rel="noopener">LinkedIn</a></li>
         <li><a href="/privacy-policy">Privacy policy</a></li>
         <li><a href="/terms-and-conditions">Terms and conditions</a></li>
+        <li><a href="/refund-policy">Refund policy</a></li>
         <li><a href="/cookie-policy">Cookie policy</a></li>
         <li><a href="/disclaimer">Disclaimer</a></li>
         <li><a href="/support">Support and contact</a></li>
@@ -355,14 +432,15 @@
 
   <!-- 5.11 STICKY BUTTON (phones only) -->
   <div class="sticky-cta" id="sticky-cta" aria-hidden="true">
-    <button type="button" class="btn-primary js-open-modal" tabindex="-1">Check if you qualify</button>
+    <button type="button" class="btn-primary btn-book js-open-modal" tabindex="-1">Book My Call Now!</button>
+    <p class="cta-fee">₹299 application fee · Comes off your first bill if we work together</p>
   </div>
 
   <!-- ==========================================================================
        BOOKING FORM (question 1, question 2, details, time). The thank-you is the page at /thank-you.
        Visible words live in data attributes so they are easy to edit.
        ========================================================================== -->
-  <div class="modal-backdrop" id="intake-modal" data-clarity-mask="True" role="dialog" aria-modal="true" aria-label="Check if you qualify"
+  <div class="modal-backdrop" id="intake-modal" data-clarity-mask="True" role="dialog" aria-modal="true" aria-label="Book your Lead Conversion Clarity Call"
        data-msg-finding="Finding open times…"
        data-msg-none="No open times this month."
        data-msg-none-week="No open times in the next 7 days. We’ll WhatsApp you a time."
@@ -507,7 +585,7 @@
     </div>
   </div>
 
-  <script src="/js/sv-core.js?v=1.0.2" defer></script>
-  <script src="/js/app.js?v=2.10.6" defer></script>
+  <script src="/js/sv-core.js?v=1.0.3" defer></script>
+  <script src="/js/app.js?v=2.11.0" defer></script>
 </body>
 </html>

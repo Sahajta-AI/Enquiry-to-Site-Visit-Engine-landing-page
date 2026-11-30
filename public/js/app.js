@@ -102,7 +102,25 @@ document.addEventListener('DOMContentLoaded', () => {
   // 1. Modal toggle: reopening returns to the same screen
   let lastOpener = null;
 
+  // Razorpay's checkout script, loaded once, only when the pop-up first opens (Fee flow 04): nobody who never
+  // opens the pop-up downloads it, and it is ready by the time someone reaches the pay button
+  let razorpayLoading = null;
+  function loadRazorpay() {
+    if (window.Razorpay) return Promise.resolve(true);
+    if (razorpayLoading) return razorpayLoading;
+    razorpayLoading = new Promise((resolve) => {
+      const s = document.createElement('script');
+      s.src = 'https://checkout.razorpay.com/v1/checkout.js';
+      s.async = true;
+      s.onload = () => resolve(!!window.Razorpay);
+      s.onerror = () => { razorpayLoading = null; s.remove(); resolve(false); }; // tried again on the next open
+      document.head.appendChild(s);
+    });
+    return razorpayLoading;
+  }
+
   function openModal(opener) {
+    loadRazorpay();
     lastOpener = opener || document.activeElement;
     modalBackdrop.classList.add('active');
     document.body.classList.add('modal-open');
@@ -119,11 +137,11 @@ document.addEventListener('DOMContentLoaded', () => {
     updateStickyButton();
   }
 
-  // Where the button is: hero, videos, final or sticky
+  // Where the button is: hero, fee (the fee section), videos, final or sticky
   function buttonLocation(btn) {
     if (btn.closest('#sticky-cta')) return 'sticky';
     const sec = btn.closest('section');
-    const map = { hero: 'hero', testimonials: 'videos', final: 'final' };
+    const map = { hero: 'hero', book: 'fee', testimonials: 'videos', final: 'final' };
     return (sec && map[sec.id]) || 'page';
   }
 
@@ -1479,7 +1497,8 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // ---------- Hero size: the same look on every laptop ----------
-  // The "Check if you qualify" button always fits the first screen; the client faces under it may not (Shubhang, 18 Nov).
+  // The "Book My Call Now!" button and the fee line under it always fit the first screen; the client faces under them may not
+  // (Shubhang, 18 Nov; the fee line from Fee flow 04).
   // The hero is laid out once for the boss's Mac screen (REF_W x REF_H) and then zoomed as one piece to fit this
   // screen, so the text, video and button box keep the same sizes next to each other on every laptop
   // (an HP at 1920x1080 with Windows' 125% scaling showed a small video beside full-size text, 17 Nov).
@@ -1508,9 +1527,9 @@ document.addEventListener('DOMContentLoaded', () => {
         inner.style.setProperty('--hero-w', w + 'px');
         const top = heroTop + panel.getBoundingClientRect().top - hero.getBoundingClientRect().top;
         const gap = parseFloat(getComputedStyle(box).marginTop) || 0;
-        // What must fit is the box down to the "Check if you qualify" button; the client faces under it may go below
-        const btn = box.querySelector('.btn-primary');
-        const need = btn ? btn.getBoundingClientRect().bottom - box.getBoundingClientRect().top + 12 : box.offsetHeight;
+        // What must fit is the box down to the fee line under the button; the client faces under it may go below
+        const last = box.querySelector('.cta-fee') || box.querySelector('.btn-primary');
+        const need = last ? last.getBoundingClientRect().bottom - box.getBoundingClientRect().top + 12 : box.offsetHeight;
         const height = window.innerHeight / s - top - gap - need - BOTTOM;
         w = Math.max(MIN, Math.min(room, Math.floor(height * 16 / 9)));
       }
@@ -1525,26 +1544,6 @@ document.addEventListener('DOMContentLoaded', () => {
     window.addEventListener('resize', later);
     window.addEventListener('load', fit, { once: true });
   })();
-
-  // Video carousel arrows
-  const videoGrid = document.getElementById('video-grid');
-  const videoPrev = document.getElementById('video-prev');
-  const videoNext = document.getElementById('video-next');
-  if (videoGrid && videoPrev && videoNext) {
-    const step = () => {
-      const card = videoGrid.querySelector('.video-card');
-      return card ? card.offsetWidth + 24 : 320;
-    };
-    const syncNav = () => {
-      videoPrev.disabled = videoGrid.scrollLeft <= 4;
-      videoNext.disabled = videoGrid.scrollLeft + videoGrid.clientWidth >= videoGrid.scrollWidth - 4;
-    };
-    videoPrev.addEventListener('click', () => videoGrid.scrollBy({ left: -step(), behavior: 'smooth' }));
-    videoNext.addEventListener('click', () => videoGrid.scrollBy({ left: step(), behavior: 'smooth' }));
-    videoGrid.addEventListener('scroll', syncNav, { passive: true });
-    window.addEventListener('resize', syncNav);
-    syncNav();
-  }
 
   // Sticky button (phones): shows whenever no page button is on screen, the footer is off screen and the form is closed
   const stickyCta = document.getElementById('sticky-cta');

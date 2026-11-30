@@ -61,6 +61,27 @@ The **Enquiry-to-Site-Visit Engine** is an end-to-end conversion funnel built fo
 
 ---
 
+## ↩️ Switching back to the free call (no ₹299 fee)
+
+The fee flow is built on the `fee-flow` branch. The last free-call version (no fee) is the git tag **`free-call-v1`**
+(commit `e88f6c4`, live on warmchain.sahajta.com on 30 Nov 2026). There is no on/off switch in the code: the tag is the switch.
+
+To go back to the free call:
+
+1. **Vercel:** Project → Deployments, find the production deployment of commit `e88f6c4` (tag `free-call-v1`) and use
+   **Instant Rollback** (or "Promote to Production"). If it is no longer listed, deploy the tag:
+   `git checkout free-call-v1` and redeploy that commit to production.
+2. **Cal.com:** set the Lead Conversion Clarity Call event back to **public** (the fee flow hides it so nobody can book
+   around the payment).
+3. **Razorpay:** Dashboard → Settings → Webhooks → **pause** (disable) the webhook to our site, so no payment events
+   reach the free-call version.
+4. Check warmchain.sahajta.com: the buttons say "Check if you qualify" and a test booking goes through without payment.
+
+To go forward again: promote the latest `fee-flow`/`main` production deployment, make the Cal.com event hidden again,
+and turn the Razorpay webhook back on.
+
+---
+
 ## 🛡️ License & Contact
 
 Developed for **Sahajta AI Solution Pvt Ltd**. All rights reserved.
