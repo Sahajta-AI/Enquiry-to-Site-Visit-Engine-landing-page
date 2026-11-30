@@ -85,15 +85,32 @@
   // ---------- One event ----------
   var BROWSER_ONLY = {
     PageView: ['standard', {}],
-    ViewContent: ['standard', { content_name: 'Sales video' }],
-    VideoProgress: ['custom', { percent: 25 }],
-    BookCallClick: ['custom', { location: 'hero' }],
-    FormStart: ['custom', {}],
-    FormStep: ['custom', { step: 1 }],
+    VSLStart: ['custom', {}],
+    VSLProgress: ['custom', { percent: 25 }],
+    TestimonialPlay: ['custom', { name: 'Test' }],
+    BookMyCallClick: ['custom', { location: 'hero' }],
+    PopupOpen: ['custom', {}],
     CalendarView: ['custom', {}],
-    TestimonialPlay: ['custom', { name: 'Test' }]
+    FollowUpPayClick: ['custom', {}],
+    FollowUpSlotClick: ['custom', {}]
   };
-  var BOTH = { Lead: 'Lead Conversion Clarity Call form', Schedule: 'Lead Conversion Clarity Call' };
+  // Browser + server with one event ID: [standard or custom, params, the ID's ending]
+  var BOTH = {
+    Lead: ['standard', { content_name: 'Step 1: details' }, ''],
+    InitiateCheckout: ['standard', { value: 299, currency: 'INR' }, '-checkout'],
+    PaymentFailed: ['custom', {}, '-fail-1'],
+    Purchase: ['standard', { value: 299, currency: 'INR', content_name: 'Application fee' }, '-pay'],
+    Schedule: ['standard', { content_name: 'Clarity Call booked' }, ''],
+    CompanyFormDone: ['custom', {}, '-company']
+  };
+
+  async function sendBoth(name, base) {
+    var target = 'Sandbox (' + pixelId + ')';
+    var d = BOTH[name];
+    var id = base + d[2];
+    var br = browserSend(d[0], name, d[1], id);
+    logEvent(name, id, target, br, await serverSend(name, id, 'sandbox'));
+  }
 
   async function runEvent(name) {
     var id = uuid();
@@ -102,25 +119,19 @@
       var b = browserSend(BROWSER_ONLY[name][0], name, BROWSER_ONLY[name][1], name === 'PageView' ? undefined : id);
       logEvent(name, name === 'PageView' ? '-' : id, target, b, 'not sent (browser only)');
     } else if (BOTH[name]) {
-      var br = browserSend('standard', name, { content_name: BOTH[name] }, id);
-      var sv = await serverSend(name, id, 'sandbox');
-      logEvent(name, id, target, br, sv);
-    } else if (name === 'QualifiedAfterCall' || name === 'Purchase') {
-      var suffix = name === 'Purchase' ? '-won' : '-qualified';
+      await sendBoth(name, id);
+    } else if (name === 'QualifiedAfterCall' || name === 'DealClosed') {
+      var suffix = name === 'DealClosed' ? '-won' : '-qualified';
       logEvent(name, id + suffix, target, 'not sent (server only)', await serverSend(name, id, 'sandbox'));
-    } else if (name === 'QualifiedBooking') {
-      logEvent(name, id + '-q', target, 'not sent (server only)', await serverSend(name, id + '-q', 'sandbox'));
     }
   }
 
   async function journey() {
     log('--- Full journey (dummy lead: Test Lead) ---');
     await runEvent('PageView');
-    var leadId = uuid(), schedId = uuid();
-    var target = 'Sandbox (' + pixelId + ')';
-    logEvent('Lead', leadId, target, browserSend('standard', 'Lead', { content_name: BOTH.Lead }, leadId), await serverSend('Lead', leadId, 'sandbox'));
-    logEvent('Schedule', schedId, target, browserSend('standard', 'Schedule', { content_name: BOTH.Schedule }, schedId), await serverSend('Schedule', schedId, 'sandbox'));
-    logEvent('QualifiedBooking', schedId + '-q', target, 'not sent (server only)', await serverSend('QualifiedBooking', schedId + '-q', 'sandbox'));
+    var leadId = uuid();
+    for (var i = 0; i < 4; i++) await sendBoth(['Lead', 'InitiateCheckout', 'Purchase', 'CompanyFormDone'][i], leadId);
+    await sendBoth('Schedule', uuid());
     log('--- End of journey ---');
   }
 

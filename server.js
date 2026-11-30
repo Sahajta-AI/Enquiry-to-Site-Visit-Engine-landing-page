@@ -21,6 +21,7 @@ const ltrackingtest = require('./lib/trackingtest');
 const lodooleads = require('./lib/odooleads');
 const lodoosignals = require('./lib/odoosignals');
 const lemailcheck = require('./lib/emailcheck');
+const lpayments = require('./lib/payments');
 
 // Load environment variables from .env if present
 const envPath = path.join(__dirname, '.env');
@@ -177,9 +178,8 @@ function getLatestConfig() {
 // No Cal.com booking link: bookings come only through our form.
 app.get('/api/config', async (req, res) => {
   const config = getLatestConfig();
-  const calBookingPage = await lcal.bookingPagePath({ maxWaitMs: 1000 }).catch(() => ''); // never holds the page up
+  // No Cal.com booking page (Fee flow 06 point 7): rescheduling uses our own picker, and nobody books around the payment
   res.json({
-    calBookingPage,
     metaPixelId: lcfg.pixelId(),
     pixelKind: lcfg.isProduction() ? 'live' : 'sandbox',
     clarityId: lcfg.clarityId(),
@@ -315,6 +315,7 @@ app.post('/api/cal-webhook', async (req, res) => {
       try { await lwebhook.queueMoved(out.movedUid, out.dueAt); } catch (err) { console.error('❌ [/api/cal-webhook moved email]:', logsafe.safe(err.message)); }
     }
     try { await lodooleads.onWebhook(req.body); } catch (err) { console.error('❌ [/api/cal-webhook Odoo]:', logsafe.safe(err.message)); }
+    await lpayments.onCalWebhook(req.body); // an unpaid booking is flagged; a paid call we cancel can book again (never throws)
   });
 });
 
@@ -536,8 +537,96 @@ function formatNotesPhone(raw) {
 // Backend and Tracking Brief: checks (7.1, 7.2), Schedule and QualifiedBooking from the server (5.3, 5.5),
 // the source data on the booking (6), the test flag (7.3) and the alerts (7.4). Reply first, then the rest (part 4).
 const BOOKING_ERROR = 'The booking could not be made. Please pick a time again.';
-// The email can't receive mail (our check, or Cal.com's): the page reopens the email field and keeps the picked time
-const EMAIL_ERROR = 'We couldn’t book with this email address. Please check it and try again. Your time is kept.';
+
+// ---------------------------------------------------------------------------
+// The ₹299 application fee (Fee flow 05 to 07). The server alone decides that someone paid.
+// ---------------------------------------------------------------------------
+
+// Step 1's "Pay ₹299 and pick a time": after /api/lead, a Razorpay order (or straight to step 2 for an unused payment)
+app.post('/api/pay/order', async (req, res) => {
+  if (!lleads.originAllowed(req)) return res.status(403).json({ ok: false, code: 'origin' });
+  try {
+    const out = await lpayments.createOrder(req.body || {}, req);
+    res.status(out.status).json(out.body);
+  } catch (err) {
+    console.error('❌ [/api/pay/order]:', logsafe.safe(err.message));
+    res.status(503).json({ ok: false, code: 'unavailable' });
+  }
+});
+
+// Checkout said it went through: check the signature and ask Razorpay
+app.post('/api/pay/verify', async (req, res) => {
+  if (!lleads.originAllowed(req)) return res.status(403).json({ ok: false, code: 'origin' });
+  try {
+    const out = await lpayments.verify(req.body || {});
+    res.status(out.status).json(out.body);
+  } catch (err) {
+    console.error('❌ [/api/pay/verify]:', logsafe.safe(err.message));
+    res.status(200).json({ ok: true, status: 'pending' }); // the page keeps asking /api/pay/status
+  }
+});
+
+// Checkout said it failed, or it was closed (PaymentFailed's number comes from here)
+app.post('/api/pay/failed', async (req, res) => {
+  if (!lleads.originAllowed(req)) return res.status(403).json({ ok: false });
+  try {
+    const out = await lpayments.reportFailure(req.body || {});
+    res.status(out.status).json(out.body);
+  } catch (err) {
+    console.error('❌ [/api/pay/failed]:', logsafe.safe(err.message));
+    res.status(200).json({ ok: false });
+  }
+});
+
+// created | pending | paid | failed | refunded | none, and whether the payment has booked
+app.get('/api/pay/status', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    res.json(await lpayments.status(req.query || {}));
+  } catch (err) {
+    console.error('❌ [/api/pay/status]:', logsafe.safe(err.message));
+    res.status(503).json({ ok: false });
+  }
+});
+
+// Razorpay's redirect mode (Facebook/Instagram's in-app browser): a cross-site form POST, so no Origin check
+app.post('/api/pay/callback', async (req, res) => {
+  let to = lcfg.siteUrl() + '/';
+  try { to = await lpayments.callback(req.body || {}); } catch (err) { console.error('❌ [/api/pay/callback]:', logsafe.safe(err.message)); }
+  res.redirect(302, to);
+});
+
+// The "Pick your time" link (/?p=code): only the first name goes back
+app.post('/api/pay/resume', async (req, res) => {
+  if (!lleads.originAllowed(req)) return res.status(403).json({ ok: false });
+  try {
+    const r = await lpayments.lookupPayCode(req.body && req.body.code);
+    res.json(r ? { ok: true, firstName: r.firstName } : { ok: false });
+  } catch (err) {
+    res.json({ ok: false });
+  }
+});
+
+// Step 3: company details, after the booking (skipping it keeps the booking)
+app.post('/api/company-details', async (req, res) => {
+  if (!lleads.originAllowed(req)) return res.status(403).json({ ok: false, code: 'origin' });
+  try {
+    const out = await lpayments.saveCompany(req.body || {}, req);
+    res.status(out.status).json(out.body);
+  } catch (err) {
+    console.error('❌ [/api/company-details]:', logsafe.safe(err.message));
+    res.status(503).json({ ok: false, code: 'store' });
+  }
+});
+
+// Razorpay's webhook (Fee flow 07): payment.captured, payment.failed, order.paid, refund.processed
+app.post('/api/razorpay-webhook', async (req, res) => {
+  const out = await lpayments.webhook(req.rawBody || '', req.headers, req.body).catch(err => {
+    console.error('❌ [/api/razorpay-webhook]:', logsafe.safe(err.message));
+    return { status: 500, result: 'error' };
+  });
+  res.status(out.status).json({ ok: out.status === 200, result: out.result });
+});
 
 // The email check before the open times show (lib/emailcheck.js). It never blocks on its own failure: any error
 // answers ok, so the page goes on as before.
@@ -557,6 +646,7 @@ app.post('/api/submit-lead', async (req, res) => {
   const fail = (status, code, msg) => res.status(status).json({ success: false, ok: false, code, error: msg || BOOKING_ERROR });
 
   // A booking from a nudge's link: the browser sends only resume_code and the time. The details come from the store.
+  // (Fee flow 06 point 8: only with an unused payment, checked below.)
   const resumeCode = typeof req.body.resume_code === 'string' ? req.body.resume_code : '';
   let nudgeRec = null;
   if (resumeCode) {
@@ -581,21 +671,40 @@ app.post('/api/submit-lead', async (req, res) => {
     });
   }
 
+  // Fee flow 06 point 5: a booking needs a payment that is paid and not used yet, found by this visit's
+  // lead_event_id (or the "Pick your time" link's code). The name, email and number come from the payment's record,
+  // never from this request. Checked before anything else touches Cal.com.
+  const payCode = typeof req.body.pay_code === 'string' ? req.body.pay_code : '';
+  const paid = await lpayments.paidFor({ leadEventId: nudgeRec ? nudgeRec.leadEventId : req.body.lead_event_id, payCode }).catch(() => ({ error: 'not-paid' }));
+  if (paid.error === 'used') {
+    const b = paid.rec.booking || {};
+    // A retry for the same time gets that booking back; any other time: one call per payment
+    if (b.slotDate === req.body.slotDate && b.slotTime === req.body.slotTime) {
+      return res.status(200).json({ success: true, ok: true, test: !!paid.rec.test, whatsappNumber: config.WHATSAPP_NUMBER, rescheduleUrl: b.rescheduleUrl || null, bookingCode: b.bookingCode || '', lead: { name: paid.rec.name } });
+    }
+    return res.status(409).json({ success: false, ok: false, code: 'already-booked', error: 'You already have a call booked. The details are in your email.', existing: null, whatsappNumber: config.WHATSAPP_NUMBER });
+  }
+  if (paid.error) return fail(402, 'not-paid', 'Please pay the application fee first.');
+  const payId = paid.id;
+  const payRec = paid.rec;
+  req.body = Object.assign({}, req.body, {
+    name: payRec.name, email: payRec.email, whatsapp_number: payRec.phone,
+    // the pop-up has no questions any more; a nudge's link still carries the old visit's answers
+    company: (nudgeRec && nudgeRec.lead.company) || '', q1_situation: (nudgeRec && nudgeRec.lead.q1_situation) || '', q2_urgency: (nudgeRec && nudgeRec.lead.q2_urgency) || '',
+    timezone: ltime.isValidTimeZone(req.body.timezone) ? req.body.timezone : payRec.timezone
+  });
+  // Two tabs booking with one payment at once: one goes ahead. Released when the reply goes, unless the payment was used.
+  if (!(await lpayments.claimBooking(payId).catch(() => true))) return fail(409, 'busy', BOOKING_ERROR);
+  let payUsed = false;
+  res.once('finish', () => { if (!payUsed) lpayments.releaseBooking(payId); });
+
   const {
     q1_situation, q2_urgency, name, company, email, whatsapp_number, bookedSlot, timezone, slotDate, slotTime
   } = req.body;
   const pickedTime = `${slotDate || '?'} ${slotTime || '?'}`;
   const detailsText = `Name: ${name}\nCompany: ${company}\nEmail: ${email}\nWhatsApp: ${whatsapp_number}\nTime they picked: ${pickedTime}`;
 
-  // 7.1 The server checks every input again (a nudge's saved details were checked when /api/lead kept them)
-  if (!nudgeRec && !lleads.validateDetails(req.body).ok) return fail(400, 'invalid', 'Please check your details and try again.');
-
-  // 7.2 Bots: a filled trap, or a form sent in under 3 seconds. The normal booking error, and an alert in case it was a real person.
-  if (!nudgeRec && (req.body.hp_note || !(Number(req.body.form_ms) >= 3000))) {
-    lafter.after(() => lalerts.rateLimited('bot-refused', 30 * 60, 'A booking was refused as a bot',
-      `A booking was refused by the spam checks (trap field or form sent too fast), in case it was a real person.\n\n${detailsText}`, { backup: false }));
-    return fail(502, 'booking');
-  }
+  // 7.1 and 7.2: the details were checked, and the bot checks run, when the order was made; a payment proves a person
 
   // 7.1 The time: in the future, and no more than 8 days ahead (Cal.com applies its own notice and window)
   const bookingZone = ltime.isValidTimeZone(timezone) ? timezone : 'Asia/Kolkata';
@@ -617,7 +726,7 @@ app.post('/api/submit-lead', async (req, res) => {
   const test = lcfg.isTest(email);
   const qualified = lqualify.isQualified(q1_situation, q2_urgency);
   const scheduleId = /^[0-9a-f-]{36}$/i.test(String(req.body.schedule_event_id || '')) ? req.body.schedule_event_id : crypto.randomUUID();
-  const leadEventId = nudgeRec ? nudgeRec.leadEventId : String(req.body.lead_event_id || '');
+  const leadEventId = nudgeRec ? nudgeRec.leadEventId : (payCode ? payId : String(req.body.lead_event_id || ''));
   const savedLead = (nudgeRec && nudgeRec.lead) || {};
   // From a nudge's link, each saved ad detail this visit lacks is reused, one by one; this visit's own details win
   // (the same merge as the booking metadata, lib/bookingmeta.js)
@@ -643,15 +752,7 @@ app.post('/api/submit-lead', async (req, res) => {
     return fail(503, 'booking');
   }
 
-  // The email's domain can't take mail: Cal.com would refuse it. Ask for the email again, keeping the time
-  // (the page checks first; this catches an old page or a skipped check). Only a definite "no domain" stops it.
-  if (!nudgeRec) {
-    const st = await lemailcheck.domainStatus(String(email).split('@').pop(), { timeoutMs: 1500 }).catch(() => 'unsure');
-    if (st === 'none') {
-      console.warn('⚠️ [Booking]: the email domain takes no mail, asked to fix it');
-      return fail(400, 'email', EMAIL_ERROR);
-    }
-  }
+  // No email domain check here: after paying the email can't be changed on the page (Cal.com's own refusal is alerted below)
 
   let calRefusal = '';
   // They already have an upcoming call: no new booking, no email, no reminders; they see their call instead.
@@ -700,12 +801,11 @@ app.post('/api/submit-lead', async (req, res) => {
     } else {
       try {
         // Booking notes: four labelled lines, so Cal.com's invite shows them clearly. A test starts with "TEST BOOKING".
+        // Fee flow: the company and the rest come after the booking (step 3, into Odoo)
         const notes = [
           ...(test ? ['TEST BOOKING'] : []),
-          `Company or project: ${company}`,
           `WhatsApp: ${formatNotesPhone(whatsapp_number)}`,
-          `What’s happening right now: ${q1_situation || 'N/A'}`,
-          `When they’d want it running: ${q2_urgency || 'N/A'}`
+          'Application fee: paid'
         ].join('\n');
 
         const calRes = await fetch('https://api.cal.com/v2/bookings', {
@@ -722,7 +822,7 @@ app.post('/api/submit-lead', async (req, res) => {
             timeZone: bookingZone,
             language: 'en',
             // Hidden: the source data and flags (never in the notes, which the lead sees)
-            metadata: lbookingmeta.buildBookingMetadata({ body: req.body, req, nudgeRec, test, qualified, leadEventId, scheduleId, bookingCode }),
+            metadata: lbookingmeta.buildBookingMetadata({ body: req.body, req, nudgeRec, test, qualified, leadEventId, scheduleId, bookingCode, paid: true }),
             responses: { name, email, notes }
           })
         });
@@ -770,14 +870,26 @@ app.post('/api/submit-lead', async (req, res) => {
         }
       }
       // Refused because of the email (Cal.com's deliverability check): the page asks them to fix it, time kept
-      const emailRefused = !nudgeRec && !timedOut && isEmailRefusal(calRefusal);
-      lafter.after(() => lalerts.send('A booking could not be made',
-        `Cal.com ${timedOut ? 'did not answer in time' : 'refused'} a booking.${calRefusal ? ` Cal.com said: ${calRefusal}.` : ''}` +
-        (emailRefused ? ' They were asked to fix their email and book again; if they don’t, WhatsApp them.' : ' Please reach out to this person.') +
+      // They have paid: the page keeps them on step 2 to try again, and Shubhang is told (Fee flow 06 edge cases)
+      const emailRefused = !timedOut && isEmailRefusal(calRefusal);
+      lafter.after(() => lalerts.send('A paid booking could not be made',
+        `Cal.com ${timedOut ? 'did not answer in time' : 'refused'} a booking from someone who has PAID the fee.${calRefusal ? ` Cal.com said: ${calRefusal}.` : ''}` +
+        (emailRefused ? ' Cal.com refused their email: please WhatsApp them to get a working email and book them by hand.' : ' They can try again; if they don’t, WhatsApp them.') +
         `\n\n${detailsText}`,
         `refused:${String(email).toLowerCase()}:${pickedTime}`, { backup: false }));
-      return emailRefused ? fail(400, 'email', EMAIL_ERROR) : fail(502, 'booking');
+      return fail(502, 'booking');
     }
+  }
+
+  // The payment is used by this booking (a retry for the same time gets it back; any other booking needs a new payment)
+  try {
+    await lpayments.useForBooking(payId, { uid: bookingUid, slotDate, slotTime, rescheduleUrl, bookingCode, start: startDt.toISOString() });
+    payUsed = true;
+  } catch (useErr) {
+    console.error('⚠️ [Payment not marked used]:', logsafe.safe(useErr.message));
+    lafter.after(() => lalerts.send('A payment was not marked as used',
+      `A paid booking was made, but its payment could not be marked as used, so it could book a second call. Please check.\n\n${detailsText}`,
+      'payuse:' + payId, { backup: false }));
   }
 
   // Nobody who booked gets a "Didn't book" email or a nudge; a used code stays used
@@ -809,19 +921,12 @@ app.post('/api/submit-lead', async (req, res) => {
 
     // The CRM (Odoo) is handled by the Odoo Brief's code: the lead at /api/lead, the booking through the Cal.com webhook
 
-    // Meta, from the server: Schedule with the browser's shared event ID, then QualifiedBooking (once per booking)
+    // Meta, from the server: Schedule with the browser's shared event ID (Fee flow 08: QualifiedBooking is gone)
     tasks.push((async () => {
       const common = {
         req, person: { name, email, phone: whatsapp_number }, sourceUrl: pageUrl, fbp, fbc, test
       };
-      await lmeta.send(Object.assign({ eventName: 'Schedule', eventId: scheduleId, customName: 'Lead Conversion Clarity Call' }, common));
-      if (qualified) {
-        const key = 'qb:' + (bookingUid || scheduleId);
-        if (!(await lstore.get(key))) {
-          const r = await lmeta.send(Object.assign({ eventName: 'QualifiedBooking', eventId: scheduleId + '-q', customName: 'Lead Conversion Clarity Call' }, common));
-          if (r.ok && !r.skipped) await lstore.set(key, { at: Date.now() }, { ttl: 90 * 86400 });
-        }
-      }
+      await lmeta.send(Object.assign({ eventName: 'Schedule', eventId: scheduleId, customName: 'Clarity Call booked' }, common));
     })().catch(err => console.error('⚠️ [Meta send error]:', logsafe.safe(err.message))));
 
     await Promise.allSettled(tasks);

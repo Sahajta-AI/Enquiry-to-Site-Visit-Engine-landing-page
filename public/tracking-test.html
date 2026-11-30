@@ -52,32 +52,36 @@
 
     <div id="sandbox-panel">
       <h2>Events (Sandbox)</h2>
-      <p class="muted">Lead and Schedule go from the browser and the server with one event ID. QualifiedBooking is server only. The rest are browser only.</p>
+      <p class="muted">Fee flow 08: these go from the browser and the server with one event ID (the ID's ending as in the event list).</p>
       <div class="row" id="events">
         <button type="button" data-ev="PageView">PageView</button>
         <button type="button" data-ev="Lead">Lead</button>
+        <button type="button" data-ev="InitiateCheckout">InitiateCheckout</button>
+        <button type="button" data-ev="PaymentFailed">PaymentFailed</button>
+        <button type="button" data-ev="Purchase">Purchase (₹299)</button>
         <button type="button" data-ev="Schedule">Schedule</button>
-        <button type="button" data-ev="QualifiedBooking">QualifiedBooking (server)</button>
+        <button type="button" data-ev="CompanyFormDone">CompanyFormDone</button>
       </div>
-      <p class="muted" style="margin-top:14px">After the call (server only, dummy lead, Purchase value 1):</p>
+      <p class="muted" style="margin-top:14px">After the call (server only, dummy lead, DealClosed value 1):</p>
       <div class="row" id="odoo-events">
         <button type="button" data-ev="QualifiedAfterCall">QualifiedAfterCall</button>
-        <button type="button" data-ev="Purchase">Purchase</button>
+        <button type="button" data-ev="DealClosed">DealClosed</button>
         <button type="button" class="secondary" id="odoo-check">Check Odoo now (tests)</button>
       </div>
       <p class="muted" id="odoo-last"></p>
-      <p class="muted" style="margin-top:14px">New events (browser only):</p>
+      <p class="muted" style="margin-top:14px">Browser only:</p>
       <div class="row" id="new-events">
-        <button type="button" class="secondary" data-ev="ViewContent">ViewContent</button>
-        <button type="button" class="secondary" data-ev="VideoProgress">VideoProgress</button>
-        <button type="button" class="secondary" data-ev="BookCallClick">BookCallClick</button>
-        <button type="button" class="secondary" data-ev="FormStart">FormStart</button>
-        <button type="button" class="secondary" data-ev="FormStep">FormStep</button>
-        <button type="button" class="secondary" data-ev="CalendarView">CalendarView</button>
+        <button type="button" class="secondary" data-ev="VSLStart">VSLStart</button>
+        <button type="button" class="secondary" data-ev="VSLProgress">VSLProgress</button>
         <button type="button" class="secondary" data-ev="TestimonialPlay">TestimonialPlay</button>
+        <button type="button" class="secondary" data-ev="BookMyCallClick">BookMyCallClick</button>
+        <button type="button" class="secondary" data-ev="PopupOpen">PopupOpen</button>
+        <button type="button" class="secondary" data-ev="CalendarView">CalendarView</button>
+        <button type="button" class="secondary" data-ev="FollowUpPayClick">FollowUpPayClick</button>
+        <button type="button" class="secondary" data-ev="FollowUpSlotClick">FollowUpSlotClick</button>
       </div>
       <h2>Full journey</h2>
-      <p class="muted">PageView, then Lead, then Schedule and QualifiedBooking, with a dummy lead (Test Lead). No Cal.com booking.</p>
+      <p class="muted">PageView, Lead, InitiateCheckout, Purchase, Schedule and CompanyFormDone, with a dummy lead (Test Lead). No payment and no Cal.com booking.</p>
       <div class="row"><button type="button" id="journey">Run the full journey</button></div>
     </div>
 

@@ -604,7 +604,7 @@ async function seedBooked(email) {
 }
 const run = async (tests) => (await post('/api/tracking-test', { action: 'odoo-check' }, { 'x-test-password': 'tp-secret' })).json();
 
-test('6 Check Odoo now (tests): Qualified sends QualifiedAfterCall once to the Sandbox; Deal Closed sends Purchase; revenue 0 sends none and emails', async () => {
+test('6 Check Odoo now (tests): Qualified sends QualifiedAfterCall once to the Sandbox; Deal Closed sends DealClosed (Fee flow 08, was Purchase); revenue 0 sends none and emails', async () => {
   reset();
   process.env.NEW_TRACKING = 'on';
   const l = await seedBooked('sig@example.com');
@@ -639,10 +639,24 @@ test('6 Check Odoo now (tests): Qualified sends QualifiedAfterCall once to the S
   const r3 = await run();
   assert.strictEqual(metaCalls.length, 2, JSON.stringify(r3));
   const p = metaCalls[1].event;
-  assert.strictEqual(p.event_name, 'Purchase');
+  assert.strictEqual(p.event_name, 'DealClosed');
   assert.strictEqual(p.event_id, 'lead-xyz-won');
   assert.deepStrictEqual(p.custom_data, { value: 1, currency: 'INR', content_name: 'Enquiry-to-Site-Visit Engine' });
-  assert.ok(notesOf(l.id).includes('Sent to Meta: Purchase ₹1'));
+  assert.ok(notesOf(l.id).includes('Sent to Meta: DealClosed ₹1'));
+  await run();
+  assert.strictEqual(metaCalls.length, 2, 'sent once');
+});
+
+test('Fee flow 08: a won lead already sent under the old name (Purchase) is never sent again as DealClosed', async () => {
+  reset();
+  process.env.NEW_TRACKING = 'on';
+  const l = await seedBooked('oldwon@example.com');
+  l.expected_revenue = 5;
+  await odoo.call('crm.lead', 'write', { ids: [l.id], vals: { stage_id: STAGES['Deal Closed'] } });
+  await store.set(`odoosent:${l.id}:QualifiedAfterCall`, { leadId: l.id, event: 'QualifiedAfterCall' });
+  await store.set(`odoosent:${l.id}:Purchase`, { leadId: l.id, event: 'Purchase' });
+  await run();
+  assert.strictEqual(metaCalls.length, 0);
 });
 
 test('6 a Meta lead with no email: Cal.com is never searched with a blank email, and nobody else\'s booking goes to Meta', async () => {
@@ -744,9 +758,9 @@ test('6.2 production never sends "[TEST]" leads or test bookings to the live Pix
   assert.ok(!('test_event_code' in metaCalls[0].body));
 });
 
-test('11 test page: QualifiedAfterCall and Purchase go to the Sandbox from the server, value 1, hashed', async () => {
+test('11 test page: QualifiedAfterCall and DealClosed go to the Sandbox from the server, value 1, hashed', async () => {
   reset();
-  for (const event of ['QualifiedAfterCall', 'Purchase']) {
+  for (const event of ['QualifiedAfterCall', 'DealClosed']) {
     const r = await post('/api/tracking-test', { action: 'send', event, target: 'sandbox' }, { 'x-test-password': 'tp-secret' });
     const d = await r.json();
     assert.strictEqual(d.ok, true, JSON.stringify(d));
@@ -971,13 +985,13 @@ test('V2 Odoo 1: several open leads: the Warm-Chain one wins; an open lead wins 
   assert.strictEqual(leads.find(l => l.id === 66).active, false, 'a Lost lead for another service is never reopened');
 });
 
-test('V2 Odoo 1-2: Back with a changed company updates the title; a blank company is refused by the server and changes nothing', async () => {
+test('V2 Odoo 1-2: Back with a changed company updates the title; a blank company (Fee flow 05: step 1 has none) never wipes the saved one', async () => {
   v2on();
   const b = leadBody({ whatsapp_number: '9810101010' });
   await sendLead(b);
   const r = await post('/api/lead', Object.assign({}, b, { company: '' }));
   await settle();
-  assert.strictEqual(r.status, 400, 'a blank company never reaches Odoo');
+  assert.strictEqual(r.status, 200);
   assert.strictEqual(leads[0].partner_name, 'Rao Estates');
   await sendLead(Object.assign({}, b, { company: 'Rao  Homes', q2_urgency: 'I am only exploring right now' }));
   assert.strictEqual(leads.length, 1);

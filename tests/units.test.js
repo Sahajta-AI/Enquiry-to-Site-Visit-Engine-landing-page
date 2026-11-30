@@ -261,11 +261,10 @@ test('"Didn\'t book" email: the answers in the words the person picked on screen
   assert.match(e.text, /When they’d want it running: Within 30 days$/);
 });
 
-test('the on-screen words in lib/qualify.js match the form exactly (every saved value, every label)', () => {
+test('Fee flow 05: the pop-up no longer asks the 2 questions; lib/qualify.js keeps a label for every old saved value (old leads and nudges)', () => {
   const html = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'index.html'), 'utf8');
-  const pairs = [...html.matchAll(/data-value="([^"]+)">\s*<span class="option-label-text">([^<]+)<\/span>/g)].map(m => [m[1], m[2]]);
-  assert.strictEqual(pairs.length, 8);
-  pairs.forEach(([value, label]) => assert.strictEqual(qualify.SHOWN[value], label, value));
+  assert.strictEqual([...html.matchAll(/class="option-label-text"/g)].length, 0);
+  assert.match(html, /Step 1 of 3/);
   [...qualify.Q1_VALUES, ...qualify.Q2_VALUES].forEach(v => assert.ok(qualify.SHOWN[v], 'label for ' + v));
 });
 

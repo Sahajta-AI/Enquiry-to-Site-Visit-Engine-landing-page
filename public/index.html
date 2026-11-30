@@ -27,19 +27,25 @@
 
   <link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/syne-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/css/main.css?v=2.11.0">
+  <link rel="stylesheet" href="/css/main.css?v=2.12.0">
 
-  <!-- A nudge email's link is /?r={code}. Keep the code in session memory and take it out of the address
-       BEFORE the Meta Pixel (and Clarity, once added) load, so neither records it. -->
+  <!-- Links with a code (/?r= a nudge, /?p= "Pick your time", /?u= an unpaid follow-up, /?pay_s= back from Razorpay's
+       redirect): keep the code in session memory and take it out of the address BEFORE the Meta Pixel and Clarity load,
+       so neither records it. -->
   <script>
     (function () {
       try {
         var u = new URL(window.location.href);
-        var r = u.searchParams.get('r');
-        if (r === null) return;
-        u.searchParams.delete('r');
-        if (/^[A-Za-z0-9_-]{16,64}$/.test(r)) sessionStorage.setItem('sv_resume', r);
-        window.history.replaceState(null, '', u.pathname + (u.search || '') + u.hash);
+        var keys = { r: 'sv_resume', p: 'sv_paycode', u: 'sv_followup', pay_s: 'sv_pay_s' };
+        var changed = false;
+        Object.keys(keys).forEach(function (k) {
+          var v = u.searchParams.get(k);
+          if (v === null) return;
+          u.searchParams.delete(k);
+          changed = true;
+          if (/^[A-Za-z0-9_-]{8,64}$/.test(v)) sessionStorage.setItem(keys[k], v);
+        });
+        if (changed) window.history.replaceState(null, '', u.pathname + (u.search || '') + u.hash);
       } catch (e) {}
     })();
   </script>
@@ -447,14 +453,16 @@
        data-msg-welcome="Welcome back, {name}."
        data-msg-load-error="We couldn’t load open times. Please check your connection and try again."
        data-msg-retry="Try again"
-       data-msg-booking-error="We couldn’t confirm your booking. Please check your email for a confirmation before you try again."
+       data-msg-booking-error="We couldn’t confirm your booking. Your payment is safe: please pick a time again."
        data-msg-taken="That time was just taken. Please pick another."
        data-msg-booking="Booking…"
-       data-msg-book="Book this time"
-       data-tz-india="Times are in India time (IST)."
-       data-tz-other="Times are in your time zone ({zone})."
+       data-msg-book="Book {slot}"
+       data-tz-line="Times in your time zone ({zone})"
        data-label-morning="Morning"
        data-label-afternoon="Afternoon and evening"
+       data-msg-pay-error="We couldn’t start the payment. Please try again, or WhatsApp us."
+       data-msg-pay="Pay ₹299 and pick a time"
+       data-msg-pay-wait="Opening Razorpay…"
        data-err-phone-intl="Please enter your number with the country code, like +971 50 123 4567.">
     <div class="modal-container">
 
@@ -463,7 +471,7 @@
           <div class="wizard-progress-fill" id="wizard-progress-fill"></div>
         </div>
         <div class="modal-header-row">
-          <span class="step-pill" id="wizard-step-pill" aria-live="polite">Question 1 of 2</span>
+          <span class="step-pill" id="wizard-step-pill" aria-live="polite">Step 1 of 3</span>
           <button type="button" class="modal-close-btn" id="modal-close-btn" aria-label="Close">
             <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M4 4l10 10M14 4L4 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
           </button>
@@ -472,66 +480,26 @@
 
       <div class="modal-body">
 
-        <!-- STEP 1: Q1 -->
-        <div class="wizard-step active" id="wizard-step-1" data-progress-label="Question 1 of 2">
-          <h3 class="wizard-question-title">What’s happening right now?</h3>
-          <div class="options-group">
-            <button type="button" class="option-card js-q1-option" data-value="We run paid ads but leads go cold because follow-up is slow">
-              <span class="option-label-text">We run ads, but leads go cold because follow-up is slow</span>
-            </button>
-            <button type="button" class="option-card js-q1-option" data-value="We run paid ads but too few leads book or attend site visits">
-              <span class="option-label-text">We run ads, but too few leads book or turn up for site visits</span>
-            </button>
-            <button type="button" class="option-card js-q1-option" data-value="We have an active residential project and are about to start ads">
-              <span class="option-label-text">Our project is live and ads start soon</span>
-            </button>
-            <button type="button" class="option-card js-q1-option" data-value="We are still planning or exploring">
-              <span class="option-label-text">We’re still planning</span>
-            </button>
+        <!-- STEP 1: details + pay (Fee flow 05) -->
+        <div class="wizard-step active" id="wizard-step-1" data-progress-label="Step 1 of 3" data-progress="33%">
+          <h3 class="wizard-question-title">Book your Lead Conversion Clarity Call</h3>
+          <div class="pay-intro">
+            <p>You pay ₹299 now to book your call.</p>
+            <p>It’s 45 minutes with Shubhang, on Google Meet.</p>
+            <p>If we work together, the ₹299 comes off your first bill.</p>
           </div>
-        </div>
 
-        <!-- STEP 2: Q2 -->
-        <div class="wizard-step" id="wizard-step-2" data-progress-label="Question 2 of 2">
-          <h3 class="wizard-question-title">If it’s a fit, when would you want it running?</h3>
-          <div class="options-group options-short">
-            <button type="button" class="option-card js-q2-option" data-value="As soon as possible">
-              <span class="option-label-text">As soon as possible</span>
-            </button>
-            <button type="button" class="option-card js-q2-option" data-value="Within the next 30 days">
-              <span class="option-label-text">Within 30 days</span>
-            </button>
-            <button type="button" class="option-card js-q2-option" data-value="Within the next 1 to 3 months">
-              <span class="option-label-text">In 1 to 3 months</span>
-            </button>
-            <button type="button" class="option-card js-q2-option" data-value="I am only exploring right now">
-              <span class="option-label-text">Just exploring for now</span>
-            </button>
+          <div class="pay-failed" id="pay-failed" role="alert" hidden>
+            <p class="pay-failed-title">The payment didn’t go through. No money was taken.</p>
+            <p class="pay-failed-note">Pay with UPI or an Indian card, or <a href="#" id="pay-failed-wa" target="_blank" rel="noopener">WhatsApp us</a>.</p>
           </div>
-          <div class="wizard-footer">
-            <button type="button" class="btn-back" id="btn-step-2-back">Back</button>
-          </div>
-        </div>
-
-        <!-- STEP 3: details -->
-        <div class="wizard-step" id="wizard-step-3" data-progress-label="Your details">
-          <h3 class="wizard-question-title">Where should we send your call details?</h3>
-          <p class="details-line">You’ll get the Google Meet link by email and a reminder on WhatsApp.</p>
+          <div class="pay-error" id="pay-error" role="alert" hidden></div>
 
           <form id="intake-contact-form" novalidate>
-            <div class="form-row">
             <div class="form-group">
               <label class="form-label" for="field-name">Full name</label>
               <input type="text" id="field-name" class="form-input" required maxlength="80" autocomplete="name" enterkeyhint="next">
               <span class="error-msg" id="err-name">Please enter your full name (at least 2 letters).</span>
-            </div>
-
-            <div class="form-group">
-              <label class="form-label" for="field-company">Company or project name</label>
-              <input type="text" id="field-company" class="form-input" required maxlength="100" autocomplete="organization" enterkeyhint="next">
-              <span class="error-msg" id="err-company">Please enter your company or project name.</span>
-            </div>
-
             </div>
 
             <div class="form-row">
@@ -555,37 +523,105 @@
             </div>
             </div>
 
+            <label class="consent-box" for="field-consent">
+              <input type="checkbox" id="field-consent">
+              <span>I understand the fee is non-refundable (except as in the Refund Policy), this call is not a free consultation, and I agree to Sahajta using my details to measure its ads.
+                <span class="consent-links"><a href="/terms-and-conditions" target="_blank" rel="noopener">Terms</a> · <a href="/refund-policy" target="_blank" rel="noopener">Refund Policy</a> · <a href="/privacy-policy" target="_blank" rel="noopener">Privacy</a></span>
+              </span>
+            </label>
+
             <!-- Spam trap: hidden from people and screen readers, named so no browser autofills it -->
             <div class="hp-field" aria-hidden="true">
               <label for="field-hp-note">Leave this empty</label>
               <input type="text" id="field-hp-note" name="hp_note" tabindex="-1" autocomplete="off">
             </div>
 
-
-            <div class="wizard-footer">
-              <button type="button" class="btn-back" id="btn-step-3-back">Back</button>
-              <button type="submit" class="btn-primary" id="btn-step-3-submit">See open times</button>
+            <div class="pay-footer">
+              <button type="submit" class="btn-primary btn-pay" id="btn-pay" disabled>Pay ₹299 and pick a time</button>
+              <p class="pay-note">Razorpay opens to pay · GST invoice</p>
             </div>
           </form>
         </div>
 
-        <!-- STEP 4: time -->
-        <div class="wizard-step" id="wizard-step-4" data-progress-label="Pick a time">
+        <!-- Processing: from Razorpay's success until the server says paid -->
+        <div class="wizard-step" id="wizard-step-paying" data-progress-label="Step 1 of 3" data-progress="33%">
+          <div class="paying-box" role="status" aria-live="polite">
+            <span class="paying-spinner" aria-hidden="true"></span>
+            <p class="paying-title">Confirming your payment</p>
+            <p class="paying-note" id="paying-note">This takes a few seconds. Please don’t close this page.</p>
+            <p class="paying-slow" id="paying-slow" hidden>It’s taking longer than usual. We’ll confirm on email and WhatsApp. <a href="#" id="paying-wa" target="_blank" rel="noopener">WhatsApp us</a></p>
+          </div>
+        </div>
+
+        <!-- STEP 2: pick a time -->
+        <div class="wizard-step" id="wizard-step-2" data-progress-label="Step 2 of 3" data-progress="66%">
+          <p class="paid-banner" id="paid-banner"><span aria-hidden="true">✓</span> Payment received. Your slot is held.</p>
           <p class="welcome-line" id="welcome-line" data-clarity-mask="true" hidden></p>
-          <h3 class="wizard-question-title">Pick a time for your 45-minute Lead Conversion Clarity Call</h3>
+          <h3 class="wizard-question-title">Pick a time for your 45-minute call</h3>
           <p class="tz-line" id="tz-line"></p>
           <div id="cal-embed-container" aria-live="polite"></div>
           <p class="start-again-row" id="start-again-row" hidden><button type="button" class="link-btn" id="btn-start-again">Not you? Start again</button></p>
-          <div class="wizard-footer">
-            <button type="button" class="btn-back" id="btn-step-4-back">Back</button>
-          </div>
+        </div>
+
+        <!-- STEP 3: company details (after the booking; skipping keeps the booking) -->
+        <div class="wizard-step" id="wizard-step-3" data-progress-label="Step 3 of 3" data-progress="100%">
+          <p class="paid-banner"><span aria-hidden="true">✓</span> Your call is booked.</p>
+          <h3 class="wizard-question-title">Tell me about your company</h3>
+          <p class="details-line">Takes about a minute.</p>
+          <form id="company-form" novalidate>
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label" for="field-company">Company or project name</label>
+                <input type="text" id="field-company" class="form-input" maxlength="100" autocomplete="organization" enterkeyhint="next">
+                <span class="error-msg" id="err-company">Please enter your company or project name.</span>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="field-role">Your role</label>
+                <input type="text" id="field-role" class="form-input" maxlength="80" autocomplete="organization-title" enterkeyhint="next">
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label" for="field-city">Project city</label>
+                <input type="text" id="field-city" class="form-input" maxlength="80" autocomplete="address-level2" enterkeyhint="next">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="field-gstin">GSTIN <span class="label-optional">(optional)</span></label>
+                <input type="text" id="field-gstin" class="form-input" maxlength="15" autocapitalize="characters" spellcheck="false" enterkeyhint="next">
+                <span class="field-hint">Add it to get a GST invoice in your company’s name.</span>
+                <span class="error-msg" id="err-gstin">Please check your GSTIN (15 characters, like 27ABCDE1234F1Z5).</span>
+              </div>
+            </div>
+            <fieldset class="choice-group">
+              <legend class="form-label">Paid leads a month</legend>
+              <div class="choice-row" id="choice-leads">
+                <button type="button" class="choice-chip" data-value="Under 300" aria-pressed="false">Under 300</button>
+                <button type="button" class="choice-chip" data-value="300–1,000" aria-pressed="false">300–1,000</button>
+                <button type="button" class="choice-chip" data-value="1,000–3,000" aria-pressed="false">1,000–3,000</button>
+                <button type="button" class="choice-chip" data-value="3,000+" aria-pressed="false">3,000+</button>
+              </div>
+            </fieldset>
+            <fieldset class="choice-group">
+              <legend class="form-label">Biggest problem right now</legend>
+              <div class="choice-row" id="choice-problem">
+                <button type="button" class="choice-chip" data-value="Slow replies" aria-pressed="false">Slow replies</button>
+                <button type="button" class="choice-chip" data-value="Few site visits" aria-pressed="false">Few site visits</button>
+                <button type="button" class="choice-chip" data-value="No-shows" aria-pressed="false">No-shows</button>
+                <button type="button" class="choice-chip" data-value="Leads lost at handover" aria-pressed="false">Leads lost at handover</button>
+              </div>
+            </fieldset>
+            <div class="wizard-footer">
+              <button type="button" class="btn-back" id="btn-company-skip">Skip</button>
+              <button type="submit" class="btn-primary" id="btn-company-submit">Finish booking</button>
+            </div>
+          </form>
         </div>
 
       </div>
     </div>
   </div>
 
-  <script src="/js/sv-core.js?v=1.0.3" defer></script>
-  <script src="/js/app.js?v=2.11.0" defer></script>
+  <script src="/js/sv-core.js?v=1.0.4" defer></script>
+  <script src="/js/app.js?v=2.12.0" defer></script>
 </body>
 </html>

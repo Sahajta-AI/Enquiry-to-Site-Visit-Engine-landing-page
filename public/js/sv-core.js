@@ -125,9 +125,10 @@
     attribution: attribution,
     // Lead and Schedule: with the event ID shared with the server
     standard: function (name, params, eventId) { fire(false, name, params, eventId); },
-    // The new events (5.4) go live only when NEW_TRACKING is on
-    newEvent: function (name, params, custom) {
-      whenReady(function () { if (cfg && cfg.newTracking) fire(custom !== false, name, params); });
+    // The new events (5.4) go live only when NEW_TRACKING is on, the same gate as the server, so the browser and
+    // server copies never split. eventId: shared with the server's copy (Fee flow 08), so Meta counts it once.
+    newEvent: function (name, params, custom, eventId) {
+      whenReady(function () { if (cfg && cfg.newTracking) fire(custom !== false, name, params, eventId); });
     },
     pixelKind: function () { return cfg && cfg.pixelKind; }
   };

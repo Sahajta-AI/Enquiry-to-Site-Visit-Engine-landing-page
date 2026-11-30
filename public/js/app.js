@@ -1,35 +1,38 @@
 /**
  * SAHAJTA AI — ENQUIRY-TO-SITE-VISIT ENGINE
- * Client-side booking form, Meta Pixel tracker and page behaviour
+ * Client-side booking pop-up (Fee flow 05: details + pay, pick a time, company details), Meta Pixel and page behaviour
  */
 
 document.addEventListener('DOMContentLoaded', () => {
-  // State variables (this whole object is posted to /api/submit-lead: add keys only on purpose)
-  // lead_event_id: this visit's id. It ties the booking to the details /api/lead keeps, so a booking stops any nudge.
+  // State. lead_event_id: this visit's id. It ties the lead record, the payment and the booking together, and stays in
+  // sessionStorage from the payment until the booking (Fee flow 06 point 9).
   const wizardState = {
-    currentStep: 1,
-    q1_situation: '',
-    q2_urgency: '',
+    step: '1',            // '1' | 'paying' | '2' | '3'
+    paid: false,          // the server said this visit's payment (or a carried one) is paid
+    booked: false,        // the payment booked a call (reopening goes to /thank-you)
+    payTest: false,       // a test payment: the browser's Purchase never reaches the live Pixel
     name: '',
-    company: '',
     email: '',
     whatsapp_number: '',
-    bookedSlot: '',
     lead_event_id: '',
     schedule_event_id: '',
     consent_at: '',
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
   };
 
-  // Opened from a nudge email's link: { code, firstName }. The browser never holds their email, number or answers.
+  // Opened from a nudge's link ({ code, firstName }) or a "Pick your time" link ({ payCode, firstName }).
+  // The browser never holds their email, number or answers then.
   let resume = null;
-  // "Didn't book" signal: armed when "See open times" is pressed, disarmed by a booking
-  let leaveArmed = false;
-  let leaveSent = false;
   let noTimesSent = false;
-  let formShownAt = 0;       // when question 1 first showed: form_ms counts from here
-  let formStartTracked = false;
+  let formShownAt = 0;       // when step 1 first showed: form_ms counts from here
+  let popupOpenTracked = false;
   let calendarViewTracked = false;
+
+  const ss = {
+    get: (k) => { try { return sessionStorage.getItem(k) || ''; } catch (e) { return ''; } },
+    set: (k, v) => { try { sessionStorage.setItem(k, v); } catch (e) {} },
+    del: (k) => { try { sessionStorage.removeItem(k); } catch (e) {} }
+  };
 
   function newId() {
     try { if (crypto.randomUUID) return crypto.randomUUID(); } catch (err) {}
@@ -58,52 +61,73 @@ document.addEventListener('DOMContentLoaded', () => {
     }).catch(() => {});
   }
 
-  function beaconJson(url, body) {
+  // POST and read the JSON reply: { res, data } (data null on no reply)
+  async function api(url, body, waitMs) {
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = waitMs ? setTimeout(() => { if (ctrl) ctrl.abort(); }, waitMs) : 0;
     try {
-      if (navigator.sendBeacon && navigator.sendBeacon(url, new Blob([JSON.stringify(body)], { type: 'application/json' }))) return;
-    } catch (err) {}
-    postJson(url, body);
+      const res = await fetch(url, {
+        method: body === undefined ? 'GET' : 'POST',
+        headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: ctrl ? ctrl.signal : undefined
+      });
+      const data = await res.json().catch(() => null);
+      return { res, data };
+    } catch (err) {
+      return { res: null, data: null };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   // DOM Elements
   const modalBackdrop = document.getElementById('intake-modal');
   const modalCloseBtn = document.getElementById('modal-close-btn');
   const ctaButtons = document.querySelectorAll('.js-open-modal');
-
-  // Wizard steps
-  const wizardStep1 = document.getElementById('wizard-step-1');
-  const wizardStep2 = document.getElementById('wizard-step-2');
-  const wizardStep3 = document.getElementById('wizard-step-3');
-  const wizardStep4 = document.getElementById('wizard-step-4');
-
+  const steps = {
+    1: document.getElementById('wizard-step-1'),
+    paying: document.getElementById('wizard-step-paying'),
+    2: document.getElementById('wizard-step-2'),
+    3: document.getElementById('wizard-step-3')
+  };
   const stepPill = document.getElementById('wizard-step-pill');
   const progressFill = document.getElementById('wizard-progress-fill');
   const modalBody = modalBackdrop.querySelector('.modal-body');
 
-  // Back buttons
-  const btnStep2Back = document.getElementById('btn-step-2-back');
-  const btnStep3Back = document.getElementById('btn-step-3-back');
-  const btnStep4Back = document.getElementById('btn-step-4-back');
-  const btnStep3Submit = document.getElementById('btn-step-3-submit');
-
-  // Words for the form live in data attributes on the modal
+  // Words for the pop-up live in data attributes on it
   const msg = (key) => modalBackdrop.dataset[key] || '';
 
-  // Events that must fire once, even after Back or closing and reopening the panel
+  // Events that must fire once, even after closing and reopening the pop-up
   const firedOnce = {};
 
-  // Tracking goes through /js/sv-core.js (a neutral name, so ad blockers don't block it): one Pixel, and a helper that does nothing when the Pixel isn't loaded
+  // Tracking goes through /js/sv-core.js (a neutral name, so ad blockers don't block it). Fee flow 08:
+  // standard() for Lead and Schedule (as before); event() for the rest, behind NEW_TRACKING like the server, with an
+  // optional event ID shared with the server.
   const track = {
     standard: (name, params, eventId) => { if (window.SVTrack) window.SVTrack.standard(name, params, eventId); },
-    // The new events (Backend and Tracking Brief, 5.4) go live only when NEW_TRACKING is on
-    event: (name, params, custom) => { if (window.SVTrack) window.SVTrack.newEvent(name, params, custom); }
+    event: (name, params, custom, eventId) => { if (window.SVTrack) window.SVTrack.newEvent(name, params, custom, eventId); }
   };
+  // InitiateCheckout, Purchase, PaymentFailed and CompanyFormDone: a test payment never reaches the live Pixel
+  function trackPay(name, params, custom, eventId, test) {
+    if (!window.SVTrack) return;
+    window.SVTrack.config().then(cfg => {
+      if (test && cfg.pixelKind === 'live') return;
+      track.event(name, params, custom, eventId);
+    });
+  }
 
-  // 1. Modal toggle: reopening returns to the same screen
+  let waNumber = '919731173205';
+  if (window.SVTrack) window.SVTrack.config().then(cfg => { if (cfg && cfg.whatsappNumber) waNumber = String(cfg.whatsappNumber).replace(/\D/g, ''); setWaLinks(); });
+  function setWaLinks() {
+    ['pay-failed-wa', 'paying-wa'].forEach(id => { const a = document.getElementById(id); if (a) a.href = 'https://wa.me/' + waNumber; });
+  }
+  setWaLinks();
+
+  // 1. Pop-up: reopening returns to where they were; after paying, step 2; after booking, the thank-you page
   let lastOpener = null;
 
-  // Razorpay's checkout script, loaded once, only when the pop-up first opens (Fee flow 04): nobody who never
-  // opens the pop-up downloads it, and it is ready by the time someone reaches the pay button
+  // Razorpay's checkout script, loaded once, only when the pop-up first opens (Fee flow 04)
   let razorpayLoading = null;
   function loadRazorpay() {
     if (window.Razorpay) return Promise.resolve(true);
@@ -120,20 +144,19 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function openModal(opener) {
+    if (wizardState.booked && !resume) { window.location.assign('/thank-you'); return; }
     loadRazorpay();
     lastOpener = opener || document.activeElement;
     modalBackdrop.classList.add('active');
     document.body.classList.add('modal-open');
-    goToStep(wizardState.currentStep || 1);
+    goToStep(wizardState.paid && wizardState.step === '1' ? '2' : wizardState.step);
     if (modalCloseBtn) modalCloseBtn.focus({ preventScroll: true });
   }
 
   function closeModal() {
     modalBackdrop.classList.remove('active');
     document.body.classList.remove('modal-open');
-    if (lastOpener && typeof lastOpener.focus === 'function') {
-      lastOpener.focus({ preventScroll: true });
-    }
+    if (lastOpener && typeof lastOpener.focus === 'function') lastOpener.focus({ preventScroll: true });
     updateStickyButton();
   }
 
@@ -148,90 +171,53 @@ document.addEventListener('DOMContentLoaded', () => {
   ctaButtons.forEach(btn => {
     btn.addEventListener('click', (e) => {
       e.preventDefault();
-      track.event('BookCallClick', { location: buttonLocation(btn) });
+      track.event('BookMyCallClick', { location: buttonLocation(btn) });
       openModal(btn.closest('#sticky-cta') ? null : btn);
     });
   });
 
-  if (modalCloseBtn) {
-    modalCloseBtn.addEventListener('click', closeModal);
-  }
-
-  modalBackdrop.addEventListener('click', (e) => {
-    if (e.target === modalBackdrop) {
-      closeModal();
-    }
-  });
-
+  if (modalCloseBtn) modalCloseBtn.addEventListener('click', closeModal);
+  modalBackdrop.addEventListener('click', (e) => { if (e.target === modalBackdrop) closeModal(); });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && modalBackdrop.classList.contains('active')) {
-      closeModal();
-    }
+    if (e.key === 'Escape' && modalBackdrop.classList.contains('active')) closeModal();
   });
 
-  // 2. Wizard navigation
-  const progressByStep = { 1: '25%', 2: '50%', 3: '75%', 4: '100%' };
-
-  function goToStep(stepNumber) {
-    wizardState.currentStep = stepNumber;
-    // The time step is wider on laptops: the calendar and the times side by side
+  // 2. Steps
+  function goToStep(step) {
+    step = String(step);
+    if (step === '2' && !wizardState.paid && !resume) step = '1'; // no time step without a payment
+    wizardState.step = step;
     const box = document.querySelector('#intake-modal .modal-container');
-    if (box) box.classList.toggle('is-time-step', stepNumber === 4);
+    if (box) box.classList.toggle('is-time-step', step === '2');
 
-    if (stepNumber === 1 && !formShownAt) formShownAt = Date.now();
-    if (stepNumber === 1 && !formStartTracked) { formStartTracked = true; track.event('FormStart'); }
+    if (step === '1' && !formShownAt) formShownAt = Date.now();
+    if (step === '1' && !popupOpenTracked) { popupOpenTracked = true; track.event('PopupOpen'); }
 
-    [wizardStep1, wizardStep2, wizardStep3, wizardStep4].forEach(el => {
-      if (el) el.classList.remove('active');
-    });
-
-    const stepEl = { 1: wizardStep1, 2: wizardStep2, 3: wizardStep3, 4: wizardStep4 }[stepNumber];
+    Object.values(steps).forEach(el => { if (el) el.classList.remove('active'); });
+    const stepEl = steps[step];
     if (stepEl) stepEl.classList.add('active');
-
-    progressFill.style.width = progressByStep[stepNumber] || '25%';
+    progressFill.style.width = (stepEl && stepEl.dataset.progress) || '33%';
     stepPill.textContent = (stepEl && stepEl.dataset.progressLabel) || '';
     if (modalBody) modalBody.scrollTop = 0;
 
-    if (stepNumber === 3) {
-      // Start loading open times now so they show at once on the next screen
-      preloadMonthSlots();
-    } else if (stepNumber === 4) {
-      renderTimeZoneLine();
-      loadCalComEmbed();
-    }
+    if (step === '1') { preloadMonthSlots(); updatePayButton(); }
+    if (step === '2') { renderTimeZoneLine(); loadCalComEmbed(); }
+    if (step === '3') { const c = document.getElementById('field-company'); if (c && window.matchMedia('(hover: hover)').matches) c.focus({ preventScroll: true }); }
   }
 
-  // 3. Question 1 and 2: the whole box is tappable, the next screen shows after a short pause
-  function bindOptionGroup(selector, field, nextStep) {
-    const cards = document.querySelectorAll(selector);
-    cards.forEach(card => {
-      card.addEventListener('click', () => {
-        cards.forEach(c => c.classList.remove('selected'));
-        card.classList.add('selected');
-        wizardState[field] = card.dataset.value;
-        track.event('FormStep', { step: nextStep - 1 });
-        setTimeout(() => goToStep(nextStep), 250);
-      });
-    });
-  }
-
-  bindOptionGroup('.js-q1-option', 'q1_situation', 2);
-  bindOptionGroup('.js-q2-option', 'q2_urgency', 3);
-
-  if (btnStep2Back) btnStep2Back.addEventListener('click', () => goToStep(1));
-  if (btnStep3Back) btnStep3Back.addEventListener('click', () => goToStep(2));
-  if (btnStep4Back) btnStep4Back.addEventListener('click', () => goToStep(3));
-
-  // 4. Contact details
+  // 3. Step 1: details
   const contactForm = document.getElementById('intake-contact-form');
   const nameInput = document.getElementById('field-name');
-  const companyInput = document.getElementById('field-company');
   const emailInput = document.getElementById('field-email');
   const phoneInput = document.getElementById('field-whatsapp');
   const phoneIntlInput = document.getElementById('field-whatsapp-intl');
   const phoneIndiaRow = document.getElementById('phone-india');
   const toggleIntl = document.getElementById('toggle-intl');
   const toggleIndia = document.getElementById('toggle-india');
+  const consentInput = document.getElementById('field-consent');
+  const payBtn = document.getElementById('btn-pay');
+  const payFailedBox = document.getElementById('pay-failed');
+  const payErrorBox = document.getElementById('pay-error');
   const errWhatsapp = document.getElementById('err-whatsapp');
   const errWhatsappDefault = errWhatsapp ? errWhatsapp.textContent : '';
   let phoneIsInternational = false;
@@ -240,7 +226,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Indian number: keep only digits; while more than 10 are left, drop a leading 0 or 91
   // ("+91 98765 43210", "091…", "0091…" all give 9876543210); keep the first 10.
-  // No maxlength on the field: it cut a pasted "+91 98765 43210" before this could clean it.
   function cleanIndianDigits(raw) {
     let digits = String(raw).replace(/\D/g, '');
     while (digits.length > 10 && digits.startsWith('0')) digits = digits.slice(1);
@@ -255,29 +240,23 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   const validators = {
-    // The same limits as the server (lib/leads.js validateDetails): name 2 to 80, company 1 to 100, email up to 200
+    // The same limits as the server (lib/payments.js validateStep1): name 2 to 80, email up to 200
     name: () => { const n = nameInput.value.trim().length; return n >= 2 && n <= 80; },
-    company: () => { const n = companyInput.value.trim().length; return n >= 1 && n <= 100; },
     email: () => { const v = emailInput.value.trim(); return emailRegex.test(v) && v.length <= 200; },
     whatsapp: () => {
-      if (phoneIsInternational) {
-        const v = phoneIntlInput.value.trim();
-        return /^\+\d{8,15}$/.test(v);
-      }
+      if (phoneIsInternational) return /^\+\d{8,15}$/.test(phoneIntlInput.value.trim());
       return /^[6-9]\d{9}$/.test(phoneInput.value);
     }
   };
 
   const fieldGroups = {
     name: nameInput.closest('.form-group'),
-    company: companyInput.closest('.form-group'),
     email: emailInput.closest('.form-group'),
     whatsapp: document.getElementById('group-whatsapp')
   };
 
   const fieldInputs = {
     name: nameInput,
-    company: companyInput,
     email: emailInput,
     whatsapp: () => (phoneIsInternational ? phoneIntlInput : phoneInput)
   };
@@ -293,6 +272,14 @@ document.addEventListener('DOMContentLoaded', () => {
     if (el) el.focus();
   }
 
+  // "Pay ₹299 and pick a time" stays off until the details are valid and the box is ticked
+  let paying = false;
+  function updatePayButton() {
+    if (!payBtn) return;
+    const ok = validators.name() && validators.email() && validators.whatsapp() && consentInput.checked;
+    payBtn.disabled = !ok || paying;
+  }
+
   function setPhoneMode(international) {
     phoneIsInternational = international;
     phoneIndiaRow.hidden = international;
@@ -302,71 +289,62 @@ document.addEventListener('DOMContentLoaded', () => {
     errWhatsapp.textContent = international ? msg('errPhoneIntl') : errWhatsappDefault;
     fieldGroups.whatsapp.classList.remove('has-error');
     focusField('whatsapp');
+    updatePayButton();
   }
 
   toggleIntl.addEventListener('click', () => setPhoneMode(true));
   toggleIndia.addEventListener('click', () => setPhoneMode(false));
-
-  phoneInput.addEventListener('input', () => {
-    phoneInput.value = cleanIndianDigits(phoneInput.value);
-  });
-
-  phoneIntlInput.addEventListener('input', () => {
-    phoneIntlInput.value = cleanIntlNumber(phoneIntlInput.value);
-  });
+  phoneInput.addEventListener('input', () => { phoneInput.value = cleanIndianDigits(phoneInput.value); });
+  phoneIntlInput.addEventListener('input', () => { phoneIntlInput.value = cleanIntlNumber(phoneIntlInput.value); });
+  consentInput.addEventListener('change', updatePayButton);
 
   // Show errors when a field loses focus, never while someone is still typing
-  [['name', nameInput], ['company', companyInput], ['email', emailInput], ['whatsapp', phoneInput], ['whatsapp', phoneIntlInput]]
+  [['name', nameInput], ['email', emailInput], ['whatsapp', phoneInput], ['whatsapp', phoneIntlInput]]
     .forEach(([key, el]) => {
       el.addEventListener('blur', () => {
-        // A field that was never touched is not an error yet
         if (el.value.trim() === '' && !fieldGroups[key].classList.contains('has-error') && !el.dataset.touched) return;
         validateField(key);
       });
       el.addEventListener('input', () => {
         el.dataset.touched = '1';
         if (fieldGroups[key].classList.contains('has-error')) validateField(key);
+        updatePayButton();
       });
     });
 
   // Enter moves to the next field; on the last field it presses the button
-  [[nameInput, companyInput], [companyInput, emailInput], [emailInput, null]].forEach(([from, to]) => {
+  [[nameInput, emailInput], [emailInput, null]].forEach(([from, to]) => {
     from.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter') return;
       e.preventDefault();
-      if (to) to.focus();
-      else focusField('whatsapp');
+      if (to) to.focus(); else focusField('whatsapp');
     });
   });
-
   [phoneInput, phoneIntlInput].forEach(el => {
     el.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter') return;
       e.preventDefault();
-      submitContactForm();
+      if (!payBtn.disabled) submitStep1(); else consentInput.focus();
     });
   });
 
-  // Trap and bot timer (7.2): a filled trap field, or a form sent in under 3 seconds since question 1, counts as a bot.
-  // A bot sends no Lead or Schedule from the browser.
+  // Trap and bot timer: a filled trap field, or a form sent in under 3 seconds since step 1, counts as a bot.
   const trapInput = document.getElementById('field-hp-note');
   const formMs = () => (formShownAt ? Date.now() - formShownAt : 0);
   const looksLikeBot = () => !!(trapInput && trapInput.value) || formMs() < 3000;
 
+  // Lead (content_name "Step 1: details"), with the event ID shared with the server, after /api/lead says ok
   function onLeadAccepted(data) {
     if (firedOnce.Lead || looksLikeBot() || !window.SVTrack) return;
     const id = wizardState.lead_event_id;
     window.SVTrack.config().then(cfg => {
-      // On production, a test booking never reaches the live Pixel from the browser
-      if (data.test && cfg.pixelKind === 'live') return;
+      if (data.test && cfg.pixelKind === 'live') return; // on production a test never reaches the live Pixel
       if (firedOnce.Lead) return;
       firedOnce.Lead = true;
-      track.standard('Lead', { content_name: 'Lead Conversion Clarity Call form' }, id);
+      track.standard('Lead', { content_name: 'Step 1: details' }, id);
     });
   }
 
-  // POST /api/lead with the details. Nothing waits for it. The browser's Lead fires only after an ok reply,
-  // and on no reply or an error it tries again in the background (up to twice), with the same ID.
   // Where the visitor came from, even when an ad blocker stopped sv-core.js (same storage key and shape)
   function attributionNow() {
     if (window.SVTrack) return window.SVTrack.attribution();
@@ -377,16 +355,12 @@ document.addEventListener('DOMContentLoaded', () => {
     return {};
   }
 
-  // The lead record never depends on sv-core.js: only the Meta Pixel does
-  async function sendLeadRecord(attempt) {
-    const body = {
+  function step1Body() {
+    return {
       lead_event_id: wizardState.lead_event_id,
       name: wizardState.name,
-      company: wizardState.company,
       email: wizardState.email,
       whatsapp_number: wizardState.whatsapp_number,
-      q1_situation: wizardState.q1_situation,
-      q2_urgency: wizardState.q2_urgency,
       timezone: wizardState.timezone,
       page_url: window.location.href.split('#')[0],
       sv_attrib: attributionNow(),
@@ -395,23 +369,18 @@ document.addEventListener('DOMContentLoaded', () => {
       hp_note: trapInput ? trapInput.value : '',
       form_ms: formMs()
     };
-    try {
-      const res = await fetch('/api/lead', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        keepalive: true
-      });
-      const data = await res.json().catch(() => null);
-      if (res.ok && data && data.ok) { onLeadAccepted(data); return; }
-      if (res.status === 400) return; // the server refused the details themselves: retrying won't help
-    } catch (err) { /* no reply: try again below */ }
+  }
+
+  // POST /api/lead (the lead record, Odoo, the server's Lead). The first try is awaited (up to 4 s) before the order;
+  // on no reply or an error it tries again in the background (up to twice), with the same ID.
+  async function sendLeadRecord(attempt) {
+    const { res, data } = await api('/api/lead', step1Body(), 4000);
+    if (res && res.ok && data && data.ok) { onLeadAccepted(data); return; }
+    if (res && res.status === 400) return; // the server refused the details themselves: retrying won't help
     if (attempt < 2) setTimeout(() => sendLeadRecord(attempt + 1), 3000 + attempt * 2000);
   }
 
-  // The email check before the open times (Notion, 26 Nov: a wrong email must never block a booking).
-  // The server looks up the email's domain and spots common typos. It never blocks on its own failure: no reply,
-  // a slow reply (over 3.5 seconds) or any error goes on as before. Each address is checked once.
+  // The email check (Notion, 26 Nov): typos and domains that can't take mail. It never blocks on its own failure.
   const errEmail = document.getElementById('err-email');
   const errEmailDefault = errEmail ? errEmail.textContent : '';
   const emailHint = document.getElementById('email-hint');
@@ -419,25 +388,10 @@ document.addEventListener('DOMContentLoaded', () => {
   let checkingEmail = false;
 
   async function checkEmail(email, waitMs) {
-    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-    const timer = setTimeout(() => { if (ctrl) ctrl.abort(); }, waitMs || 3500);
-    try {
-      const res = await fetch('/api/check-email', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email }), signal: ctrl ? ctrl.signal : undefined
-      });
-      const data = await res.json();
-      return data && typeof data.ok === 'boolean' ? data : { ok: true, suggestion: '', noAnswer: true };
-    } catch (err) {
-      return { ok: true, suggestion: '', noAnswer: true };
-    } finally {
-      clearTimeout(timer);
-    }
+    const { data } = await api('/api/check-email', { email }, waitMs || 3500);
+    return data && typeof data.ok === 'boolean' ? data : { ok: true, suggestion: '', noAnswer: true };
   }
 
-  // The check starts as soon as they leave the email field, so the answer is usually ready when they press
-  // "See open times" (a first call after a quiet spell can be slow). One check per address; an earlier try that got
-  // no answer is tried once more on the press.
   let emailCheck = { email: '', promise: null };
   function startEmailCheck(email, retryNoAnswer) {
     if (emailCheck.email === email && emailCheck.promise) {
@@ -478,12 +432,12 @@ document.addEventListener('DOMContentLoaded', () => {
       emailInput.value = r.suggestion;
       setEmailError('');
       hideEmailHint();
-      submitContactForm();
+      updatePayButton();
+      submitStep1();
     });
     emailHint.appendChild(line);
     emailHint.appendChild(use);
     if (r.ok) {
-      // The domain exists: they may really mean it
       const keep = document.createElement('button');
       keep.type = 'button';
       keep.className = 'email-hint-btn is-quiet';
@@ -491,7 +445,7 @@ document.addEventListener('DOMContentLoaded', () => {
       keep.addEventListener('click', () => {
         emailCheckedFor = typed;
         hideEmailHint();
-        submitContactForm();
+        submitStep1();
       });
       emailHint.appendChild(keep);
     }
@@ -504,94 +458,244 @@ document.addEventListener('DOMContentLoaded', () => {
     if (errEmail && errEmail.textContent !== errEmailDefault) errEmail.textContent = errEmailDefault;
   });
 
-  // Cal.com refused the booking because of the email: back to the details, the email field open, the picked time kept
-  function askToFixEmail(text) {
-    isSubmittingLead = false;
-    emailCheckedFor = '';
-    goToStep(3);
-    setEmailError(text || errEmailDefault);
-    focusField('email');
+  function showPayError(text) {
+    if (payFailedBox) payFailedBox.hidden = true;
+    if (!payErrorBox) return;
+    payErrorBox.hidden = !text;
+    payErrorBox.textContent = text || '';
   }
 
-  async function submitContactForm() {
-    if (checkingEmail) return;
-    const order = ['name', 'company', 'email', 'whatsapp'];
+  function showPayFailed() {
+    showPayError('');
+    if (payFailedBox) payFailedBox.hidden = false;
+    if (payBtn) payBtn.textContent = 'Try again';
+    goToStep('1');
+    if (payFailedBox) payFailedBox.scrollIntoView({ block: 'nearest' });
+  }
+
+  function setPaying(on, label) {
+    paying = on;
+    if (payBtn) payBtn.textContent = on ? msg('msgPayWait') : (label || msg('msgPay'));
+    updatePayButton();
+  }
+
+  // Step 1's details stay in this tab's session memory, so a return from Razorpay's redirect can fill the form again
+  function keepStep1() {
+    ss.set('sv_step1', JSON.stringify({ name: wizardState.name, email: wizardState.email, phone: wizardState.whatsapp_number, intl: phoneIsInternational }));
+  }
+  function restoreStep1() {
+    let d = null;
+    try { d = JSON.parse(ss.get('sv_step1') || 'null'); } catch (e) {}
+    if (!d) return;
+    nameInput.value = d.name || '';
+    emailInput.value = d.email || '';
+    if (d.intl) { setPhoneMode(true); phoneIntlInput.value = d.phone || ''; } else phoneInput.value = d.phone || '';
+    emailCheckedFor = d.email || '';
+    updatePayButton();
+  }
+
+  function ensureLeadId() {
+    if (wizardState.lead_event_id) return;
+    const kept = ss.get('sv_lead_event_id');
+    wizardState.lead_event_id = /^[0-9a-f-]{36}$/i.test(kept) ? kept : newId();
+    ss.set('sv_lead_event_id', wizardState.lead_event_id);
+  }
+
+  // "Pay ₹299 and pick a time": the email check, /api/lead, then /api/pay/order, then Razorpay
+  async function submitStep1() {
+    if (checkingEmail || paying) return;
+    const order = ['name', 'email', 'whatsapp'];
     let firstInvalid = null;
-    order.forEach(key => {
-      if (!validateField(key) && !firstInvalid) firstInvalid = key;
-    });
-    if (firstInvalid) {
-      focusField(firstInvalid);
-      return;
-    }
+    order.forEach(key => { if (!validateField(key) && !firstInvalid) firstInvalid = key; });
+    if (firstInvalid) { focusField(firstInvalid); return; }
+    if (!consentInput.checked) { consentInput.focus(); return; }
 
     const typedEmail = emailInput.value.trim();
     if (emailCheckedFor !== typedEmail) {
-      const btn = document.getElementById('btn-step-3-submit');
       checkingEmail = true;
-      if (btn) btn.disabled = true;
+      setPaying(true);
       let r;
-      try { r = await startEmailCheck(typedEmail, true); } finally {
-        checkingEmail = false;
-        if (btn) btn.disabled = false;
-      }
+      try { r = await startEmailCheck(typedEmail, true); } finally { checkingEmail = false; setPaying(false); }
       if (emailInput.value.trim() !== typedEmail) return; // they changed it meanwhile: wait for the next press
       if (!r.ok || r.suggestion) { showEmailProblem(r, typedEmail); return; }
       emailCheckedFor = typedEmail;
     }
     hideEmailHint();
+    showPayError('');
+    if (payFailedBox) payFailedBox.hidden = true;
 
     wizardState.name = nameInput.value.trim();
-    wizardState.company = companyInput.value.trim();
     wizardState.email = emailInput.value.trim();
     wizardState.whatsapp_number = phoneIsInternational ? phoneIntlInput.value.trim() : phoneInput.value;
+    ensureLeadId();
+    wizardState.consent_at = new Date().toISOString();
+    keepStep1();
 
-    // Keep this visit's checked details on the server for 24 hours, and send Lead from there too (shared event ID)
-    // One Lead event ID per visit, kept through a reload (sessionStorage), as the Backend Brief 5.3 asks
-    if (!wizardState.lead_event_id) {
-      let kept = '';
-      try { kept = sessionStorage.getItem('sv_lead_event_id') || ''; } catch (err) {}
-      wizardState.lead_event_id = /^[0-9a-f-]{36}$/i.test(kept) ? kept : newId();
-      try { sessionStorage.setItem('sv_lead_event_id', wizardState.lead_event_id); } catch (err) {}
+    setPaying(true);
+    await sendLeadRecord(0);
+    const { res, data } = await api('/api/pay/order', Object.assign(step1Body(), { consent: true }), 15000);
+    if (data && data.ok && data.paid) {
+      setPaying(false);
+      onPaid({ carried: !!data.carried });
+      return;
     }
-    wizardState.consent_at = new Date().toISOString(); // when they pressed "See open times" (consent is covered in the privacy policy, Shubhang 11 Nov)
-    sendLeadRecord(0);
-
-    leaveArmed = true;
-    goToStep(4);
+    if (data && data.code === 'already-booked') {
+      setPaying(false);
+      showAlreadyBookedOnStep1(data);
+      return;
+    }
+    if (!res || !data || !data.ok || !data.checkout) {
+      setPaying(false);
+      showPayError(res && res.status === 429 ? 'Too many tries. Please wait a few minutes, or WhatsApp us.' : msg('msgPayError'));
+      return;
+    }
+    wizardState.payTest = !!data.test;
+    // InitiateCheckout: the order is made and checkout opens (ID shared with the server)
+    if (!firedOnce.InitiateCheckout) {
+      firedOnce.InitiateCheckout = true;
+      trackPay('InitiateCheckout', { value: 299, currency: 'INR' }, false, wizardState.lead_event_id + '-checkout', data.test);
+    }
+    openCheckout(data.checkout);
   }
 
-  // Left the page at the time step without booking: tell the server once (a short switch to another app counts)
-  function sendLeaveSignal() {
-    if (!leaveArmed || leaveSent || resume || !wizardState.lead_event_id) return;
-    const today = new Date().toISOString().slice(0, 10);
-    try { if (localStorage.getItem('sv_dnb') === today) return; } catch (err) {}
-    leaveSent = true;
-    try { localStorage.setItem('sv_dnb', today); } catch (err) {}
-    beaconJson('/api/lead-signal', { kind: 'didnt_book', lead_event_id: wizardState.lead_event_id });
+  if (contactForm) contactForm.addEventListener('submit', (e) => { e.preventDefault(); submitStep1(); });
+
+  function showAlreadyBookedOnStep1(r) {
+    showPayError((r && r.error) || 'You already have a call booked with us.');
+    if (payErrorBox) {
+      const wa = document.createElement('a');
+      wa.href = 'https://wa.me/' + waNumber;
+      wa.target = '_blank';
+      wa.rel = 'noopener';
+      wa.textContent = ' Need help? Message us on WhatsApp.';
+      payErrorBox.appendChild(wa);
+    }
   }
 
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') sendLeaveSignal();
-  });
-  window.addEventListener('pagehide', sendLeaveSignal);
+  // 4. Razorpay. Facebook's and Instagram's in-app browsers can't run the pop-up checkout well: there the page goes to
+  // Razorpay and comes back (redirect mode), and the server's callback sends them back with a short code only.
+  const inAppBrowser = () => /FBAN|FBAV|FB_IAB|Instagram/i.test(navigator.userAgent || '');
 
-  // No times in the whole 7 days: tell the server once. Shubhang WhatsApps these himself, so no nudges follow.
-  function sendNoTimesSignal() {
-    if (noTimesSent) return;
-    if (!resume && !wizardState.lead_event_id) return;
-    noTimesSent = true;
-    leaveArmed = false;
-    postJson('/api/lead-signal', resume
-      ? { kind: 'no_times', resume_code: resume.code }
-      : { kind: 'no_times', lead_event_id: wizardState.lead_event_id });
-  }
-
-  if (contactForm) {
-    contactForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      submitContactForm();
+  async function openCheckout(c) {
+    const ok = await loadRazorpay();
+    if (!ok || !window.Razorpay) {
+      setPaying(false);
+      showPayError('We couldn’t open Razorpay. Please check your connection and try again.');
+      return;
+    }
+    let reportedFailure = false;
+    let succeeded = false;
+    const options = {
+      key: c.key,
+      order_id: c.orderId,
+      amount: c.amount,
+      currency: c.currency,
+      name: 'Sahajta AI',
+      description: 'Application fee: Lead Conversion Clarity Call',
+      // Name and number only: never the email (Razorpay would send its own receipt; our GST invoice goes to it)
+      prefill: { name: c.name, contact: c.contact },
+      theme: { color: '#0B422A' },
+      handler: (r) => { succeeded = true; onCheckoutSuccess(r); },
+      modal: {
+        ondismiss: () => {
+          setPaying(false);
+          if (succeeded) return;
+          ss.del('sv_paying');
+          // Closed without paying (or after a failed try): one PaymentFailed for a close with no failed try
+          if (!reportedFailure) reportFailure('');
+          showPayFailed();
+        }
+      }
+    };
+    if (inAppBrowser()) {
+      options.redirect = true;
+      options.callback_url = c.callbackUrl;
+    }
+    ss.set('sv_paying', '1');
+    let rzp;
+    try { rzp = new window.Razorpay(options); } catch (err) {
+      setPaying(false);
+      ss.del('sv_paying');
+      showPayError(msg('msgPayError'));
+      return;
+    }
+    rzp.on('payment.failed', (r) => {
+      // Razorpay keeps its window open to try again; the failure is counted now (one PaymentFailed per payment)
+      reportedFailure = true;
+      const pid = r && r.error && r.error.metadata && r.error.metadata.payment_id;
+      reportFailure(pid || '');
     });
+    rzp.open();
+  }
+
+  async function reportFailure(paymentId) {
+    const { data } = await api('/api/pay/failed', { lead_event_id: wizardState.lead_event_id, payment_id: paymentId || '' }, 8000);
+    if (data && data.status === 'paid') { onPaid({}); return; }
+    if (data && data.n) trackPay('PaymentFailed', {}, true, `${wizardState.lead_event_id}-fail-${data.n}`, wizardState.payTest);
+  }
+
+  // 5. Processing: from Razorpay's success until the server says paid (UPI can stay pending for a while)
+  let pollTimer = 0;
+  let pollUntil = 0;
+
+  async function onCheckoutSuccess(r) {
+    goToStep('paying');
+    showSlow(false);
+    const { data } = await api('/api/pay/verify', {
+      lead_event_id: wizardState.lead_event_id,
+      order_id: r.razorpay_order_id, payment_id: r.razorpay_payment_id, signature: r.razorpay_signature
+    }, 20000);
+    if (data && data.status === 'paid') { onPaid({}); return; }
+    if (data && data.status === 'failed') { ss.del('sv_paying'); showPayFailed(); return; }
+    startPolling();
+  }
+
+  function showSlow(on) {
+    const slow = document.getElementById('paying-slow');
+    const note = document.getElementById('paying-note');
+    if (slow) slow.hidden = !on;
+    if (note) note.hidden = on;
+  }
+
+  function startPolling() {
+    goToStep('paying');
+    clearTimeout(pollTimer);
+    pollUntil = Date.now() + 60000;
+    poll();
+  }
+
+  async function poll() {
+    const { data } = await api('/api/pay/status?lead_event_id=' + encodeURIComponent(wizardState.lead_event_id), undefined, 8000);
+    if (data && data.status === 'paid') {
+      if (data.booked) { onBookedElsewhere(); return; }
+      onPaid({});
+      return;
+    }
+    if (data && data.status === 'failed' && Date.now() > pollUntil - 50000) { ss.del('sv_paying'); showPayFailed(); return; }
+    if (Date.now() > pollUntil) { showSlow(true); pollTimer = setTimeout(poll, 10000); return; } // still asking, slower
+    pollTimer = setTimeout(poll, 2000);
+  }
+
+  // Paid (this visit's own payment, or an unused one that carried over): Purchase once, then step 2
+  function onPaid(opts) {
+    clearTimeout(pollTimer);
+    ss.del('sv_paying');
+    wizardState.paid = true;
+    const id = wizardState.lead_event_id;
+    if (!opts.carried && id && ss.get('sv_purchase') !== id) {
+      ss.set('sv_purchase', id);
+      trackPay('Purchase', { value: 299, currency: 'INR', content_name: 'Application fee' }, false, id + '-pay', wizardState.payTest);
+    }
+    if (!modalBackdrop.classList.contains('active')) { wizardState.step = '2'; return; } // closed meanwhile: step 2 on reopen
+    goToStep('2');
+  }
+
+  function onBookedElsewhere() {
+    clearTimeout(pollTimer);
+    ss.del('sv_paying');
+    wizardState.paid = true;
+    wizardState.booked = true;
+    window.location.assign('/thank-you');
   }
 
   // 5. Open times
@@ -655,13 +759,10 @@ document.addEventListener('DOMContentLoaded', () => {
   function renderTimeZoneLine() {
     const line = document.getElementById('tz-line');
     if (!line) return;
+    // Fee flow 05: only "Times in your time zone (IST)" (the city's name outside India)
     const tz = wizardState.timezone || '';
-    if (tz === 'Asia/Kolkata' || tz === 'Asia/Calcutta') {
-      line.textContent = msg('tzIndia');
-    } else {
-      const city = tz.split('/').pop().replace(/_/g, ' ') || tz;
-      line.textContent = msg('tzOther').replace('{zone}', city);
-    }
+    const zone = (tz === 'Asia/Kolkata' || tz === 'Asia/Calcutta') ? 'IST' : (tz.split('/').pop().replace(/_/g, ' ') || tz);
+    line.textContent = msg('tzLine').replace('{zone}', zone);
   }
 
   // Time picker state lives outside the render so a failed booking can reload the times
@@ -871,7 +972,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
           <div class="slot-summary-box">
             <div class="selected-slot-badge">${activeFullSlot}</div>
-            <button type="button" class="btn-primary" id="btn-confirm-final-slot" ${isConfirmDisabled ? 'disabled' : ''}>${msg('msgBook')}</button>
+            <button type="button" class="btn-primary" id="btn-confirm-final-slot" ${isConfirmDisabled ? 'disabled' : ''}>${isConfirmDisabled ? 'Book' : bookLabel(picker.selectedDate, picker.selectedTimeStr)}</button>
           </div>
         </div>
       `;
@@ -941,6 +1042,14 @@ document.addEventListener('DOMContentLoaded', () => {
     return `${days[date.getDay()]}, ${date.getDate()} ${months[date.getMonth()]} at ${time} ${zone}`;
   }
 
+  // "Book Thu 3 Dec, 11:00 am" (Fee flow 05: "Book {day date}, {time}")
+  function bookLabel(date, timeStr) {
+    const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const time = String(timeStr || '').replace(/^0(\d)/, '$1').replace(/\s*([AP])M$/i, (m, x) => ' ' + x.toLowerCase() + 'm');
+    return msg('msgBook').replace('{slot}', `${days[date.getDay()]} ${date.getDate()} ${months[date.getMonth()]}, ${time}`);
+  }
+
   // The booking failed: stay on the time screen, show the message, reload the times, let the visitor pick again
   function showBookingFailure(kind) {
     isSubmittingLead = false;
@@ -954,7 +1063,6 @@ document.addEventListener('DOMContentLoaded', () => {
   // only that the details are in their email and WhatsApp for help.
   function showAlreadyBooked(r) {
     isSubmittingLead = false;
-    leaveArmed = false; // they have a call: never a "didn't book"
     const container = document.getElementById('cal-embed-container');
     if (!container) return;
     const box = document.createElement('div');
@@ -981,146 +1089,148 @@ document.addEventListener('DOMContentLoaded', () => {
     container.scrollIntoView({ block: 'nearest' });
   }
 
+  // No times in the whole 7 days: tell the server once. Shubhang WhatsApps these himself.
+  function sendNoTimesSignal() {
+    if (noTimesSent) return;
+    if (resume && resume.code) { noTimesSent = true; postJson('/api/lead-signal', { kind: 'no_times', resume_code: resume.code }); return; }
+    if (!wizardState.lead_event_id) return;
+    noTimesSent = true;
+    postJson('/api/lead-signal', { kind: 'no_times', lead_event_id: wizardState.lead_event_id });
+  }
+
+  // 6. The booking (step 2's button). The server books only with a paid, unused payment and takes the name, email and
+  // number from it: the browser sends only which payment (this visit's ID, or the link's code) and the time.
   function handleSlotConfirmation(slotText) {
-    wizardState.bookedSlot = slotText;
     // The Schedule event ID is made before the booking call. A retry reuses it, so Meta counts it once.
     if (!wizardState.schedule_event_id) wizardState.schedule_event_id = newId();
-    const common = {
+    const payload = {
+      slotDate: wizardState.slotDate,
+      slotTime: wizardState.slotTime,
+      bookedSlot: slotText,
+      timezone: wizardState.timezone,
       schedule_event_id: wizardState.schedule_event_id,
       page_url: window.location.href.split('#')[0],
       sv_attrib: attributionNow(),
       fbp: readCookie('_fbp'),
-      fbc: readCookie('_fbc')
+      fbc: readCookie('_fbc'),
+      consent_at: wizardState.consent_at
     };
-    if (resume) {
-      // From a nudge's link: only the code and this visit's own time and ad cookies. The server has the rest.
-      submitLeadToBackend(Object.assign({
-        resume_code: resume.code,
-        slotDate: wizardState.slotDate,
-        slotTime: wizardState.slotTime,
-        bookedSlot: slotText,
-        timezone: wizardState.timezone
-      }, common));
-      return;
-    }
-    submitLeadToBackend(Object.assign({}, wizardState, common, {
-      hp_note: trapInput ? trapInput.value : '',
-      form_ms: formMs()
-    }));
+    if (resume && resume.payCode) payload.pay_code = resume.payCode;
+    else if (resume && resume.code) payload.resume_code = resume.code;
+    else payload.lead_event_id = wizardState.lead_event_id;
+    submitBooking(payload);
   }
 
-  async function submitLeadToBackend(payload) {
+  async function submitBooking(payload) {
     let result = null;
     let succeeded = false;
-
     try {
       const response = await fetch('/api/submit-lead', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
-
       result = await response.json();
       succeeded = response.ok && !!result && result.success === true;
     } catch (err) {
-      console.error('Error submitting lead:', err);
+      console.error('Error booking:', err);
     }
 
-    // Open the thank-you page only when the booking went through. Anything else stays on the time screen,
-    // except an email Cal.com can't send to: back to the email field, with the picked time kept.
+    // Anything but a booking stays on step 2 (their payment is safe)
     if (!succeeded) {
-      if (!resume && result && result.code === 'email') { askToFixEmail(result.error); return; }
       if (result && result.code === 'already-booked') { showAlreadyBooked(result); return; }
-      // The time is no longer open (taken, or past the booking notice): fresh times and "pick another"
       if (result && result.code === 'taken') { showBookingFailure('taken'); return; }
+      if (result && result.code === 'not-paid') { isSubmittingLead = false; wizardState.paid = false; endResume(); goToStep('1'); return; }
       showBookingFailure();
       return;
     }
 
-    // Schedule fires once, here, after a booking succeeds, with the same ID the server uses. The /thank-you page never fires it.
-    // A bot sends nothing, and on production a test booking never reaches the live Pixel from the browser.
+    // Schedule (content_name "Clarity Call booked"), once, with the server's ID. The /thank-you page never fires it.
     const scheduleId = payload.schedule_event_id;
     if (window.SVTrack) window.SVTrack.config().then(cfg => {
-      const isBot = !resume && ((payload.hp_note) || !(Number(payload.form_ms) >= 3000));
-      if (isBot || (result && result.test && cfg.pixelKind === 'live')) return;
-      track.standard('Schedule', { content_name: 'Lead Conversion Clarity Call' }, scheduleId);
+      if (result && result.test && cfg.pixelKind === 'live') return;
+      track.standard('Schedule', { content_name: 'Clarity Call booked' }, scheduleId);
     });
 
     // The booking details stay in this browser's session memory, never in the page address
-    leaveArmed = false; // they booked: never a "Didn't book" email
+    const fullName = (resume && resume.firstName) || (result && result.lead && result.lead.name) || wizardState.name || '';
     const booked = {
-      // From a nudge's link the first name comes from /api/resume's reply
-      firstName: resume ? resume.firstName : ((payload.name || '').trim().split(/\s+/)[0] || ''),
+      firstName: String(fullName).trim().split(/\s+/)[0] || '',
       slotDate: payload.slotDate,
       slotTime: payload.slotTime,
       timezone: payload.timezone,
       rescheduleUrl: (result && result.rescheduleUrl) || '',
       bookingCode: (result && result.bookingCode) || '' // "Ref …" on the WhatsApp confirm message
     };
-    try { sessionStorage.setItem('sv_booked', JSON.stringify(booked)); } catch (err) {}
-
-    // Reset the form so Back from /thank-you never shows the time step again
-    endResume();
-    resetBookingForm();
-
-    // Short pause so the Schedule event leaves the browser before the page changes
-    setTimeout(() => { window.location.assign('/thank-you'); }, 300);
-  }
-
-  function resetBookingForm() {
-    wizardState.currentStep = 1;
-    ['q1_situation', 'q2_urgency', 'name', 'company', 'email', 'whatsapp_number', 'bookedSlot', 'slotDate', 'slotTime', 'lead_event_id', 'schedule_event_id', 'consent_at'].forEach(k => {
-      wizardState[k] = '';
-    });
-    try { sessionStorage.removeItem('sv_lead_event_id'); } catch (err) {} // after a booking, a new booking is a new visit
-    leaveArmed = false;
-    leaveSent = false;
-    noTimesSent = false;
-    formShownAt = 0;
-    formStartTracked = false;
-    calendarViewTracked = false;
-    delete firedOnce.Lead;
-    [nameInput, companyInput, emailInput, phoneInput, phoneIntlInput].forEach(el => {
-      el.value = '';
-      delete el.dataset.touched;
-    });
-    Object.values(fieldGroups).forEach(g => g.classList.remove('has-error'));
-    if (phoneIsInternational) {
-      phoneIsInternational = false;
-      phoneIndiaRow.hidden = false;
-      phoneIntlInput.hidden = true;
-      toggleIntl.hidden = false;
-      toggleIndia.hidden = true;
-      errWhatsapp.textContent = errWhatsappDefault;
-    }
-    document.querySelectorAll('.js-q1-option, .js-q2-option').forEach(c => c.classList.remove('selected'));
-    picker.selectedDate = null;
-    picker.selectedTimeStr = null;
-    picker.bookingError = false;
-    picker.loadError = false;
-    Object.keys(monthSlotsCache).forEach(k => delete monthSlotsCache[k]);
+    ss.set('sv_booked', JSON.stringify(booked));
+    wizardState.booked = true;
     isSubmittingLead = false;
-    emailCheckedFor = '';
-    emailCheck = { email: '', promise: null };
-    hideEmailHint();
-    if (errEmail) errEmail.textContent = errEmailDefault;
-    goToStep(1);
-    modalBackdrop.classList.remove('active');
-    document.body.classList.remove('modal-open');
+    bookingTest = !!(result && result.test);
+    // Step 3: company details (skipping keeps the booking)
+    goToStep('3');
   }
 
-  // Back from /thank-you can restore this page from the browser's cache: make sure the form is at the start
-  window.addEventListener('pageshow', (e) => {
-    if (e.persisted) {
-      let booked = false;
-      try { booked = !!sessionStorage.getItem('sv_booked'); } catch (err) {}
-      if (booked) { endResume(); resetBookingForm(); }
-    }
+  // 7. Step 3: company details
+  let bookingTest = false;
+  const companyForm = document.getElementById('company-form');
+  const companyInput = document.getElementById('field-company');
+  const gstinInput = document.getElementById('field-gstin');
+  const companyChoice = { leads: '', problem: '' };
+  [['choice-leads', 'leads'], ['choice-problem', 'problem']].forEach(([id, key]) => {
+    const row = document.getElementById(id);
+    if (!row) return;
+    row.querySelectorAll('.choice-chip').forEach(chip => {
+      chip.addEventListener('click', () => {
+        const on = companyChoice[key] !== chip.dataset.value;
+        companyChoice[key] = on ? chip.dataset.value : '';
+        row.querySelectorAll('.choice-chip').forEach(c => c.setAttribute('aria-pressed', String(on && c === chip)));
+      });
+    });
+  });
+  const gstinOk = (v) => !v || /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(v);
+  if (gstinInput) gstinInput.addEventListener('input', () => {
+    gstinInput.value = gstinInput.value.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 15);
+    if (gstinInput.closest('.form-group').classList.contains('has-error')) gstinInput.closest('.form-group').classList.toggle('has-error', !gstinOk(gstinInput.value));
   });
 
-  // ---- Opened from a nudge email's link (/?r={code}; the head script already took the code out of the address) ----
+  function finishToThankYou() {
+    endResume();
+    ss.del('sv_lead_event_id'); // after a booking, a new booking is a new visit
+    ss.del('sv_step1');
+    setTimeout(() => { window.location.assign('/thank-you'); }, 300); // the events leave the browser first
+  }
+
+  let savingCompany = false;
+  if (companyForm) companyForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (savingCompany) return;
+    const company = companyInput.value.trim();
+    const gstin = gstinInput ? gstinInput.value.trim() : '';
+    companyInput.closest('.form-group').classList.toggle('has-error', !company);
+    if (gstinInput) gstinInput.closest('.form-group').classList.toggle('has-error', !gstinOk(gstin));
+    if (!company) { companyInput.focus(); return; }
+    if (!gstinOk(gstin)) { gstinInput.focus(); return; }
+    savingCompany = true;
+    const btn = document.getElementById('btn-company-submit');
+    if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+    const body = {
+      company, role: document.getElementById('field-role').value.trim(), city: document.getElementById('field-city').value.trim(),
+      gstin, leads: companyChoice.leads, problem: companyChoice.problem
+    };
+    if (resume && resume.payCode) body.pay_code = resume.payCode; else body.lead_event_id = wizardState.lead_event_id;
+    const { data } = await api('/api/company-details', body, 10000);
+    if (data && data.ok && data.eventId) trackPay('CompanyFormDone', {}, true, data.eventId, data.test || bookingTest);
+    finishToThankYou(); // the booking is made either way
+  });
+  const skipBtn = document.getElementById('btn-company-skip');
+  if (skipBtn) skipBtn.addEventListener('click', finishToThankYou);
+
+  // Back from /thank-you can restore this page from the browser's cache: the pop-up goes to the thank-you page again
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted && ss.get('sv_booked') && wizardState.booked) closeModal();
+  });
+
+  // 8. Links that open the pop-up (the head script already took each code out of the address)
   const welcomeLine = document.getElementById('welcome-line');
   const startAgainRow = document.getElementById('start-again-row');
   const btnStartAgain = document.getElementById('btn-start-again');
@@ -1133,54 +1243,102 @@ document.addEventListener('DOMContentLoaded', () => {
         : '';
     }
     if (startAgainRow) startAgainRow.hidden = !on;
-    if (btnStep4Back) btnStep4Back.hidden = on; // no Back button: "Not you? Start again" is the only way back
   }
 
   function endResume() {
     resume = null;
-    try { sessionStorage.removeItem('sv_resume'); } catch (err) {}
+    ss.del('sv_resume');
+    ss.del('sv_paycode');
     showResumeParts(false);
   }
 
+  // A nudge's link (/?r=): only with an unused payment (the server checks)
   async function tryResume() {
-    let code = '';
-    try { code = sessionStorage.getItem('sv_resume') || ''; } catch (err) {}
-    if (!code) return;
-    let data = null;
-    try {
-      const res = await fetch('/api/resume', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code })
-      });
-      data = await res.json();
-    } catch (err) {
-      return; // no connection: leave the normal page, keep the code for a reload
-    }
-    if (!data || !data.ok) {
-      try { sessionStorage.removeItem('sv_resume'); } catch (err) {} // anything else: the normal page, with no error
+    const code = ss.get('sv_resume');
+    if (!code) return false;
+    const { res, data } = await api('/api/resume', { code }, 8000);
+    if (!res) return false; // no connection: keep the code for a reload
+    if (!data || !data.ok) { ss.del('sv_resume'); return false; }
+    resume = { code, firstName: String(data.firstName || '') };
+    wizardState.paid = true;
+    showResumeParts(true);
+    wizardState.step = '2';
+    openModal(null);
+    return true;
+  }
+
+  // "Pick your time" (/?p=): paid, didn't book (Fee flow 07)
+  async function tryPayCode() {
+    const code = ss.get('sv_paycode');
+    if (!code) return false;
+    track.event('FollowUpSlotClick');
+    const { res, data } = await api('/api/pay/resume', { code }, 8000);
+    if (!res) return false;
+    if (!data || !data.ok) { ss.del('sv_paycode'); return false; }
+    resume = { payCode: code, firstName: String(data.firstName || '') };
+    wizardState.paid = true;
+    showResumeParts(true);
+    wizardState.step = '2';
+    openModal(null);
+    return true;
+  }
+
+  // Back from Razorpay's redirect (/?pay_s=), or a reload after paying: the server's status decides the screen
+  async function tryPayReturn() {
+    const code = ss.get('sv_pay_s');
+    ss.del('sv_pay_s');
+    let id = ss.get('sv_lead_event_id');
+    const query = code ? 'pay_s=' + encodeURIComponent(code) : (/^[0-9a-f-]{36}$/i.test(id) ? 'lead_event_id=' + encodeURIComponent(id) : '');
+    if (!query) return;
+    const { data } = await api('/api/pay/status?' + query, undefined, 8000);
+    if (!data || !data.ok || data.status === 'none') return;
+    if (data.lead_event_id) { id = data.lead_event_id; ss.set('sv_lead_event_id', id); }
+    wizardState.lead_event_id = id;
+    restoreStep1();
+    const wasPaying = !!code || ss.get('sv_paying') === '1';
+    if (data.status === 'paid') {
+      if (data.booked) { wizardState.paid = true; wizardState.booked = true; return; } // reopening goes to the thank-you page
+      wizardState.paid = true;
+      wizardState.step = '2';
+      if (wasPaying) { openModal(null); onPaid({}); }
       return;
     }
-    resume = { code, firstName: String(data.firstName || '') };
-    showResumeParts(true);
-    wizardState.currentStep = 4;
+    if (!wasPaying) return;
+    if (data.status === 'failed') { openModal(null); showPayFailed(); ss.del('sv_paying'); return; }
+    openModal(null); // created or pending: confirming, as after the checkout (a UPI app can take a while)
+    startPolling();
+  }
+
+  // An unpaid follow-up's link (/?u=): the pop-up opens at step 1
+  function tryFollowUp() {
+    if (!ss.get('sv_followup')) return false;
+    ss.del('sv_followup');
+    track.event('FollowUpPayClick');
     openModal(null);
+    return true;
   }
 
   if (btnStartAgain) {
     btnStartAgain.addEventListener('click', () => {
-      // Drops the code (it stays unused) and opens the form from the first question, as a new visit
+      // Drops the link (its payment stays unused) and opens step 1 as a new visit
       endResume();
+      wizardState.paid = false;
+      wizardState.step = '1';
+      wizardState.lead_event_id = '';
+      ss.del('sv_lead_event_id');
       delete firedOnce.Lead;
       delete firedOnce.InitiateCheckout;
-      resetBookingForm();
-      modalBackdrop.classList.add('active');
-      document.body.classList.add('modal-open');
-      goToStep(1);
+      goToStep('1');
     });
   }
 
-  tryResume();
+  (async () => {
+    if (await tryPayCode()) return;
+    if (await tryResume()) return;
+    await tryPayReturn();
+    tryFollowUp();
+  })();
+
 
   // Video Testimonial Interactive Controller (Auto-Pause Others & Full Native Controls)
   const allVideos = document.querySelectorAll('.video-wrapper video');
@@ -1232,8 +1390,8 @@ document.addEventListener('DOMContentLoaded', () => {
   // 1. Starts on its own, muted, captions on. 2. A big gold "Click for sound" button over it.
   // 3. On tap: restarts from 0:00 with sound, captions stay on. 4. If the phone blocks autoplay
   // (low-power mode, data saver): the poster with the same button, which plays it with sound.
-  // Tracking: ViewContent when it starts with sound (a muted autoplay is not a view), then
-  // VideoProgress at 25, 50, 75 and 95 percent of that watch (each once).
+  // Tracking (Fee flow 08): VSLStart when it starts with sound (a muted autoplay is not a view), then
+  // VSLProgress at 25, 50, 75 and 95 percent of that watch (each once).
   const salesVideo = document.getElementById('sales-video');
   const salesBtn = document.getElementById('sales-sound-btn');
   const salesPanel = document.getElementById('sales-panel');
@@ -1336,7 +1494,7 @@ document.addEventListener('DOMContentLoaded', () => {
       // Laptops: the browser's own control bar. Phones: ours (each phone's own bar is different; an iPhone's has no pause)
       if (touch && salesBar) salesBar.hidden = false; else salesVideo.controls = true;
       showCaptions();
-      track.event('ViewContent', { content_name: 'Sales video' }, false);
+      track.event('VSLStart');
       const playFromStart = () => { salesVideo.currentTime = 0; salesVideo.play().catch(() => {}); };
       // Already attached: play now, inside the tap (iPhones need that). Otherwise as soon as it is attached.
       if (attached) playFromStart();
@@ -1423,7 +1581,7 @@ document.addEventListener('DOMContentLoaded', () => {
       [25, 50, 75, 95].forEach(mark => {
         if (pct >= mark && !reached[mark]) {
           reached[mark] = true;
-          track.event('VideoProgress', { percent: mark });
+          track.event('VSLProgress', { percent: mark });
         }
       });
     });
