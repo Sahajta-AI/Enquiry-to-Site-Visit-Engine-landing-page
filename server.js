@@ -83,6 +83,10 @@ app.get('/terms-and-conditions', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'terms-and-conditions.html'));
 });
 
+app.get('/refund-policy', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'refund-policy.html'));
+});
+
 app.get('/cookie-policy', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'cookie-policy.html'));
 });

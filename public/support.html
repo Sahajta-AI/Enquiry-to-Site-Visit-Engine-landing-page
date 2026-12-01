@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Contact &amp; Support — Sahajta AI</title>
-  <meta name="description" content="Get in touch with the Sahajta AI technical and support team for Enquiry-to-Site-Visit Engine inquiries.">
+  <meta name="description" content="Contact Sahajta AI: email, registered address, refunds and booking help.">
   
   
   <link rel="stylesheet" href="/css/main.css">
@@ -61,7 +61,16 @@
       font-size: 1.35rem;
       font-weight: 700;
       color: var(--text-main);
-      margin-bottom: 1.25rem;
+      margin: 2rem 0 0.75rem;
+    }
+    .support-text {
+      font-size: 0.975rem;
+      line-height: 1.7;
+      color: var(--text-secondary);
+    }
+    @media (max-width: 640px) {
+      .info-grid { grid-template-columns: 1fr; }
+      .support-card { padding: 1.75rem 1.25rem; }
     }
   </style>
 </head>
@@ -83,45 +92,29 @@
 
       <div class="info-grid">
         <div class="info-box">
-          <h3>✉️ Email Support</h3>
-          <p>For technical inquiries, system support, or strategy call rescheduling:</p>
-          <p style="margin-top: 0.5rem; font-weight: 700;"><a href="mailto:shubhang@sahajta.com">shubhang@sahajta.com</a></p>
+          <h3>Email</h3>
+          <p>For your booking, moving your call, refunds, or anything else:</p>
+          <p style="margin-top: 0.5rem; font-weight: 700;"><a href="mailto:hello@sahajta.com">hello@sahajta.com</a></p>
         </div>
 
         <div class="info-box">
-          <h3>🏢 Corporate Details</h3>
+          <h3>Registered office</h3>
           <p><strong>Sahajta AI Solution Pvt Ltd</strong></p>
-          <p>Managed System Partner for Residential Developers</p>
-          <p style="margin-top: 0.5rem;"><a href="https://sahajta.com" target="_blank" rel="noopener">www.sahajta.com</a></p>
+          <p>1369 A R.K Puram, Engineering College Kota, Kota, Rajasthan 324010, India</p>
+          <p style="margin-top: 0.5rem;">CIN U63999RJ2026PTC111789 · GSTIN 29ABSCS8297F1ZB</p>
+        </div>
+
+        <div class="info-box">
+          <h3>Office</h3>
+          <p>C/o Proworks, 2nd Floor, 235 Binnamangala, 13th Cross Road, Hoyasala Nagar 2nd Stage, Indiranagar, Bengaluru, Karnataka 560038, India</p>
         </div>
       </div>
 
-      <h2 class="support-form-title">Send Us a Direct Message</h2>
-      <form id="support-contact-form" action="/api/submit-lead" method="POST">
-        <div class="form-group">
-          <label class="form-label" for="sup-name">Full Name *</label>
-          <input type="text" id="sup-name" name="name" class="form-input" placeholder="e.g. Vikram Sharma" required>
-        </div>
+      <h2 class="support-form-title">Refunds</h2>
+      <p class="support-text">The ₹299 application fee is non-refundable, with a few exceptions: if you miss your call you get one new time, and if we can’t hold your call and can’t agree a new time, you get your ₹299 back within 7 days. If you were charged twice, or couldn’t book because of an error on our side, we refund you too. The full terms are in our <a href="/refund-policy">Refund and Cancellation Policy</a>. To ask for a refund, email us with your name, the email you booked with, and the payment date.</p>
 
-        <div class="form-group">
-          <label class="form-label" for="sup-email">Email Address *</label>
-          <input type="email" id="sup-email" name="email" class="form-input" placeholder="vikram@apexrealty.com" required>
-        </div>
-
-        <div class="form-group">
-          <label class="form-label" for="sup-company">Company / Project Name *</label>
-          <input type="text" id="sup-company" name="company" class="form-input" placeholder="e.g. Apex Realty" required>
-        </div>
-
-        <div class="form-group">
-          <label class="form-label" for="sup-msg">How can we help? *</label>
-          <textarea id="sup-msg" name="notes" class="form-input" style="height: 110px; padding: 0.85rem;" placeholder="Tell us about your project or technical support question..." required></textarea>
-        </div>
-
-        <button type="submit" class="btn-primary">
-          <span>Send Message →</span>
-        </button>
-      </form>
+      <h2 class="support-form-title">Typed your email or number wrong?</h2>
+      <p class="support-text">If you paid but typed your email or WhatsApp number wrong, write to us from any email address. Tell us your name, the correct details, and the payment date (or the Razorpay payment ID from your receipt). We’ll correct it and send your booking details again.</p>
     </div>
   </main>
 
@@ -141,6 +134,7 @@
         <li><a href="https://www.linkedin.com/company/sahajta-ai/" target="_blank" rel="noopener">LinkedIn</a></li>
         <li><a href="/privacy-policy">Privacy policy</a></li>
         <li><a href="/terms-and-conditions">Terms and conditions</a></li>
+        <li><a href="/refund-policy">Refund policy</a></li>
         <li><a href="/cookie-policy">Cookie policy</a></li>
         <li><a href="/disclaimer">Disclaimer</a></li>
         <li><a href="/support">Support and contact</a></li>
