@@ -1901,7 +1901,9 @@ test('Fee flow 07 recovery: 30 minutes after paying with no booking, a "Pick you
   await payNow(b);
   await runQueue(() => sent.some(e => e.to === 'late@example.com'));
   const mail = sent.find(e => e.to === 'late@example.com');
-  assert.strictEqual(mail.subject, 'Pick your time: your call is paid for');
+  assert.strictEqual(mail.subject, 'Got your ₹299. Next: pick a time');
+  assert.ok(mail.text.startsWith('Hi Late, this is Shubhang from Sahajta AI.\n\nI got your ₹299 fee. Thank you.\n\nYour call is not booked yet. Please pick a time here:\n'));
+  assert.ok(!/slot is held/i.test(mail.text));
   const code = mail.text.match(/\?p=([A-Za-z0-9_-]{22})/)[1];
   assert.ok(sent.some(e => e.subject === 'Paid but didn’t pick a time' && /https:\/\/wa\.me\/919822233377\?text=/.test(e.text)));
   assert.deepStrictEqual(await (await rawPost('/api/pay/resume', { code })).json(), { ok: true, firstName: 'Late' });
@@ -1957,6 +1959,17 @@ test('Fee flow 05 step 3: company details only after a booking; a bad GSTIN or b
   await lafter._idle();
   assert.deepStrictEqual(metaCalls.filter(m => m.event.event_name === 'CompanyFormDone').map(m => m.event.event_id), [b.lead_event_id + '-company']);
   assert.strictEqual((await store.get('pay:' + b.lead_event_id)).company.gstin, '27ABCDE1234F1Z5');
+});
+
+test('Fee flow 07 emails: Shubhang\'s exact words; a blank first name reads "there", never "Hi ,"', () => {
+  const emails = require(path.join(tmp, 'lib', 'emails.js'));
+  const r = emails.payRecoveryEmail({ first: '', link: 'https://x/?p=abc' });
+  assert.ok(r.text.startsWith('Hi there, this is Shubhang from Sahajta AI.'));
+  assert.ok(r.text.endsWith('Link not working? Or no time suits you? Just reply with a time. I will book it or send you the closest one.\n\nTalk soon,\nShubhang'));
+  const r2 = emails.payReminderEmail({ first: '', link: 'https://x/?p=abc' });
+  assert.strictEqual(r2.subject, 'Your call still needs a time');
+  assert.ok(r2.text.startsWith('Hi there, Shubhang here.\n\nThanks again for paying the ₹299 fee.'));
+  assert.match(r2.text, /On the call, we will find where your leads go cold\. Then we will plan how to fix it\./);
 });
 
 test('Fee flow 07 refund: marked refunded (it can no longer book), and if they already have a call, Shubhang decides (alert, never auto-cancelled)', async () => {
