@@ -123,10 +123,10 @@ test('second email and nudges: subjects and sign-offs', () => {
 test('email to Shubhang about someone who did not book', () => {
   const lead = { name: 'Asha Rao', company: 'Skyline', email: 'a@b.co', whatsapp_number: '9876543210', q1_situation: 'Q1', q2_urgency: 'Q2' };
   const a = emails.leaveEmail('didnt_book', lead, emails.NUDGE_STARTED_LINE);
-  assert.strictEqual(a.subject, 'Didn’t book: Asha Rao, Skyline');
+  assert.strictEqual(a.subject, 'Didn’t book: Asha Rao');
   assert.ok(a.text.endsWith('They get our two nudge emails unless they book or reply.'));
   const b = emails.leaveEmail('no_times', lead, emails.NUDGE_NONE_LINE);
-  assert.strictEqual(b.subject, 'No times shown: Asha Rao, Skyline');
+  assert.strictEqual(b.subject, 'No times shown: Asha Rao');
   assert.ok(b.text.endsWith('No nudge emails for them: WhatsApp them yourself.'));
 });
 
@@ -174,7 +174,6 @@ test('Gmail MIME: reply headers, HTML with a plain copy, non-ASCII safe', () => 
 });
 
 const metaLib = require('../lib/meta');
-const qualify = require('../lib/qualify');
 const bookingmeta = require('../lib/bookingmeta');
 
 test('5.3 hashing: email, phone, names exactly as the brief says', () => {
@@ -196,17 +195,6 @@ test('5.3 fbc: the cookie wins; otherwise fb.1.{first_seen ms}.{fbclid} with fbc
   const ms = Date.parse('2026-11-05T10:00:00.000Z');
   assert.strictEqual(metaLib.buildFbc('', { fbclid: 'AbC_xYz', first_seen: '2026-11-05T10:00:00.000Z' }), `fb.1.${ms}.AbC_xYz`);
   assert.strictEqual(metaLib.buildFbc('', {}), undefined);
-});
-
-test('5.5 qualified: both answers fit, compared exactly', () => {
-  const fit1 = 'We run paid ads but leads go cold because follow-up is slow';
-  const fit1b = 'We run paid ads but too few leads book or attend site visits';
-  assert.ok(qualify.isQualified(fit1, 'As soon as possible'));
-  assert.ok(qualify.isQualified(fit1b, 'Within the next 30 days'));
-  assert.ok(!qualify.isQualified(fit1, 'Within the next 1 to 3 months'));
-  assert.ok(!qualify.isQualified('We are still planning or exploring', 'As soon as possible'));
-  assert.ok(!qualify.isQualified(fit1 + ' ', 'As soon as possible'), 'exact match only');
-  assert.ok(qualify.q1Fits(fit1) && !qualify.q2Fits('x'));
 });
 
 test('6.2 Cal.com metadata limits: at most 50 keys, keys up to 40 characters, values up to 500', () => {
@@ -253,21 +241,19 @@ test('sales video: no address plays the Mux stream, "none" hides it; poster and 
   } finally { if (keep === undefined) delete process.env.SALES_VIDEO_URL; else process.env.SALES_VIDEO_URL = keep; }
 });
 
-test('"Didn\'t book" email: the answers in the words the person picked on screen, not the saved values', () => {
-  const lead = { name: 'Asha Rao', company: 'Rao Estates', email: 'a@x.com', whatsapp_number: '9876543210',
-    q1_situation: 'We run paid ads but leads go cold because follow-up is slow', q2_urgency: 'Within the next 30 days' };
-  const e = emails.leaveEmail('didnt_book', lead, '');
-  assert.match(e.text, /What’s happening right now: We run ads, but leads go cold because follow-up is slow\n/);
-  assert.match(e.text, /When they’d want it running: Within 30 days$/);
+test('Fee flow 12: the "Didn\'t book" email has step 1\'s details and the payment\'s status (no Q1/Q2 lines)', () => {
+  const lead = { name: 'Asha Rao', email: 'a@x.com', whatsapp_number: '9876543210' };
+  const e = emails.leaveEmail('didnt_book', lead, '', 'paid');
+  assert.strictEqual(e.text, 'Name: Asha Rao\nEmail: a@x.com\nWhatsApp: 9876543210\nApplication fee: paid, no time picked yet');
+  assert.match(emails.leaveEmail('no_times', lead, '', 'unpaid').text, /Application fee: not paid$/);
 });
 
-test('Fee flow 05: the pop-up no longer asks the 2 questions; lib/qualify.js keeps a label for every old saved value (old leads and nudges)', () => {
+test('Fee flow 05 + 10: the pop-up no longer asks the 2 questions, and lib/qualify.js is retired', () => {
   const html = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'index.html'), 'utf8');
   assert.strictEqual([...html.matchAll(/class="option-label-text"/g)].length, 0);
   assert.match(html, /Step 1 of 3/);
-  [...qualify.Q1_VALUES, ...qualify.Q2_VALUES].forEach(v => assert.ok(qualify.SHOWN[v], 'label for ' + v));
+  assert.ok(!require('fs').existsSync(require('path').join(__dirname, '..', 'lib', 'qualify.js')));
 });
-
 test('nudge-link booking: each saved ad-source detail this visit lacks is reused, one by one; this visit\'s own details win', () => {
   const prev = process.env.NEW_TRACKING;
   process.env.NEW_TRACKING = 'on';

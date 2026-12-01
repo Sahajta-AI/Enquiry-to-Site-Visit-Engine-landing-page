@@ -773,9 +773,10 @@ test('8.3: no times shown emails Shubhang with the WhatsApp line and starts no n
   await post('/api/lead', body);
   const r = await (await post('/api/lead-signal', { kind: 'no_times', lead_event_id: body.lead_event_id })).json();
   assert.strictEqual(r.result, 'sent');
-  assert.strictEqual(sent[0].subject, 'No times shown: Zed Khan, Skyline Homes');
+  assert.strictEqual(sent[0].subject, 'No times shown: Zed Khan');
   assert.ok(sent[0].text.endsWith('No nudge emails for them: WhatsApp them yourself.'));
-  assert.strictEqual(published.length, 0);
+  const kinds = await Promise.all(published.map(async p => ((await store.get('job:' + p.jobId)) || {}).kind));
+  assert.ok(!kinds.includes('task'), 'no nudge jobs (only the unpaid check, which stops at send time for a paid visit)');
 });
 
 test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] 8.3: the daily limit stops new pairs and alerts once', async () => {
@@ -1134,7 +1135,7 @@ test('6.2 + 12 NEW_TRACKING off: the booking holds only test and qualified, and 
   process.env.NEW_TRACKING = 'off';
   try {
     await post('/api/submit-lead', bookingBody({ email: 'off@example.com' }));
-    assert.deepStrictEqual(Object.keys(calBookingPosts[0].metadata).sort(), ['booking_code', 'lead_event_id', 'paid', 'qualified', 'test'], 'booking_code (Pranamya\'s WhatsApp flow), paid and lead_event_id (Fee flow 06) are always saved');
+    assert.deepStrictEqual(Object.keys(calBookingPosts[0].metadata).sort(), ['booking_code', 'lead_event_id', 'paid', 'test'], 'booking_code (Pranamya\'s WhatsApp flow), paid and lead_event_id (Fee flow 06) are always saved');
   } finally { delete process.env.NEW_TRACKING; }
 });
 
@@ -2026,4 +2027,92 @@ test('Fee flow 10: an unused payment carries over by the same number in another 
   await payNow(b);
   const r = await payOrder(step1({ email: 'fmt2@example.com', whatsapp_number: '+919822200011' }));
   assert.deepStrictEqual(r.body, { ok: true, paid: true, carried: true });
+});
+
+// ---------------------------------------------------------------------------
+// Fee flow 12: the unpaid follow-up
+// ---------------------------------------------------------------------------
+const emailsLib = require(path.join(tmp, 'lib', 'emails.js'));
+async function withCopy(fn) { const keep = emailsLib.UNPAID_COPY_COMPLETE; emailsLib.UNPAID_COPY_COMPLETE = true; try { await fn(); } finally { emailsLib.UNPAID_COPY_COMPLETE = keep; } }
+
+test('Fee flow 12: the emails stay off while Shubhang\'s copy has cut-off lines (nothing is sent)', async () => {
+  reset();
+  assert.strictEqual(emailsLib.UNPAID_COPY_COMPLETE, false, 'the screenshots cut 5 lines: the copy is incomplete');
+  const b = lead({ email: 'cut12@example.com', whatsapp_number: '9811112201', _unpaid: true });
+  await post('/api/lead', b);
+  await lafter._idle();
+  const results = await runQueue();
+  assert.ok(results.includes('skipped:copy-incomplete'));
+  assert.strictEqual(sent.filter(e => e.to === 'cut12@example.com').length, 0);
+});
+
+test('Fee flow 12: not paid after 15 min -> 4 emails (+15 min, +8 h, +24 h, +48 h) in one thread with their own /?u= link, "Re:" after the first; the link gives the first name only and pays without the details', async () => {
+  reset();
+  await withCopy(async () => {
+    const b = lead({ email: 'seq12@example.com', name: 'Meera Nair', whatsapp_number: '9811112202', _unpaid: true });
+    await post('/api/lead', b);
+    await lafter._idle();
+    const job = published.find(p => !p.ran);
+    const started = Date.now();
+    assert.ok(Math.abs(job.notBefore * 1000 - (started + 15 * 60 * 1000)) < 5000, 'first one 15 minutes after step 1');
+    await runQueue();
+    const mails = sent.filter(e => e.to === 'seq12@example.com');
+    assert.deepStrictEqual(mails.map(m => m.subject), ['One step left: book your call', 'Re: One step left: book your call', 'Re: One step left: book your call', 'Re: One step left: book your call']);
+    assert.ok(mails.slice(1).every(m => m.threadId === mails[0].threadId), 'one thread');
+    assert.ok(mails[0].text.startsWith('Hi Meera, it’s Shubhang from Sahajta AI.'));
+    assert.ok(mails[0].text.endsWith('Not interested? Reply STOP.'));
+    const code = mails[0].text.match(/\?u=([A-Za-z0-9_-]{22})/)[1];
+    assert.ok(mails.every(m => m.text.includes('/?u=' + code)));
+    const f = await (await rawPost('/api/pay/followup', { code })).json();
+    assert.deepStrictEqual(f, { ok: true, firstName: 'Meera', lead_event_id: b.lead_event_id });
+    const o = await payOrder({ lead_event_id: b.lead_event_id, consent: true, follow_code: code });
+    assert.strictEqual(o.status, 200);
+    assert.strictEqual(rzpOrders[0].notes.email, 'seq12@example.com', 'the saved details, not the page\'s');
+  });
+});
+
+test('Fee flow 12: stops at send time: paid (even on another visit), a reply in the thread, or a second sequence for the same person', async () => {
+  reset();
+  await withCopy(async () => {
+    // paid after email 1: nothing more
+    const b = lead({ email: 'stop12@example.com', whatsapp_number: '9811112203', _unpaid: true });
+    await post('/api/lead', b);
+    await lafter._idle();
+    await runQueue(() => sent.some(e => e.to === 'stop12@example.com'));
+    await seedPaid(crypto.randomUUID(), { name: 'x', email: 'stop12@example.com', whatsapp_number: '9811112203' });
+    await store.set('paidemail:stop12@example.com', { id: (await store.get('paidemail:stop12@example.com') || {}).id || 'none' }, { ttl: 600 });
+    const p2 = step1({ email: 'stop12@example.com', whatsapp_number: '9811112203' });
+    await payNow(p2);
+    const r = await runQueue();
+    assert.ok(r.includes('stopped:paid'), JSON.stringify(r));
+    assert.strictEqual(sent.filter(e => e.to === 'stop12@example.com' && /One step left/.test(e.subject)).length, 1);
+
+    // a reply (STOP or anything): nothing more
+    reset();
+    const c = lead({ email: 'reply12@example.com', whatsapp_number: '9811112204', _unpaid: true });
+    await post('/api/lead', c);
+    await lafter._idle();
+    await runQueue(() => sent.some(e => e.to === 'reply12@example.com'));
+    const first = sent.find(e => e.to === 'reply12@example.com');
+    threads[first.threadId].push('m-their-reply');
+    assert.ok((await runQueue()).includes('stopped:replied'));
+    assert.strictEqual(sent.filter(e => e.to === 'reply12@example.com').length, 1);
+
+    // the same person again (another visit, same number): one sequence only
+    reset();
+    const d1 = lead({ email: 'one12@example.com', whatsapp_number: '9811112205', _unpaid: true });
+    const d2 = lead({ email: 'other12@example.com', whatsapp_number: '+919811112205', _unpaid: true });
+    await post('/api/lead', d1); await post('/api/lead', d2);
+    await lafter._idle();
+    const res = await runQueue(() => sent.length >= 1 && published.every(p => p.ran || !/unpaid/.test(p.jobId)));
+    assert.strictEqual(new Set(sent.filter(e => /One step left: book/.test(e.subject) && !/^Re:/.test(e.subject)).map(e => e.to)).size, 1, JSON.stringify(res));
+  });
+});
+
+test('Fee flow 12: the booking email thanks them for the ₹299 when the booking was paid', () => {
+  const t0 = require(path.join(tmp, 'lib', 'time.js'));
+  const d = t0.describe(new Date(Date.now() + 3 * 86400000), 'Asia/Kolkata');
+  const base = { first: 'Asha', d, meetLink: 'https://meet.google.com/x', rel: 'later', reschedLink: 'r', preCallLink: 'p', waLink: 'w', videoSet: true };
+  assert.match(emailsLib.bookingEmail(Object.assign({ paid: true }, base)).text, /Thanks for booking your Lead Conversion Clarity Call\.\n\nWe’ve received your ₹299 application fee\. If we work together, it comes off your first bill\.\n\nIt’s scheduled for/);
+  assert.ok(!/₹299/.test(emailsLib.bookingEmail(base).text));
 });

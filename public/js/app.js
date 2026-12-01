@@ -274,9 +274,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // "Pay ₹299 and pick a time" stays off until the details are valid and the box is ticked
   let paying = false;
+  // From an unpaid follow-up's link (/?u=): the details are already saved on the server; only the tick box is asked
+  let followCode = '';
   function updatePayButton() {
     if (!payBtn) return;
-    const ok = validators.name() && validators.email() && validators.whatsapp() && consentInput.checked;
+    const ok = (followCode || (validators.name() && validators.email() && validators.whatsapp())) && consentInput.checked;
     payBtn.disabled = !ok || paying;
   }
 
@@ -353,6 +355,25 @@ document.addEventListener('DOMContentLoaded', () => {
       if (o && o.exp > Date.now() && o.data) return o.data;
     } catch (e) { /* storage blocked */ }
     return {};
+  }
+
+  // Pay from a follow-up link: the server fills in the saved name, email and number (never sent back to the page)
+  async function submitFollowUp() {
+    if (!consentInput.checked) { consentInput.focus(); return; }
+    showPayError('');
+    if (payFailedBox) payFailedBox.hidden = true;
+    wizardState.consent_at = new Date().toISOString();
+    setPaying(true);
+    const { res, data } = await api('/api/pay/order', Object.assign(step1Body(), { consent: true, follow_code: followCode }), 15000);
+    if (data && data.ok && data.paid) { setPaying(false); onPaid({ carried: !!data.carried }); return; }
+    if (data && data.code === 'already-booked') { setPaying(false); showAlreadyBookedOnStep1(data); return; }
+    if (!res || !data || !data.ok || !data.checkout) { setPaying(false); showPayError(msg('msgPayError')); return; }
+    wizardState.payTest = !!data.test;
+    if (!firedOnce.InitiateCheckout) {
+      firedOnce.InitiateCheckout = true;
+      trackPay('InitiateCheckout', { value: 299, currency: 'INR' }, false, wizardState.lead_event_id + '-checkout', data.test);
+    }
+    openCheckout(data.checkout);
   }
 
   function step1Body() {
@@ -504,6 +525,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // "Pay ₹299 and pick a time": the email check, /api/lead, then /api/pay/order, then Razorpay
   async function submitStep1() {
     if (checkingEmail || paying) return;
+    if (followCode) { await submitFollowUp(); return; }
     const order = ['name', 'email', 'whatsapp'];
     let firstInvalid = null;
     order.forEach(key => { if (!validateField(key) && !firstInvalid) firstInvalid = key; });
@@ -1348,10 +1370,31 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // An unpaid follow-up's link (/?u=): the pop-up opens at step 1
-  function tryFollowUp() {
-    if (!ss.get('sv_followup')) return false;
-    ss.del('sv_followup');
+  // An unpaid follow-up's link (/?u=): step 1 with the saved details (only the first name shows) and the tick box
+  async function tryFollowUp() {
+    const code = ss.get('sv_followup');
+    if (!code) return false;
     track.event('FollowUpPayClick');
+    const { res, data } = await api('/api/pay/followup', { code }, 8000);
+    if (!res) return false; // no connection: keep the code for a reload
+    ss.del('sv_followup');
+    if (!data || !data.ok) { openModal(null); return true; } // used or expired: the normal step 1
+    followCode = code;
+    wizardState.lead_event_id = data.lead_event_id;
+    ss.set('sv_lead_event_id', data.lead_event_id);
+    const form = document.getElementById('intake-contact-form');
+    form.classList.add('is-follow-up');
+    const hello = document.createElement('p');
+    hello.className = 'follow-up-line';
+    hello.textContent = `Welcome back, ${data.firstName || 'there'}. Your details are saved.`;
+    const again = document.createElement('button');
+    again.type = 'button';
+    again.className = 'link-btn';
+    again.textContent = 'Not you? Start again';
+    again.addEventListener('click', () => { followCode = ''; form.classList.remove('is-follow-up'); hello.remove(); again.remove(); wizardState.lead_event_id = ''; ss.del('sv_lead_event_id'); ensureLeadId(); updatePayButton(); });
+    form.prepend(again);
+    form.prepend(hello);
+    updatePayButton();
     openModal(null);
     return true;
   }
@@ -1374,7 +1417,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (await tryPayCode()) return;
     if (await tryResume()) return;
     await tryPayReturn();
-    tryFollowUp();
+    await tryFollowUp();
   })();
 
 

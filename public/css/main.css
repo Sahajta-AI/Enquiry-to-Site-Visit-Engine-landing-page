@@ -2453,3 +2453,9 @@ html.hero-zoomed .cta-box .cta-fee { font-size: 0.875rem; }
   background: var(--green);
   color: var(--cream);
 }
+
+/* Fee flow 12: step 1 from an unpaid follow-up's link: the details are saved, only the tick box shows */
+#intake-contact-form.is-follow-up .form-group,
+#intake-contact-form.is-follow-up .form-row { display: none; }
+.follow-up-line { margin: 0 0 0.25rem; font-weight: 600; color: var(--green); }
+#intake-contact-form.is-follow-up .link-btn { display: inline-block; margin: 0 0 0.75rem; }

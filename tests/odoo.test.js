@@ -35,7 +35,9 @@ const stageName = (id) => Object.keys(STAGES).find(k => STAGES[k] === id);
 const ON_STAGE = { 1: ['WhatsApp follow-up', 1], 2: ['Get the call booked', 2], 3: ['Personal message the evening before the call', 0], 4: ['Send the proposal', 1], 5: ['Follow up on the proposal', 2], 6: ['Kickoff: WhatsApp group + kickoff call', 1] };
 let odooFail = null;
 let leads, acts, notes, odooCalls, odooDown, seq, utmCampaigns, slowOnce, partners, tagExists;
-function resetOdoo() { leads = []; acts = []; notes = []; odooCalls = []; odooDown = false; seq = 100; utmCampaigns = []; slowOnce = []; partners = []; tagExists = true; }
+let payTags = false; let moves = []; let wizards = []; let payments = []; let invoiceEmails = []; // Fee flow 11: the "Unpaid" (21) and "Fee paid" (22) tags exist
+const applyTags = (l, v) => { (v.tag_ids || []).forEach(([op, id]) => { l.tags = l.tags || []; if (op === 4 && !l.tags.includes(id)) l.tags.push(id); if (op === 3) l.tags = l.tags.filter(x => x !== id); }); };
+function resetOdoo() { leads = []; acts = []; notes = []; odooCalls = []; odooDown = false; seq = 100; utmCampaigns = []; slowOnce = []; partners = []; tagExists = true; payTags = false; moves = []; wizards = []; payments = []; invoiceEmails = []; }
 const SVC = 'x_studio_service_interested_in_1'; // Service Interested In (many2many to crm.tag); the Warm-Chain tag is 10
 const WC = 10;
 // many2many commands: [[4, id]] links one tag
@@ -82,7 +84,29 @@ function fakeOdoo(model, method, a) {
   if (model === 'res.users') return [{ id: 7 }];
   if (model === 'utm.source') return [{ id: 3 }];
   if (model === 'mail.activity.type') return [{ id: a.domain[0][2] === 'To-Do' ? 4 : 2 }];
-  if (model === 'crm.tag') return tagExists && a.domain[0][2] === 'Warm-Chain System' ? [{ id: WC }] : [];
+  if (model === 'crm.tag') {
+    const n = a.domain[0][2];
+    if (n === 'Warm-Chain System') return tagExists ? [{ id: WC }] : [];
+    return payTags && (n === 'Unpaid' || n === 'Fee paid') ? [{ id: n === 'Unpaid' ? 21 : 22 }] : [];
+  }
+  if (model === 'res.country.state') return [{ id: a.domain[1][2] === 'Karnataka' ? 593 : 600 }];
+  // Fee flow 11: the invoice chain (product 17, the Razorpay journal 9, invoices, and Odoo's three wizards)
+  if (model === 'product.product') return [{ id: 17 }];
+  if (model === 'account.journal') return [{ id: 9 }];
+  if (model === 'res.country') return [{ id: 104 }];
+  if (model === 'account.move') {
+    if (method === 'search_read') return moves.filter(m => a.domain.every(d => match(m, d))).map(m => Object.assign({}, m));
+    if (method === 'create') { const m = Object.assign({ id: ++seq, state: 'draft', payment_state: 'not_paid', name: '/', create_date: new Date().toISOString().slice(0, 19).replace('T', ' ') }, a.vals_list[0]); moves.push(m); return [m.id]; }
+    if (method === 'action_post') { a.ids.forEach(id => { const m = moves.find(x => x.id === id); m.state = 'posted'; m.name = (m.move_type === 'out_refund' ? 'RINV/' : 'INV/') + id; }); return true; }
+  }
+  if (['account.payment.register', 'account.move.send.wizard', 'account.move.reversal'].includes(model)) {
+    if (method === 'create') { wizards.push({ id: ++seq, model, vals: a.vals_list[0], ctx: a.context }); return [seq]; }
+    const w = wizards.find(x => x.id === a.ids[0]);
+    const moveId = w.ctx.active_ids[0];
+    if (method === 'action_create_payments') { moves.find(m => m.id === moveId).payment_state = 'paid'; payments.push(w.vals); return true; }
+    if (method === 'action_send_and_print') { invoiceEmails.push(moveId); return true; }
+    if (method === 'refund_moves') { const orig = moves.find(m => m.id === moveId); moves.push({ id: ++seq, move_type: 'out_refund', reversed_entry_id: orig.id, state: 'draft', payment_state: 'not_paid', partner_id: orig.partner_id }); return true; }
+  }
   if (model === 'crm.recurring.plan') return a.domain[0][2] === 'Monthly' ? [{ id: 1 }] : [];
   if (model === 'res.partner') {
     if (method === 'search_read') {
@@ -111,15 +135,15 @@ function fakeOdoo(model, method, a) {
     if (method === 'create') {
       const v = a.vals_list[0];
       const l = Object.assign({ id: ++seq, active: true, priority: '0', create_date: new Date().toISOString().slice(0, 19).replace('T', ' '), write_date: new Date().toISOString(), date_last_stage_update: new Date().toISOString().slice(0, 19).replace('T', ' ') }, v);
-      delete l[SVC]; applyM2m(l, v);
+      delete l[SVC]; applyM2m(l, v); delete l.tag_ids; applyTags(l, v);
       leads.push(l); addActs(l, 'stage'); return [l.id];
     }
     if (method === 'write') {
       a.ids.forEach(id => {
         const l = leads.find(x => x.id === id);
         const wasActive = l.active, oldStage = l.stage_id;
-        const vals = Object.assign({}, a.vals); delete vals[SVC];
-        Object.assign(l, vals); applyM2m(l, a.vals);
+        const vals = Object.assign({}, a.vals); delete vals[SVC]; delete vals.tag_ids;
+        Object.assign(l, vals); applyM2m(l, a.vals); applyTags(l, a.vals);
         if (a.vals.stage_id && a.vals.stage_id !== oldStage) {
           l.date_last_stage_update = new Date().toISOString().slice(0, 19).replace('T', ' ');
           if (a.vals.stage_id === 6) l.date_closed = l.date_last_stage_update;
@@ -289,7 +313,7 @@ test('5.2 a Meta visit: one "[TEST]" lead with every field, no contact, no tags,
   assert.strictEqual(l.name, '[TEST] Rao Estates (Asha Rao)');
   assert.strictEqual(l.type, 'opportunity');
   assert.strictEqual(l.phone, '+919876543210');
-  assert.strictEqual(l.priority, '3');
+  assert.strictEqual(l.priority, '0', 'Fee flow 11: no stars until step 3 gives the leads band');
   assert.strictEqual(l.stage_id, STAGES.New);
   assert.strictEqual(l.x_studio_lead_type, 'inbound');
   assert.strictEqual(l.x_studio_lead_channel, 'meta_ads');
@@ -299,7 +323,7 @@ test('5.2 a Meta visit: one "[TEST]" lead with every field, no contact, no tags,
   assert.strictEqual(l.campaign_id, utmCampaigns[0].id);
   assert.strictEqual(utmCampaigns[0].title, '[TEST] Odoo');
   assert.strictEqual(utmCampaigns[0].is_auto_campaign, true);
-  assert.ok(detailsOf(l).includes(Q1_FIT) && detailsOf(l).includes(Q2_FIT) && detailsOf(l).includes('Good fit: yes'));
+  assert.ok(!detailsOf(l).includes('Good fit'), 'Fee flow 10: no Q1/Q2 lines');
   assert.ok(detailsOf(l).includes('Test set') && detailsOf(l).includes('angle speed'));
   assert.ok(detailsOf(l).includes('Agreed to be contacted'));
   assert.strictEqual(actsOf(l.id, 'WhatsApp follow-up').length, 1, 'Odoo adds the follow-up reminder');
@@ -320,17 +344,20 @@ test('5.2 NEW_TRACKING off: leads still go in, but with no campaign and no ad na
   assert.ok(!detailsOf(l).includes('Test set'));
 });
 
-test('5.2 no ad keys: Lead Channel empty, "Website: no ad click found", no reminder, stars by answers', async () => {
+test('5.2 no ad keys: Lead Channel empty, "Website: no ad click found", no reminder, no stars yet', async () => {
   reset();
   const b = leadBody({ sv_attrib: {}, q1_situation: 'We are still planning or exploring', q2_urgency: 'I am only exploring right now' });
   await sendLead(b);
   const [l] = leadOf(b.email);
   assert.ok(!l.x_studio_lead_channel && !l.source_id);
   assert.ok(detailsOf(l).includes('Website: no ad click found'));
-  assert.strictEqual(l.priority, '1');
+  assert.strictEqual(l.priority, '0');
   assert.strictEqual(acts.length, 0);
-  assert.strictEqual(ol.stars(Q1_FIT, 'I am only exploring right now'), '2');
-  assert.strictEqual(ol.stars('', ''), '0');
+  // Fee flow 11: stars from the paid-leads band (300+ a month is a fit)
+  assert.strictEqual(ol.stars('3,000+'), '3');
+  assert.strictEqual(ol.stars('300–1,000'), '3');
+  assert.strictEqual(ol.stars('Under 300'), '1');
+  assert.strictEqual(ol.stars(''), '0');
 });
 
 test('5.3 retries and Back: the same call twice or at once is one lead; Back with a new email updates it with one note; a new visit adds a note only', async () => {
@@ -499,7 +526,6 @@ test('5.4 a booking made in Cal.com with no lead: a new lead from the booking, s
   await settle();
   assert.strictEqual(leads.length, 1);
   assert.strictEqual(leads[0].priority, '0');
-  assert.ok(detailsOf(leads[0]).includes('No form answers (booked in Cal.com)'));
   assert.strictEqual(leads[0].stage_id, STAGES['Call Scheduled']);
   assert.ok(leads[0].name.startsWith('[TEST] '));
 });
@@ -1023,7 +1049,6 @@ test('V2 Odoo 1-2: Back with a changed company updates the title; a blank compan
   assert.strictEqual(leads.length, 1);
   assert.strictEqual(leads[0].name, '[TEST] Rao Homes – Warm-Chain System');
   assert.strictEqual(leads[0].partner_name, 'Rao Homes', 'extra spaces trimmed');
-  assert.strictEqual(leads[0].priority, '2', 'the new answer counts');
 });
 
 test('V2: a Contact that fails never fails the lead; a missing tag still makes the lead and alerts once', async () => {
@@ -1110,7 +1135,6 @@ test('V2 Odoo 8: a booked call: one "Call booked" note with the details, the 3 r
   const lines = booked[0].body.split('<br>');
   assert.match(lines[0], /^Call booked: \w{3} \d{1,2} \w{3}, \d{1,2}:\d{2} (am|pm)$/);
   assert.deepStrictEqual(lines.slice(1), [
-    'Situation: We run ads, but leads go cold because follow-up is slow', 'Timeline: As soon as possible', 'Fit: Good',
     'Source: Meta ad IMG9 (TG1-CP2-A4), ad set TC1.4, campaign TC1.0', 'Consent: Sat 21 Nov, 9:32 am'
   ]);
   assert.ok(notes.some(x => x.id === l.id && x.body === 'Booked a call: no WhatsApp follow-up needed'));
@@ -1325,9 +1349,8 @@ test('V2 Odoo 7: left without booking, nudges off: one "Filled the form, didn\'t
   const n = notesStarting(l.id, 'Filled the form, didn&#39;t book');
   assert.strictEqual(n.length, 1);
   const lines = n[0].body.split('<br>');
-  assert.deepStrictEqual(lines.slice(1, 4), ['Situation: We run ads, but leads go cold because follow-up is slow', 'Timeline: As soon as possible', 'Fit: Good']);
-  assert.match(lines[4], /^Source: Meta ad/);
-  assert.match(lines[5], /^Consent: \w{3} \d{1,2} \w{3}, \d{1,2}:\d{2} (am|pm)$/);
+  assert.match(lines[1], /^Source: Meta ad/);
+  assert.match(lines[2], /^Consent: \w{3} \d{1,2} \w{3}, \d{1,2}:\d{2} (am|pm)$/);
   const f = openActs(l.id).filter(x => x.summary === 'WhatsApp: follow up (didn\'t book)');
   assert.strictEqual(f.length, 1);
   assert.strictEqual(f[0].date_deadline, isoDay(0));
@@ -1609,7 +1632,7 @@ test('V2 Odoo 14: a Lost lead comes back: reopened with one "Came back (was Lost
   assert.strictEqual(l.stage_id, STAGES.New);
   const cb = notesStarting(120, 'Came back (was Lost: Too expensive, on Sat 21 Nov)');
   assert.strictEqual(cb.length, 1);
-  assert.ok(cb[0].body.includes('Situation: We run ads, but leads go cold because follow-up is slow'));
+  assert.ok(cb[0].body.includes('Source: '));
   const r = openActs(120).filter(x => x.summary === 'Came back: read the history first');
   assert.strictEqual(r.length, 1, 'one, even though Odoo\'s own rule (on until go-live) may add its copy too') ;
   assert.ok(!acts.some(x => x.done), 'nothing marked Done');
@@ -1843,4 +1866,92 @@ test('V2 SMS/Call (Shubhang, 23 Nov): "SMS/Call: …" reminders count as our "Wh
   await run();
   assert.deepStrictEqual(titlesOf(l.id), ['SMS/Call: check the address'], 'Lost: ours removed, any other title stays');
   await assert.rejects(odoo.removeOurReminders(l.id, ['SMS/Call: check the address']), /never removed/);
+});
+
+
+test('Fee flow 11: a step-1 lead starts "Unpaid"; paying swaps it for "Fee paid" with the payment note and closes "Payment pending"; step 3 sets the title, Job Position, City, State and stars from the leads band', async () => {
+  v2on();
+  payTags = true;
+  const b = leadBody({ whatsapp_number: '9811100011', company: '' });
+  await sendLead(b);
+  const l = leads[0];
+  assert.deepStrictEqual(l.tags, [21], 'Unpaid');
+  acts.push({ id: ++seq, res_model: 'crm.lead', res_id: l.id, summary: 'Payment pending: WhatsApp them', date_deadline: isoDay(0), done: false });
+  const person = { email: b.email, phone: b.whatsapp_number, name: b.name, test: true };
+  assert.strictEqual(await ol.onPaid(person, { amount: 299, paymentId: 'pay_ABC123', paidAt: Date.parse('2026-12-01T06:30:00Z') }), 'done');
+  assert.deepStrictEqual(l.tags, [22], 'Fee paid');
+  assert.ok(notes.some(n => n.id === l.id && /^₹299 application fee paid · Razorpay pay_ABC123 · .+ · deduct ₹299 from the first invoice$/.test(n.body)));
+  assert.strictEqual(openActs(l.id).filter(x => x.summary === 'Payment pending: WhatsApp them').length, 0, 'marked done');
+
+  const c = { company: 'Skyline Homes', role: 'Director', city: 'Bengaluru', gstin: '', leads: '1,000–3,000', problem: 'No-shows' };
+  assert.strictEqual(await ol.onCompany(person, c, 'Karnataka'), 'done');
+  assert.strictEqual(l.name, '[TEST] Skyline Homes – Warm-Chain System');
+  assert.strictEqual(l.function, 'Director');
+  assert.strictEqual(l.city, 'Bengaluru');
+  assert.strictEqual(l.state_id, 593);
+  assert.strictEqual(l.priority, '3');
+  assert.ok(notes.some(n => n.id === l.id && n.body.startsWith('Company details (step 3)<br>Company or project: Skyline Homes')));
+});
+
+test('Fee flow 11: the tags missing in Odoo: the lead still goes in, never makes a tag, one alert', async () => {
+  v2on();
+  const b = leadBody({ whatsapp_number: '9811100012' });
+  await sendLead(b);
+  assert.ok(!leads[0].tags || !leads[0].tags.length);
+  assert.ok(!odooCalls.some(c => c.model === 'crm.tag' && c.method === 'create'));
+});
+
+test('Fee flow 11: the GST invoice is never made off production, with a test key, with ODOO_V2 off, or for a test payment', async () => {
+  const inv = require(path.join(tmp, 'lib', 'odooinvoice.js'));
+  const gst = require(path.join(tmp, 'lib', 'gststates.js'));
+  assert.strictEqual(gst.stateFor({ gstin: '27AAPFU0939F1ZV', city: 'Bengaluru' }), 'Maharashtra', 'the GSTIN wins');
+  assert.strictEqual(gst.stateFor({ gstin: '', city: ' bangalore ' }), 'Karnataka');
+  assert.strictEqual(gst.stateFor({ gstin: '', city: 'Atlantis' }), '');
+  v2on();
+  const rec = { status: 'paid', paymentId: 'pay_X', test: false };
+  process.env.RAZORPAY_KEY_ID = 'rzp_live_x';
+  try {
+    assert.strictEqual(inv.enabled(rec), false, 'not production');
+    process.env.VERCEL_ENV = 'production';
+    assert.strictEqual(inv.enabled(rec), true);
+    assert.strictEqual(inv.enabled(Object.assign({}, rec, { test: true })), false, 'a test payment');
+    process.env.RAZORPAY_KEY_ID = 'rzp_test_x';
+    assert.strictEqual(inv.enabled(rec), false, 'a test key');
+    process.env.RAZORPAY_KEY_ID = 'rzp_live_x';
+    delete process.env.ODOO_V2;
+    assert.strictEqual(inv.enabled(rec), false, 'ODOO_V2 off');
+  } finally { delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }
+  assert.ok(!odooCalls.some(c => c.model === 'account.move'));
+});
+
+
+test('Fee flow 11: the GST invoice on production (live key, ODOO_V2): one per payment, billed to the GSTIN with its state, posted, paid on the Razorpay journal, emailed once; a second run doubles nothing; a refund makes one credit note', async () => {
+  v2on();
+  const inv = require(path.join(tmp, 'lib', 'odooinvoice.js'));
+  const id = crypto.randomUUID();
+  process.env.RAZORPAY_KEY_ID = 'rzp_live_x'; process.env.VERCEL_ENV = 'production'; // first: production keys its store apart
+  await store.set('pay:' + id, { leadEventId: id, status: 'paid', paymentId: 'pay_LIVE1', orderId: 'order_1', paidAt: Date.parse('2026-12-01T06:30:00Z'),
+    name: 'Asha Rao', email: 'asha@raoestates.in', phone: '9876543210', test: false,
+    company: { company: 'Rao Estates', role: 'Director', city: 'Pune', gstin: '27AAPFU0939F1ZV', leads: '3,000+', problem: 'No-shows' } }, { ttl: 3600 });
+  process.env.RAZORPAY_KEY_ID = 'rzp_live_x'; process.env.VERCEL_ENV = 'production';
+  try {
+    assert.strictEqual(await inv.issue(id, 'step 3'), 'issued');
+    assert.strictEqual(moves.length, 1);
+    const m = moves[0];
+    assert.deepStrictEqual([m.move_type, m.ref, m.state, m.payment_state, m.invoice_date], ['out_invoice', 'pay_LIVE1', 'posted', 'paid', '2026-12-01']);
+    assert.deepStrictEqual(m.invoice_line_ids, [[0, 0, { product_id: 17, quantity: 1 }]]);
+    const buyer = partners.find(x => x.id === m.partner_id);
+    assert.deepStrictEqual([buyer.name, buyer.vat, buyer.l10n_in_gst_treatment, buyer.state_id, buyer.email], ['Rao Estates', '27AAPFU0939F1ZV', 'regular', 600, 'asha@raoestates.in']);
+    assert.deepStrictEqual(payments, [{ journal_id: 9, payment_date: '2026-12-01', communication: 'Razorpay pay_LIVE1', amount: 299 }]);
+    assert.deepStrictEqual(invoiceEmails, [m.id]);
+    // run again (the 1-hour job after step 3 already did it): nothing new
+    await store.del('inv:pay_LIVE1');
+    assert.strictEqual(await inv.issue(id, '1 hour after paying'), 'issued');
+    assert.strictEqual(moves.length, 1); assert.strictEqual(payments.length, 1); assert.strictEqual(invoiceEmails.length, 1);
+    // a refund: one credit note, posted, the refund registered
+    assert.strictEqual(await inv.creditNote(id, { id: 'rfnd_1', amount: 29900 }), 'credited');
+    assert.strictEqual(await inv.creditNote(id, { id: 'rfnd_1', amount: 29900 }), 'claimed');
+    const cn = moves.find(x => x.move_type === 'out_refund');
+    assert.deepStrictEqual([cn.state, cn.payment_state, cn.reversed_entry_id], ['posted', 'paid', m.id]);
+  } finally { delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }
 });

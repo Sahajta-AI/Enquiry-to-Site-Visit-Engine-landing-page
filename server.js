@@ -13,7 +13,6 @@ const ltasks = require('./lib/tasks');
 const lafter = require('./lib/after');
 const lalerts = require('./lib/alerts');
 const lmeta = require('./lib/meta');
-const lqualify = require('./lib/qualify');
 const lcal = require('./lib/cal');
 const lbookingmeta = require('./lib/bookingmeta');
 const lbookingcode = require('./lib/bookingcode');
@@ -212,6 +211,9 @@ app.post('/api/lead', async (req, res) => {
   }
   res.status(out.status).json(out.body);
   if (out.leadEvent) lafter.after(() => lmeta.send(out.leadEvent));
+  // Fee flow 12: no payment 15 minutes after step 1 -> the unpaid follow-up (checked again at every send)
+  if (out.odooLead) lafter.after(() => require('./lib/unpaid').arm(out.odooLead.leadEventId, { name: out.odooLead.name, email: out.odooLead.email, whatsapp_number: out.odooLead.phone })
+    .catch(err => console.error('⚠️ [Unpaid follow-up not armed]:', logsafe.safe(err.message))));
   if (out.odooLead) {
     lafter.after(() => lodooleads.onLead(out.odooLead));
     lafter.after(() => lodoosignals.checkHealth());
@@ -349,7 +351,9 @@ app.get('/api/cron/odoo-daily', async (req, res) => {
   if (!lscheduler.verifyCron(req)) return res.status(401).json({ ok: false });
   try {
     const out = await lodoosignals.dailySafetyNet({ tests: false });
-    return res.status(200).json({ ok: out.ok, result: out.result });
+    // Fee flow 06: missed calls marked "No-show" in Odoo can book once more with their payment
+    const noShows = await lpayments.checkNoShows().catch(err => { console.error('⚠️ [No-show check]:', logsafe.safe(err.message)); return 'failed'; });
+    return res.status(200).json({ ok: out.ok, result: out.result, noShows });
   } catch (err) {
     console.error('❌ [/api/cron/odoo-daily]:', logsafe.safe(err.message));
     return res.status(500).json({ ok: false });
@@ -607,6 +611,17 @@ app.post('/api/pay/resume', async (req, res) => {
   }
 });
 
+// An unpaid follow-up's link (/?u=code): the first name and the visit to pay for; nothing else
+app.post('/api/pay/followup', async (req, res) => {
+  if (!lleads.originAllowed(req)) return res.status(403).json({ ok: false });
+  try {
+    const f = await require('./lib/unpaid').lookup(req.body && req.body.code);
+    res.json(f ? { ok: true, firstName: f.firstName, lead_event_id: f.id } : { ok: false });
+  } catch (err) {
+    res.json({ ok: false });
+  }
+});
+
 // Step 3: company details, after the booking (skipping it keeps the booking)
 app.post('/api/company-details', async (req, res) => {
   if (!lleads.originAllowed(req)) return res.status(403).json({ ok: false, code: 'origin' });
@@ -724,7 +739,6 @@ app.post('/api/submit-lead', async (req, res) => {
 
   const calApiKey = config.CAL_API_KEY || process.env.CAL_API_KEY || '';
   const test = lcfg.isTest(email);
-  const qualified = lqualify.isQualified(q1_situation, q2_urgency);
   const scheduleId = /^[0-9a-f-]{36}$/i.test(String(req.body.schedule_event_id || '')) ? req.body.schedule_event_id : crypto.randomUUID();
   const leadEventId = nudgeRec ? nudgeRec.leadEventId : (payCode ? payId : String(req.body.lead_event_id || ''));
   const savedLead = (nudgeRec && nudgeRec.lead) || {};
@@ -822,7 +836,7 @@ app.post('/api/submit-lead', async (req, res) => {
             timeZone: bookingZone,
             language: 'en',
             // Hidden: the source data and flags (never in the notes, which the lead sees)
-            metadata: lbookingmeta.buildBookingMetadata({ body: req.body, req, nudgeRec, test, qualified, leadEventId, scheduleId, bookingCode, paid: true }),
+            metadata: lbookingmeta.buildBookingMetadata({ body: req.body, req, nudgeRec, test, leadEventId, scheduleId, bookingCode, paid: true }),
             responses: { name, email, notes }
           })
         });
