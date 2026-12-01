@@ -890,10 +890,11 @@ html.hero-zoomed .cta-box .cta-fee { font-size: 0.875rem; }
   min-width: 0;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 1.25rem;
+  gap: 1rem;
   padding: 0.5rem 0.5rem 0.35rem 0;
 }
+
+.t-body .t-person { margin-top: auto; }
 
 .t-quote {
   margin: 0;
@@ -917,6 +918,18 @@ html.hero-zoomed .cta-box .cta-fee { font-size: 0.875rem; }
   font-weight: 500;
   line-height: 1.55;
   color: var(--ink);
+}
+
+.t-results {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.t-story {
+  font-size: 0.9375rem;
+  line-height: 1.55;
+  color: var(--ink-soft);
 }
 
 .t-result {
@@ -971,6 +984,20 @@ html.hero-zoomed .cta-box .cta-fee { font-size: 0.875rem; }
 @media (max-width: 900px) {
   .t-grid { grid-template-columns: 1fr; }
   .t-grid > .t-card:last-child:nth-child(odd) { grid-column: auto; width: auto; justify-self: stretch; }
+}
+
+/* Phones: the video and its result box(es) side by side on top, then the story, quote and name across the card */
+@media (max-width: 600px) {
+  .t-card { display: grid; grid-template-columns: 40% minmax(0, 1fr); align-items: center; }
+  .t-video { max-width: none; }
+  .t-body { display: contents; }
+  .t-results { flex-direction: column; align-self: center; }
+  .t-result { padding: 0.45rem 0.7rem; }
+  .t-result strong { font-size: 1.05rem; white-space: nowrap; }
+  .t-story, .t-quote, .t-body .t-person { grid-column: 1 / -1; margin-top: 0; }
+  .t-story { padding: 0 0.25rem; }
+  .t-quote { margin: 0 0.25rem; }
+  .t-body .t-person { padding: 0 0.25rem 0.35rem; }
 }
 
 @media (max-width: 480px) {
