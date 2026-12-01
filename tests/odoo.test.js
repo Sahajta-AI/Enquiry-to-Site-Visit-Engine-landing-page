@@ -514,7 +514,7 @@ test('5.5 moved: a note and the new date (a new reminder if it was done); cancel
 
   await hook('BOOKING_CANCELLED', 'bk-c3', b.email, inDays(7, 10).toISOString());
   await settle();
-  assert.ok(notesOf(l.id).includes('Call cancelled'));
+  assert.ok(notesOf(l.id).some(n => n.startsWith('Call cancelled: ')));
   assert.strictEqual(l.stage_id, STAGES.Replied);
   const gb = actsOf(l.id, 'Get the call booked').filter(x => !x.done);
   assert.strictEqual(gb.length, 1);
@@ -535,7 +535,7 @@ test('5.5 a cancel when the lead is no longer in Call Scheduled still marks the 
   await hook('BOOKING_CANCELLED', 'bk-q', b.email, inDays(3, 10).toISOString());
   await settle();
   assert.strictEqual(l.stage_id, STAGES.Qualified, 'the stage is left alone');
-  assert.ok(notesOf(l.id).includes('Call cancelled'));
+  assert.ok(notesOf(l.id).some(n => n.startsWith('Call cancelled: ')));
   assert.strictEqual(actsOf(l.id, 'Personal message the evening before the call').filter(a => !a.done).length, 0, 'no open evening reminder');
 });
 
@@ -547,7 +547,7 @@ test('5.5 a cancel on a lost or won lead adds only a note; no lead found changes
   await hook('BOOKING_CANCELLED', 'bk-d', b.email, inDays(2, 10).toISOString());
   await settle();
   assert.strictEqual(leads[0].stage_id, STAGES['Deal Closed']);
-  assert.ok(notesOf(leads[0].id).includes('Call cancelled'));
+  assert.ok(notesOf(leads[0].id).some(n => n.startsWith('Call cancelled: ')));
   const before = leads.length;
   await hook('BOOKING_CANCELLED', 'bk-e', 'nobody@example.com', inDays(2, 10).toISOString());
   await settle();
@@ -590,6 +590,20 @@ test('5.8 Odoo down: the booking and its email still work; one alert per person;
   assert.strictEqual(hookRes.status, 200, 'the webhook still replies fine');
   await settle();
   assert.strictEqual(alertsFor().length, 1, 'never a second email for the same person from the webhook');
+});
+
+test('1 Dec (Shubhang\'s re-test): with ODOO_V2 off too, a cancel gets the full note: when, "Cancelled by: you" for the host, the reason', async () => {
+  reset();
+  const b = leadBody();
+  await sendLead(b);
+  await hook('BOOKING_CREATED', 'bk-off1', b.email, inDays(2, 10).toISOString());
+  await settle();
+  await hook('BOOKING_CANCELLED', 'bk-off1', b.email, inDays(2, 10).toISOString(), { cancellationReason: 'Test booking for the Cancelled by re-check', cancelledBy: 'shubhangsethi@gmail.com', organizer: { email: 'shubhangsethi@gmail.com' } });
+  await settle();
+  const note = notesOf(leads[0].id).find(n => n.startsWith('Call cancelled: '));
+  assert.ok(note, 'the full note, not just "Call cancelled"');
+  assert.match(note, /Cancelled by: you/);
+  assert.match(note, /Reason: Test booking for the Cancelled by re-check/);
 });
 
 // ---------------- 6: the signals ----------------
