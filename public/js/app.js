@@ -201,7 +201,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (modalBody) modalBody.scrollTop = 0;
 
     if (step === '1') { preloadMonthSlots(); updatePayButton(); }
-    if (step === '2') { renderTimeZoneLine(); loadCalComEmbed(); }
+    if (step === '2') { renderTimeZoneLine(); loadCalComEmbed(); if (wizardState.paid && !wizardState.booked) leaveArmed = true; }
     if (step === '3') { const c = document.getElementById('field-company'); if (c && window.matchMedia('(hover: hover)').matches) c.focus({ preventScroll: true }); }
   }
 
@@ -1089,6 +1089,20 @@ document.addEventListener('DOMContentLoaded', () => {
     container.scrollIntoView({ block: 'nearest' });
   }
 
+  // Left at the time step without booking (Fee flow 09): armed ONLY once the payment is confirmed, so switching to a
+  // UPI app to pay never counts as leaving. Disarmed by a booking. Once per visit.
+  let leaveArmed = false;
+  let leaveSent = false;
+  function sendLeaveSignal() {
+    if (!leaveArmed || leaveSent || wizardState.booked || !wizardState.lead_event_id || (resume && (resume.payCode || resume.code))) return;
+    leaveSent = true;
+    const body = JSON.stringify({ kind: 'didnt_book', lead_event_id: wizardState.lead_event_id });
+    try { if (navigator.sendBeacon && navigator.sendBeacon('/api/lead-signal', new Blob([body], { type: 'application/json' }))) return; } catch (e) {}
+    postJson('/api/lead-signal', JSON.parse(body));
+  }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') sendLeaveSignal(); });
+  window.addEventListener('pagehide', sendLeaveSignal);
+
   // No times in the whole 7 days: tell the server once. Shubhang WhatsApps these himself.
   function sendNoTimesSignal() {
     if (noTimesSent) return;
@@ -1164,6 +1178,7 @@ document.addEventListener('DOMContentLoaded', () => {
     };
     ss.set('sv_booked', JSON.stringify(booked));
     wizardState.booked = true;
+    leaveArmed = false;
     isSubmittingLead = false;
     bookingTest = !!(result && result.test);
     // Step 3: company details (skipping keeps the booking)
@@ -1187,11 +1202,27 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     });
   });
-  const gstinOk = (v) => !v || /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(v);
+  // The same checks as the server (lib/payments.js validateCompany, gstinValid)
+  const GSTIN_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const gstinOk = (v) => {
+    if (!v) return true;
+    if (!/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(v) || +v.slice(0, 2) < 1) return false;
+    let sum = 0;
+    for (let i = 0; i < 14; i++) { const p = GSTIN_CHARS.indexOf(v[i]) * (i % 2 === 0 ? 1 : 2); sum += Math.floor(p / 36) + (p % 36); }
+    return GSTIN_CHARS[(36 - (sum % 36)) % 36] === v[14];
+  };
   if (gstinInput) gstinInput.addEventListener('input', () => {
     gstinInput.value = gstinInput.value.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 15);
     if (gstinInput.closest('.form-group').classList.contains('has-error')) gstinInput.closest('.form-group').classList.toggle('has-error', !gstinOk(gstinInput.value));
   });
+  const roleInput = document.getElementById('field-role');
+  const cityInput = document.getElementById('field-city');
+  [companyInput, roleInput, cityInput].forEach(el => el && el.addEventListener('input', () => {
+    if (el.closest('.form-group').classList.contains('has-error')) el.closest('.form-group').classList.toggle('has-error', !el.value.trim());
+  }));
+  document.querySelectorAll('.choice-chip').forEach(chip => chip.addEventListener('click', () => {
+    const g = chip.closest('.choice-group'); if (g) g.classList.remove('has-error');
+  }));
 
   function finishToThankYou() {
     endResume();
@@ -1206,15 +1237,22 @@ document.addEventListener('DOMContentLoaded', () => {
     if (savingCompany) return;
     const company = companyInput.value.trim();
     const gstin = gstinInput ? gstinInput.value.trim() : '';
-    companyInput.closest('.form-group').classList.toggle('has-error', !company);
-    if (gstinInput) gstinInput.closest('.form-group').classList.toggle('has-error', !gstinOk(gstin));
-    if (!company) { companyInput.focus(); return; }
-    if (!gstinOk(gstin)) { gstinInput.focus(); return; }
+    const checks = [
+      [companyInput, !!company], [roleInput, !!roleInput.value.trim()], [cityInput, !!cityInput.value.trim()], [gstinInput, gstinOk(gstin)]
+    ];
+    checks.forEach(([el, ok]) => el.closest('.form-group').classList.toggle('has-error', !ok));
+    const leadsGroup = document.getElementById('group-leads');
+    const problemGroup = document.getElementById('group-problem');
+    leadsGroup.classList.toggle('has-error', !companyChoice.leads);
+    problemGroup.classList.toggle('has-error', !companyChoice.problem);
+    const bad = checks.find(([, ok]) => !ok);
+    if (bad) { bad[0].focus(); return; }
+    if (!companyChoice.leads || !companyChoice.problem) { (companyChoice.leads ? problemGroup : leadsGroup).scrollIntoView({ block: 'nearest' }); return; }
     savingCompany = true;
     const btn = document.getElementById('btn-company-submit');
     if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
     const body = {
-      company, role: document.getElementById('field-role').value.trim(), city: document.getElementById('field-city').value.trim(),
+      company, role: roleInput.value.trim(), city: cityInput.value.trim(),
       gstin, leads: companyChoice.leads, problem: companyChoice.problem
     };
     if (resume && resume.payCode) body.pay_code = resume.payCode; else body.lead_event_id = wizardState.lead_event_id;

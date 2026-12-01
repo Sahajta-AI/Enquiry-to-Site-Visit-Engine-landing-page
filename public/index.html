@@ -27,7 +27,7 @@
 
   <link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/syne-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/css/main.css?v=2.13.0">
+  <link rel="stylesheet" href="/css/main.css?v=2.14.0">
 
   <!-- Links with a code (/?r= a nudge, /?p= "Pick your time", /?u= an unpaid follow-up, /?pay_s= back from Razorpay's
        redirect): keep the code in session memory and take it out of the address BEFORE the Meta Pixel and Clarity load,
@@ -586,22 +586,24 @@
               </div>
               <div class="form-group">
                 <label class="form-label" for="field-role">Your role</label>
-                <input type="text" id="field-role" class="form-input" maxlength="80" autocomplete="organization-title" enterkeyhint="next">
+                <input type="text" id="field-role" class="form-input" maxlength="60" autocomplete="organization-title" enterkeyhint="next">
+                <span class="error-msg" id="err-role">Please enter your role.</span>
               </div>
             </div>
             <div class="form-row">
               <div class="form-group">
                 <label class="form-label" for="field-city">Project city</label>
-                <input type="text" id="field-city" class="form-input" maxlength="80" autocomplete="address-level2" enterkeyhint="next">
+                <input type="text" id="field-city" class="form-input" maxlength="60" autocomplete="address-level2" enterkeyhint="next">
+                <span class="error-msg" id="err-city">Please enter your project’s city.</span>
               </div>
               <div class="form-group">
                 <label class="form-label" for="field-gstin">GSTIN <span class="label-optional">(optional)</span></label>
                 <input type="text" id="field-gstin" class="form-input" maxlength="15" autocapitalize="characters" spellcheck="false" enterkeyhint="next">
                 <span class="field-hint">Add it to get a GST invoice in your company’s name.</span>
-                <span class="error-msg" id="err-gstin">Please check your GSTIN (15 characters, like 27ABCDE1234F1Z5).</span>
+                <span class="error-msg" id="err-gstin">Please check your GSTIN. It has 15 characters, like 29ABSCS8297F1ZB.</span>
               </div>
             </div>
-            <fieldset class="choice-group">
+            <fieldset class="choice-group" id="group-leads">
               <legend class="form-label">Paid leads a month</legend>
               <div class="choice-row" id="choice-leads">
                 <button type="button" class="choice-chip" data-value="Under 300" aria-pressed="false">Under 300</button>
@@ -609,8 +611,9 @@
                 <button type="button" class="choice-chip" data-value="1,000–3,000" aria-pressed="false">1,000–3,000</button>
                 <button type="button" class="choice-chip" data-value="3,000+" aria-pressed="false">3,000+</button>
               </div>
+              <span class="error-msg">Please pick one.</span>
             </fieldset>
-            <fieldset class="choice-group">
+            <fieldset class="choice-group" id="group-problem">
               <legend class="form-label">Biggest problem right now</legend>
               <div class="choice-row" id="choice-problem">
                 <button type="button" class="choice-chip" data-value="Slow replies" aria-pressed="false">Slow replies</button>
@@ -618,6 +621,7 @@
                 <button type="button" class="choice-chip" data-value="No-shows" aria-pressed="false">No-shows</button>
                 <button type="button" class="choice-chip" data-value="Leads lost at handover" aria-pressed="false">Leads lost at handover</button>
               </div>
+              <span class="error-msg">Please pick one.</span>
             </fieldset>
             <div class="wizard-footer">
               <button type="button" class="btn-back" id="btn-company-skip">Skip</button>
@@ -631,6 +635,6 @@
   </div>
 
   <script src="/js/sv-core.js?v=1.0.4" defer></script>
-  <script src="/js/app.js?v=2.12.0" defer></script>
+  <script src="/js/app.js?v=2.13.0" defer></script>
 </body>
 </html>

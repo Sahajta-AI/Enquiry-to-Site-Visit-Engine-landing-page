@@ -239,7 +239,19 @@ let server, base;
 test.before(async () => { await new Promise(r => { server = app.listen(0, r); }); base = 'http://127.0.0.1:' + server.address().port; });
 test.after(() => { server.close(); global.fetch = realFetch; fs.rmSync(tmp, { recursive: true, force: true }); });
 
-const post = (p, body, headers) => realFetch(base + p, { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, headers || {}), body: typeof body === 'string' ? body : JSON.stringify(body) });
+const rawPost = (p, body, headers) => realFetch(base + p, { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, headers || {}), body: typeof body === 'string' ? body : JSON.stringify(body) });
+// Fee flow 09: the "didn't book" steps (notes, reminders) are for someone who PAID and didn't pick a time. These visits
+// are given a paid record (no booking) as /api/lead saves them, unless the body says _unpaid.
+const post = async (p, body, headers) => {
+  if (p === '/api/lead' && body && typeof body === 'object' && /^[0-9a-f-]{36}$/i.test(String(body.lead_event_id || ''))) {
+    if (body._unpaid) { body = Object.assign({}, body); delete body._unpaid; }
+    else if (!(await store.get('pay:' + body.lead_event_id))) {
+      await store.set('pay:' + body.lead_event_id, { leadEventId: body.lead_event_id, status: 'paid', orderId: 'order_s', paymentId: 'pay_s' + body.lead_event_id.slice(0, 6),
+        paidAt: Date.now(), name: body.name, email: body.email, phone: body.whatsapp_number, test: true }, { ttl: 3600 });
+    }
+  }
+  return rawPost(p, body, headers);
+};
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const settle = () => sleep(150); // the work after the reply (waitUntil) finishes
 
@@ -1317,7 +1329,7 @@ test('V2 Odoo 7: left without booking, nudges off: one "Filled the form, didn\'t
 
 const BOUNCE = { from: 'Mail Delivery Subsystem <mailer-daemon@googlemail.com>', subject: 'Delivery Status Notification (Failure)', ct: 'multipart/report; report-type=delivery-status; boundary="x"' };
 
-test('V2 bounce (26 Nov, Jinal): a bounced nudge is never a "reply": nudge 2 stops, one alert, a note and "WhatsApp: email bounced" today, no more emails to that address', async () => {
+test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] V2 bounce (26 Nov, Jinal): a bounced nudge is never a "reply": nudge 2 stops, one alert, a note and "WhatsApp: email bounced" today, no more emails to that address', async () => {
   v2on();
   process.env.NUDGES_ENABLED = '1';
   const email = 'jinal' + (++n) + '@typo.example.com';
@@ -1421,7 +1433,7 @@ test('bounce: a "(Delay)" notice is not a bounce, and a real reply next to nothi
   assert.strictEqual(gm.isBounce({ from: 'postmaster@outlook.com', subject: 'Undeliverable: One step left', contentType: 'multipart/report; report-type=delivery-status' }), true);
 });
 
-test('V2 (25 Nov, lead 142): a reply to the nudge removes our open "follow up (didn\'t book)" reminder (never Done); a hand-made reminder stays', async () => {
+test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] V2 (25 Nov, lead 142): a reply to the nudge removes our open "follow up (didn\'t book)" reminder (never Done); a hand-made reminder stays', async () => {
   v2on();
   process.env.NUDGES_ENABLED = '1';
   const email = 'replyfu' + (++n) + '@example.com';
@@ -1449,7 +1461,7 @@ test('V2 (25 Nov, lead 142): a reply to the nudge removes our open "follow up (d
   assert.strictEqual(notes.filter(x => x.id === id && x.body === 'Replied to the nudge email: no WhatsApp follow-up needed').length, 1);
 });
 
-test('V2 Odoo 7: with nudges: no reminder now; the day after nudge 2: no booking and no reply -> follow-up reminder; a reply -> a note, then "Reply to their email" if Shubhang hasn\'t answered', async () => {
+test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] V2 Odoo 7: with nudges: no reminder now; the day after nudge 2: no booking and no reply -> follow-up reminder; a reply -> a note, then "Reply to their email" if Shubhang hasn\'t answered', async () => {
   for (const scenario of ['no-reply', 'replied-unanswered', 'replied-answered', 'booked']) {
     v2on();
     process.env.NUDGES_ENABLED = '1';
@@ -1515,7 +1527,7 @@ test('V2 Odoo 7: the 2-hour check: queued with the form; no booking -> the "didn
   assert.ok(!offJobs.some(j => j && j.kind === 'didnt-book-check'));
 });
 
-test('V2 Odoo 13 (Shubhang, 24 Nov): a second visit the same day without booking still gets its "filled again" note, once, and no new nudges', async () => {
+test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] V2 Odoo 13 (Shubhang, 24 Nov): a second visit the same day without booking still gets its "filled again" note, once, and no new nudges', async () => {
   v2on();
   process.env.NUDGES_ENABLED = '1';
   const email = 'sameday' + (++n) + '@example.com';

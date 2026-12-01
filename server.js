@@ -801,11 +801,11 @@ app.post('/api/submit-lead', async (req, res) => {
     } else {
       try {
         // Booking notes: four labelled lines, so Cal.com's invite shows them clearly. A test starts with "TEST BOOKING".
-        // Fee flow: the company and the rest come after the booking (step 3, into Odoo)
+        // Fee flow 10: the notes carry the WhatsApp number only (the company and the rest come after the booking, step 3,
+        // into Odoo; the paid flag is in the hidden metadata)
         const notes = [
           ...(test ? ['TEST BOOKING'] : []),
-          `WhatsApp: ${formatNotesPhone(whatsapp_number)}`,
-          'Application fee: paid'
+          `WhatsApp: ${formatNotesPhone(whatsapp_number)}`
         ].join('\n');
 
         const calRes = await fetch('https://api.cal.com/v2/bookings', {

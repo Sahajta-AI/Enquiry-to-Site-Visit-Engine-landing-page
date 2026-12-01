@@ -2445,6 +2445,9 @@ html.hero-zoomed .cta-box .cta-fee { font-size: 0.875rem; }
 
 .choice-chip:hover { border-color: var(--green); }
 
+.choice-group.has-error .error-msg { display: block; }
+.choice-group.has-error .choice-chip { border-color: var(--error); }
+
 .choice-chip[aria-pressed="true"] {
   border-color: var(--green);
   background: var(--green);
