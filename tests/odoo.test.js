@@ -1869,17 +1869,18 @@ test('V2 SMS/Call (Shubhang, 23 Nov): "SMS/Call: …" reminders count as our "Wh
 });
 
 
-test('Fee flow 11: a step-1 lead starts "Unpaid"; paying swaps it for "Fee paid" with the payment note and closes "Payment pending"; step 3 sets the title, Job Position, City, State and stars from the leads band', async () => {
+test('Fee flow 11 (Shubhang, 2 Dec: no payment tags): paying adds the payment note and closes "Payment pending"; step 3 sets the title, Job Position, City, State and stars from the leads band', async () => {
   v2on();
-  payTags = true;
+  payTags = true; // even if such tags existed, the site never uses them
   const b = leadBody({ whatsapp_number: '9811100011', company: '' });
   await sendLead(b);
   const l = leads[0];
-  assert.deepStrictEqual(l.tags, [21], 'Unpaid');
+  assert.ok(!l.tags || !l.tags.length, 'no "Unpaid" tag');
   acts.push({ id: ++seq, res_model: 'crm.lead', res_id: l.id, summary: 'Payment pending: WhatsApp them', date_deadline: isoDay(0), done: false });
   const person = { email: b.email, phone: b.whatsapp_number, name: b.name, test: true };
   assert.strictEqual(await ol.onPaid(person, { amount: 299, paymentId: 'pay_ABC123', paidAt: Date.parse('2026-12-01T06:30:00Z') }), 'done');
-  assert.deepStrictEqual(l.tags, [22], 'Fee paid');
+  assert.ok(!l.tags || !l.tags.length, 'no "Fee paid" tag');
+  assert.ok(!odooCalls.some(c => c.model === 'crm.tag' && /Unpaid|Fee paid/.test(JSON.stringify(c.a))), 'never even looked up');
   assert.ok(notes.some(n => n.id === l.id && /^₹299 application fee paid · Razorpay pay_ABC123 · .+ · deduct ₹299 from the first invoice$/.test(n.body)));
   assert.strictEqual(openActs(l.id).filter(x => x.summary === 'Payment pending: WhatsApp them').length, 0, 'marked done');
 
@@ -1893,13 +1894,6 @@ test('Fee flow 11: a step-1 lead starts "Unpaid"; paying swaps it for "Fee paid"
   assert.ok(notes.some(n => n.id === l.id && n.body.startsWith('Company details (step 3)<br>Company or project: Skyline Homes')));
 });
 
-test('Fee flow 11: the tags missing in Odoo: the lead still goes in, never makes a tag, one alert', async () => {
-  v2on();
-  const b = leadBody({ whatsapp_number: '9811100012' });
-  await sendLead(b);
-  assert.ok(!leads[0].tags || !leads[0].tags.length);
-  assert.ok(!odooCalls.some(c => c.model === 'crm.tag' && c.method === 'create'));
-});
 
 test('Fee flow 11: the GST invoice is never made off production, with a test key, with ODOO_V2 off, or for a test payment', async () => {
   const inv = require(path.join(tmp, 'lib', 'odooinvoice.js'));

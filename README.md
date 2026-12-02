@@ -77,8 +77,9 @@ Razorpay dashboard:
    `refund.processed` and the same secret as `RAZORPAY_WEBHOOK_SECRET`. Live webhook: Production only. Test-mode
    webhook: a stable preview address with the Vercel bypass secret (as for QStash).
 2. **Payment capture**: automatic (a payment only counts once it is captured).
-3. **"Collect email from customers"**: off. The page never sends the email to Razorpay, so Razorpay has no address to
-   send its own receipt to; our GST invoice goes to the step-1 email.
+3. **Email**: Razorpay's checkout requires it, so the page fills in the step-1 email and number and locks them
+   (Shubhang, 2 Dec). Razorpay's receipt may go out; our GST invoice from Odoo goes too. If Razorpay support makes
+   the email optional, it goes back to sending no email.
 
 Cal.com: make the Lead Conversion Clarity Call event **hidden**, so only our booking API can book it. Any booking without
 `paid = yes` in its metadata alerts Shubhang and gets an "Unpaid booking" note in Odoo.

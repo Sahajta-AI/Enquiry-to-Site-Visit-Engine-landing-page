@@ -1735,7 +1735,7 @@ test('Fee flow 06.1 order: bots, no tick, bad details and other sites are refuse
   assert.strictEqual(c.currency, 'INR');
   assert.strictEqual(c.contact, '+919822233344');
   assert.strictEqual(c.callbackUrl, 'https://preview.example.test/api/pay/callback');
-  assert.ok(!JSON.stringify(r.body).includes('pay@example.com'), 'never the email: Razorpay would send its own receipt');
+  assert.strictEqual(c.email, 'pay@example.com', 'Shubhang, 2 Dec: the step-1 email goes to Razorpay prefilled and locked');
   assert.deepStrictEqual(rzpOrders[0], { id: c.orderId, status: 'created', amount: 29900, currency: 'INR', receipt: b.lead_event_id, notes: { lead_event_id: b.lead_event_id, email: 'pay@example.com' } });
   const rec = await store.get('pay:' + b.lead_event_id);
   assert.strictEqual(rec.status, 'created');

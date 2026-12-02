@@ -614,8 +614,9 @@ document.addEventListener('DOMContentLoaded', () => {
       currency: c.currency,
       name: 'Sahajta AI',
       description: 'Application fee: Lead Conversion Clarity Call',
-      // Name and number only: never the email (Razorpay would send its own receipt; our GST invoice goes to it)
-      prefill: { name: c.name, contact: c.contact },
+      // Step 1's name, email and number, the email and number locked (Shubhang, 2 Dec): never typed twice
+      prefill: { name: c.name, email: c.email || '', contact: c.contact },
+      readonly: { email: !!c.email, contact: true },
       theme: { color: '#0B422A' },
       handler: (r) => { succeeded = true; onCheckoutSuccess(r); },
       modal: {
