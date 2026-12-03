@@ -117,6 +117,12 @@ Refunds: only a full refund of the payment the booking was made with marks it re
 note in Odoo). Refunding a double charge, or a part of the fee, changes nothing: an Odoo note and an alert to Shubhang.
 A captured payment that can't be matched to a visit alerts Shubhang once ("Money taken but not counted").
 
+GST invoice safety (Fee flow 11 review): the draft is posted only if its total is exactly the fee (APPLICATION_FEE_PAISE,
+₹352.82), else it stays a draft and Shubhang is alerted. A draft made before step 3 is made again with the step-3
+company, GSTIN and state; once the invoice is sent, later step-3 details only alert Shubhang to re-issue it. A GSTIN
+already in Odoo is reused only with the same email or name (else a new partner). A TEST_EMAILS address paying for real
+on production gets no invoice, and Shubhang is alerted.
+
 ---
 
 ## ↩️ Switching back to the free call (no ₹299 fee)
