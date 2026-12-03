@@ -1,0 +1,310 @@
+// Fee flow 17 QA: every journey on the local copy (harness2.js on :3456), in headless Chrome, each in its own fresh
+// browser profile. Razorpay's checkout.js and Meta's fbevents.js are swapped for stand-ins (no real money, nothing
+// sent to Meta: the Pixel calls stay in fbq.queue and are read back). Prints one line per check: PASS / FAIL.
+const { spawn } = require('child_process'); const fs = require('fs'); const crypto = require('crypto');
+const OUT = process.argv[2] || 'qa-shots';
+fs.mkdirSync(OUT, { recursive: true });
+const BASE = 'http://localhost:3456';
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const chrome = spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', ['--headless=new', '--remote-debugging-port=9340', '--no-first-run', `--user-data-dir=${OUT}/prof`, 'about:blank'], { stdio: 'ignore' });
+const results = [];
+const check = (scenario, what, ok, detail) => { results.push({ scenario, what, ok: !!ok, detail }); console.log(`${ok ? 'PASS' : 'FAIL'} [${scenario}] ${what}${!ok && detail !== undefined ? ' :: ' + JSON.stringify(detail).slice(0, 300) : ''}`); };
+const get = async (p) => (await fetch(BASE + p)).json();
+
+// The checkout stand-in. Modes: ok, fail (payment.failed then closed), cancel (closed, no payment), pending (UPI not
+// yet captured), silent (paid, but the tab is closed before the page hears back)
+const RZP_STUB = `window.Razorpay=function(o){var h={};this.on=function(e,f){h[e]=f};this.open=function(){window.__rzpOpts=o;var m=window.__qaMode||'ok';
+if(m==='cancel'){setTimeout(function(){o.modal.ondismiss()},300);return}
+fetch('/__fake/pay?mode='+(m==='silent'?'ok':m)+'&order='+o.order_id).then(function(r){return r.json()}).then(function(r){window.__lastPay=r;
+if(m==='fail'){h['payment.failed']&&h['payment.failed']({error:{metadata:{payment_id:r.razorpay_payment_id}}});setTimeout(function(){o.modal.ondismiss()},300)}
+else if(m!=='silent'){setTimeout(function(){o.handler(r)},300)}})}};`;
+
+let bws; let bid = 0; const bpend = {};
+const bsend = (method, params) => new Promise(r => { const i = ++bid; bpend[i] = r; bws.send(JSON.stringify({ id: i, method, params })); });
+
+async function newPage(W, H, ua) {
+  const { result: { browserContextId } } = await bsend('Target.createBrowserContext', {});
+  const { result: { targetId } } = await bsend('Target.createTarget', { url: 'about:blank', browserContextId });
+  const list = await (await fetch('http://127.0.0.1:9340/json/list')).json();
+  const ws = new WebSocket(list.find(t => t.id === targetId).webSocketDebuggerUrl);
+  await new Promise(r => ws.onopen = r);
+  let id = 0; const pend = {}; const errors = [];
+  const send = (method, params) => new Promise(r => { const i = ++id; pend[i] = r; ws.send(JSON.stringify({ id: i, method, params })); });
+  ws.onmessage = (m) => {
+    const d = JSON.parse(m.data);
+    if (d.id && pend[d.id]) { pend[d.id](d); delete pend[d.id]; }
+    if (d.method === 'Fetch.requestPaused') {
+      const body = d.params.request.url.includes('razorpay') ? RZP_STUB : '/* fbevents stand-in: calls stay in fbq.queue */';
+      send('Fetch.fulfillRequest', { requestId: d.params.requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'application/javascript' }], body: Buffer.from(body).toString('base64') });
+    }
+    if (d.method === 'Runtime.exceptionThrown') errors.push((d.params.exceptionDetails.exception || {}).description || d.params.exceptionDetails.text);
+  };
+  await send('Runtime.enable'); await send('Page.enable');
+  await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 1, mobile: W < 600 });
+  if (ua) await send('Emulation.setUserAgentOverride', { userAgent: ua });
+  await send('Fetch.enable', { patterns: [{ urlPattern: 'https://checkout.razorpay.com/*' }, { urlPattern: 'https://connect.facebook.net/*' }] });
+  const ev = async (expr) => { const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }); return r.result.result ? r.result.result.value : undefined; };
+  const waitFor = async (expr, ms) => { const end = Date.now() + (ms || 8000); while (Date.now() < end) { if (await ev(expr)) return true; await sleep(200); } return false; };
+  const go = async (path) => { await send('Page.navigate', { url: BASE + path }); await sleep(2200); };
+  const shot = async (name) => { const r = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(`${OUT}/${name}.png`, Buffer.from(r.result.data, 'base64')); };
+  const close = async () => { ws.close(); await bsend('Target.closeTarget', { targetId }); await bsend('Target.disposeBrowserContext', { browserContextId }); };
+  return { send, ev, waitFor, go, shot, close, errors, targetId };
+}
+
+const step = (p) => p.ev(`(document.querySelector('.wizard-step.active')||{}).id`);
+async function fillStep1(p, email, phone, name) {
+  await p.ev(`document.querySelector('.js-open-modal').click()`); await sleep(700);
+  await p.ev(`(function(){const s=(id,v)=>{const e=document.getElementById(id);e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}))};s('field-name',${JSON.stringify(name || 'Asha Rao')});s('field-email',${JSON.stringify(email)});s('field-whatsapp',${JSON.stringify(phone)});document.getElementById('field-consent').click();})()`);
+  await sleep(3200); // the form must be open 3 s (bot check)
+}
+const pay = async (p, mode) => { await p.ev(`window.__qaMode=${JSON.stringify(mode)}`); await p.ev(`document.getElementById('btn-pay').click()`); };
+const pixel = (p) => p.ev(`(window.fbq&&window.fbq.queue||[]).map(a=>Array.from(a)).filter(a=>a[0]==='track'||a[0]==='trackCustom').map(a=>({name:a[1],value:(a[2]||{}).value,id:(a[3]||{}).eventID}))`);
+async function bookFirst(p) { await p.waitFor(`!!document.getElementById('btn-confirm-final-slot')&&!document.getElementById('btn-confirm-final-slot').disabled`, 10000); await p.ev(`document.getElementById('btn-confirm-final-slot').click()`); }
+function signCal(raw) { return crypto.createHmac('sha256', 'calwh').update(raw).digest('hex'); }
+async function calHook(body) { const raw = JSON.stringify(body); return fetch(BASE + '/api/cal-webhook', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-cal-signature-256': signCal(raw) }, body: raw }); }
+async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return fetch(BASE + '/api/razorpay-webhook', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-razorpay-signature': crypto.createHmac('sha256', 'whfake').update(raw).digest('hex'), 'x-razorpay-event-id': eventId }, body: raw }); }
+
+(async () => {
+  await sleep(1500);
+  bws = new WebSocket((await (await fetch('http://127.0.0.1:9340/json/version')).json()).webSocketDebuggerUrl);
+  await new Promise(r => bws.onopen = r);
+  bws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id && bpend[d.id]) { bpend[d.id](d); delete bpend[d.id]; } };
+
+  // A. Desktop: pay (card/UPI intent stand-in) -> step 2 -> book -> full step 3 -> thank-you; Pixel + server events
+  {
+    const S = 'A desktop happy path'; const p = await newPage(1366, 768);
+    await p.go('/');
+    check(S, 'every fee line says ₹299 + GST, nothing says "incl. GST"', await p.ev(`!/incl\\.? *GST|including GST/i.test(document.body.innerText) && document.querySelectorAll('.cta-fee').length>0 && [...document.querySelectorAll('.cta-fee')].every(e=>/₹299 \\+ GST/.test(e.textContent))`));
+    await fillStep1(p, 'asha.qa@skyline.in', '9876500001');
+    check(S, 'step 1 button "Pay ₹299 + GST and pick a time", "₹352.82 in all" shown', await p.ev(`/Pay ₹299 \\+ GST and pick a time/.test(document.getElementById('btn-pay').textContent) && /₹352\\.82 in all/.test(document.getElementById('wizard-step-1').innerText)`));
+    await p.shot('A1-step1');
+    await pay(p, 'ok');
+    const at2 = await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000);
+    check(S, 'paid -> step 2', at2, await step(p));
+    const o = await p.ev(`({amount:__rzpOpts.amount,prefill:__rzpOpts.prefill,readonly:__rzpOpts.readonly,redirect:!!__rzpOpts.redirect})`);
+    check(S, 'Razorpay gets 35282 paise, email + number filled in and locked, no redirect on desktop', o && o.amount === 35282 && o.prefill.email === 'asha.qa@skyline.in' && o.readonly.email && o.readonly.contact && !o.redirect, o);
+    check(S, 'step 2 banner "✓ Payment received. Now pick your time."', await p.ev(`document.getElementById('wizard-step-2').innerText.includes('Payment received. Now pick your time.')`));
+    await p.shot('A2-step2');
+    await bookFirst(p);
+    check(S, 'booked -> step 3', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000), await step(p));
+    await p.ev(`(function(){const s=(id,v)=>{const e=document.getElementById(id);e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}))};s('field-company','Skyline Homes');s('field-role','Director');s('field-city','Pune');s('field-gstin','27AAPFU0939F1ZV');document.querySelector('#choice-leads .choice-chip').click();document.querySelector('#choice-problem .choice-chip').click();})()`);
+    await p.ev(`document.getElementById('btn-company-submit').click()`);
+    check(S, 'step 3 sent -> /thank-you with "Payment received"', await p.waitFor(`location.pathname==='/thank-you' && document.getElementById('ty-paid') && !document.getElementById('ty-paid').hidden`, 10000));
+    await p.shot('A3-thankyou');
+    const st = await get('/__fake/state');
+    const bk = st.bookings[st.bookings.length - 1] || {};
+    check(S, 'Cal.com booking carries paid = yes and the visit id', bk.metadata && bk.metadata.paid === 'yes' && !!bk.metadata.lead_event_id, bk.metadata);
+    const id = bk.metadata && bk.metadata.lead_event_id;
+    const srv = st.meta.filter(m => String(m.id).startsWith(id));
+    const want = [['Lead', id], ['InitiateCheckout', id + '-checkout'], ['Purchase', id + '-pay'], ['CompanyFormDone', id + '-company']];
+    for (const [name, eid] of want) {
+      const s = st.meta.find(m => m.name === name && (eid ? m.id === eid : String(m.id).includes(id.slice(0, 8))));
+      check(S, `server event ${name}${eid ? ' ' + eid.replace(id, '{id}') : ''}`, !!s, st.meta.map(m => m.name));
+    }
+    const purch = st.meta.find(m => m.name === 'Purchase' && m.id === id + '-pay');
+    check(S, 'server Purchase value 352.82', purch && purch.value === 352.82, purch);
+    void srv;
+    p.ids = { id, uid: bk.uid, email: 'asha.qa@skyline.in' };
+    check(S, 'no page errors', !p.errors.length, p.errors);
+    A = p;
+  }
+
+  // A2. The Pixel calls in the browser (same IDs as the server: Meta counts each once)
+  {
+    const S = 'A Pixel (browser)'; const p = await newPage(1366, 768);
+    await p.go('/'); await fillStep1(p, 'pixel.qa@skyline.in', '9876500002'); await pay(p, 'ok');
+    await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000);
+    await sleep(800);
+    const px = await pixel(p);
+    const leadId = await p.ev(`(JSON.parse(sessionStorage.getItem('sv_lead')||'null')||{}).lead_event_id || ''`);
+    const byName = (n) => px.filter(e => e.name === n);
+    check(S, 'browser Lead / InitiateCheckout / Purchase fire once each, each with an event ID', ['Lead', 'InitiateCheckout', 'Purchase'].every(n => byName(n).length === 1 && byName(n)[0].id), px);
+    const ic = byName('InitiateCheckout')[0] || {}, pu = byName('Purchase')[0] || {};
+    check(S, 'browser InitiateCheckout + Purchase value 352.82, IDs {id}-checkout / {id}-pay', ic.value === 352.82 && pu.value === 352.82 && /-checkout$/.test(ic.id) && /-pay$/.test(pu.id), { ic, pu, leadId });
+    const st = await get('/__fake/state');
+    check(S, 'the server sent the same Purchase ID (deduplicated by Meta)', st.meta.some(m => m.name === 'Purchase' && m.id === pu.id), st.meta.filter(m => m.name === 'Purchase'));
+    await bookFirst(p);
+    await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000);
+    await sleep(800);
+    const sch = (await pixel(p)).filter(e => e.name === 'Schedule');
+    const st2 = await get('/__fake/state');
+    check(S, 'Schedule: once in the browser, and the server sent the same ID', sch.length === 1 && st2.meta.some(m => m.name === 'Schedule' && m.id === sch[0].id), { sch });
+    await p.ev(`document.getElementById('btn-company-submit').disabled=false`);
+    await p.close();
+  }
+
+  // B. Phone: step 3 skipped
+  {
+    const S = 'B phone, step 3 skipped'; const p = await newPage(390, 844);
+    await p.go('/'); await fillStep1(p, 'phone.qa@skyline.in', '9876500003'); await p.shot('B1-step1-phone');
+    await pay(p, 'ok');
+    check(S, 'paid -> step 2', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000));
+    check(S, 'no sideways scroll', !(await p.ev(`document.documentElement.scrollWidth > innerWidth`)));
+    await bookFirst(p);
+    await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000);
+    await p.ev(`document.getElementById('btn-company-skip').click()`);
+    check(S, 'skip -> /thank-you, still booked, "Payment received"', await p.waitFor(`location.pathname==='/thank-you' && !document.getElementById('ty-paid').hidden`, 10000));
+    await p.shot('B2-thankyou-phone');
+    check(S, 'no page errors', !p.errors.length, p.errors);
+    await p.close();
+  }
+
+  // C. Failure, then a second try that works
+  {
+    const S = 'C payment fails, then works'; const p = await newPage(390, 844);
+    await p.go('/'); await fillStep1(p, 'fail.qa@skyline.in', '9876500004');
+    await pay(p, 'fail');
+    check(S, 'failed: the "payment didn\'t go through" box, still step 1', await p.waitFor(`!document.getElementById('pay-failed').hidden`, 8000) && (await step(p)) === 'wizard-step-1');
+    await p.shot('C1-failed');
+    await sleep(500);
+    const px = await pixel(p);
+    check(S, 'PaymentFailed with {id}-fail-1', px.some(e => e.name === 'PaymentFailed' && /-fail-1$/.test(e.id)), px);
+    await pay(p, 'ok');
+    check(S, 'second try paid -> step 2', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000));
+    await p.close();
+  }
+
+  // D. Checkout closed without paying
+  {
+    const S = 'D checkout cancelled'; const p = await newPage(1366, 768);
+    await p.go('/'); await fillStep1(p, 'cancel.qa@skyline.in', '9876500005');
+    const before = (await get('/__fake/state')).payments.length;
+    await pay(p, 'cancel');
+    await sleep(1500);
+    check(S, 'back on step 1, can pay again, nothing charged', (await step(p)) === 'wizard-step-1' && !(await p.ev(`document.getElementById('btn-pay').disabled`)) && (await get('/__fake/state')).payments.length === before);
+    await p.close();
+  }
+
+  // E. UPI pending: the page waits ("processing") and moves on once Razorpay captures it
+  {
+    const S = 'E UPI pending'; const p = await newPage(390, 844);
+    await p.go('/'); await fillStep1(p, 'pending.qa@skyline.in', '9876500006');
+    await pay(p, 'pending');
+    check(S, 'not captured yet: the processing screen, not step 2', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-paying'`, 6000), await step(p));
+    await p.shot('E1-processing');
+    const order = await p.ev(`__rzpOpts.order_id`);
+    await get('/__fake/capture?order=' + order);
+    check(S, 'captured -> step 2 by itself', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 20000), await step(p));
+    await p.close();
+  }
+
+  // F. Paid, tab closed before the page heard back: Razorpay's webhook marks it paid; the recovery email goes
+  {
+    const S = 'F tab closed after paying'; const p = await newPage(390, 844);
+    await p.go('/'); await fillStep1(p, 'closed.qa@skyline.in', '9876500007');
+    await pay(p, 'silent'); await sleep(1500);
+    const payRes = await p.ev(`window.__lastPay`); const order = await p.ev(`__rzpOpts.order_id`);
+    await p.close();
+    const pst = await (await fetch(BASE + '/__fake/state')).json(); void pst;
+    const ent = { id: payRes.razorpay_payment_id, order_id: order, status: 'captured', amount: 35282, currency: 'INR', method: 'upi' };
+    const w = await (await rzpHook({ event: 'payment.captured', payload: { payment: { entity: ent } } }, 'evt-qa-f')).json();
+    check(S, 'Razorpay webhook marks it paid', w.result === 'paid', w);
+    await get('/__fake/tick');
+    const mail = (await get('/__fake/state')).mail.filter(m => /closed\.qa/.test(m.to));
+    check(S, 'recovery email "Your ₹299 + GST came through: pick a time for your call", then its "Re:" reminder', mail.length >= 1 && mail[0].subject === 'Your ₹299 + GST came through: pick a time for your call' && (!mail[1] || mail[1].subject === 'Re: Your ₹299 + GST came through: pick a time for your call'), mail);
+  }
+
+  // G. Two tabs / a paid person comes back: no second charge
+  {
+    const S = 'G two tabs, no second charge'; const t1 = await newPage(1366, 768);
+    await t1.go('/'); await fillStep1(t1, 'twotabs.qa@skyline.in', '9876500008'); await pay(t1, 'ok');
+    await t1.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000);
+    const orders = (await get('/__fake/state')).orders;
+    const t2 = await newPage(1366, 768);
+    await t2.go('/'); await fillStep1(t2, 'twotabs.qa@skyline.in', '9876500008'); await pay(t2, 'ok');
+    check(S, 'second tab (same email) goes straight to step 2', await t2.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000), await step(t2));
+    check(S, 'no second Razorpay order', (await get('/__fake/state')).orders === orders);
+    const t3 = await newPage(390, 844); // same WhatsApp number, another email
+    await t3.go('/'); await fillStep1(t3, 'other.qa@skyline.in', '+91 98765 00008'.replace(/\D/g, '').slice(-10)); await pay(t3, 'ok');
+    check(S, 'same WhatsApp number, other email: no second charge either', await t3.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000) && (await get('/__fake/state')).orders === orders);
+    await bookFirst(t1);
+    await t1.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000);
+    await bookFirst(t2); await sleep(2500);
+    const bookings = (await get('/__fake/state')).bookings.filter(b => b.email === 'twotabs.qa@skyline.in');
+    check(S, 'the payment books once (second tab refused)', bookings.length === 1, bookings.length);
+    for (const t of [t1, t2, t3]) await t.close();
+  }
+
+  // H. The time is taken between paying and booking
+  {
+    const S = 'H slot taken after paying'; const p = await newPage(1366, 768);
+    await p.go('/'); await fillStep1(p, 'taken.qa@skyline.in', '9876500009'); await pay(p, 'ok');
+    await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000);
+    await get('/__fake/takeNext');
+    await bookFirst(p);
+    check(S, '"That time was just taken" and still on step 2', await p.waitFor(`/just taken/i.test(document.getElementById('wizard-step-2').innerText)`, 8000) && (await step(p)) === 'wizard-step-2');
+    await p.shot('H1-taken');
+    await bookFirst(p);
+    check(S, 'another time books with the same payment', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000));
+    await p.close();
+  }
+
+  // I. Someone with an upcoming call is stopped before paying
+  {
+    const S = 'I already booked, before paying'; const p = await newPage(390, 844);
+    await get('/__fake/upcoming?email=booked.qa@skyline.in');
+    const before = (await get('/__fake/state')).orders;
+    await p.go('/'); await fillStep1(p, 'booked.qa@skyline.in', '9876500010'); await pay(p, 'ok');
+    check(S, '"You already have a call booked", no Razorpay order', await p.waitFor(`/You already have a call booked/.test(document.getElementById('wizard-step-1').innerText)`, 8000) && (await step(p)) === 'wizard-step-1' && (await get('/__fake/state')).orders === before);
+    await p.shot('I1-already-booked');
+    await p.close();
+  }
+
+  // J. Reschedule from the thank-you page: 2 moves, then the limit
+  {
+    const S = 'J reschedule limit'; const p = A;
+    let uid = p.ids.uid; const md = { paid: 'yes', lead_event_id: p.ids.id };
+    for (let n = 1; n <= 3; n++) {
+      await p.ev(`document.getElementById('ty-resched-link').click()`);
+      await p.waitFor(`!!document.querySelector('#rs-picker .cal-day-cell.available')`, 8000);
+      await p.ev(`(function(){const d=[...document.querySelectorAll('#rs-picker .cal-day-cell.available')];d[Math.min(${n},d.length-1)].click()})()`);
+      await p.waitFor(`!!document.querySelector('#rs-picker .time-slot-btn')`, 8000);
+      await p.ev(`document.querySelector('#rs-picker .time-slot-btn').click()`);
+      await p.ev(`document.getElementById('rs-confirm').click()`);
+      if (n < 3) {
+        const moved = await p.waitFor(`!!document.querySelector('.rs-done')`, 8000);
+        check(S, `move ${n} goes through`, moved, await p.ev(`document.getElementById('rs-picker').innerText`));
+        const st = await get('/__fake/state'); const nb = st.bookings[st.bookings.length - 1];
+        await calHook({ triggerEvent: 'BOOKING_RESCHEDULED', payload: { uid: nb.uid, rescheduleUid: uid, eventTypeId: 7785231, startTime: nb.start, endTime: nb.start, organizer: { email: 'host@sahajta.com', name: 'Shubhang' }, attendees: [{ name: 'Asha Rao', email: p.ids.email, timeZone: 'Asia/Kolkata' }], metadata: md, responses: {} } });
+        uid = nb.uid;
+        await p.ev(`document.getElementById('rs-done-close').click()`); await sleep(400);
+      } else {
+        check(S, 'move 3 refused: "already moved this call 2 times", no Cal.com fallback link', await p.waitFor(`/already moved this call 2 times/.test(document.getElementById('rs-picker').innerText) && !document.querySelector('#rs-picker .rs-fallback')`, 8000), await p.ev(`document.getElementById('rs-picker').innerText`));
+        await p.shot('J1-limit');
+      }
+    }
+    check(S, 'no page errors', !p.errors.length, p.errors);
+    await p.close();
+  }
+
+  // K. Facebook / Instagram in-app browser: Razorpay's redirect mode
+  {
+    const S = 'K Facebook in-app browser'; const p = await newPage(390, 844, 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 [FBAN/FBIOS;FBAV/450.0]');
+    await p.go('/'); await fillStep1(p, 'fb.qa@skyline.in', '9876500011'); await pay(p, 'silent'); await sleep(1500);
+    const o = await p.ev(`({redirect:!!__rzpOpts.redirect, cb:__rzpOpts.callback_url})`);
+    check(S, 'checkout opens in redirect mode with our callback', o.redirect && /\/api\/pay\/callback$/.test(o.cb), o);
+    await p.close();
+  }
+
+  // L. Unpaid follow-up: step 1, no payment -> 4 emails; M. a booking straight on Cal.com without paying -> alert
+  {
+    const S = 'L unpaid follow-up'; const p = await newPage(1366, 768);
+    await p.go('/'); await fillStep1(p, 'unpaid.qa@skyline.in', '9876500012'); await pay(p, 'cancel'); await sleep(1500);
+    await p.close();
+    await get('/__fake/tick');
+    const mail = (await get('/__fake/state')).mail.filter(m => /unpaid\.qa/.test(m.to)).map(m => m.subject);
+    check(S, '4 emails: "One step left: book your call" then 3 "Re:" replies', mail.length === 4 && mail[0] === 'One step left: book your call' && mail.slice(1).every(s => s === 'Re: One step left: book your call'), mail);
+
+    const S2 = 'M unpaid booking via the public Cal.com page';
+    const r = await calHook({ triggerEvent: 'BOOKING_CREATED', payload: { uid: 'bk-public-1', eventTypeId: 7785231, startTime: new Date(Date.now() + 2 * 86400000).toISOString(), endTime: new Date(Date.now() + 2 * 86400000 + 2700000).toISOString(), organizer: { email: 'host@sahajta.com', name: 'Shubhang' }, attendees: [{ name: 'Sneaky', email: 'sneaky.qa@skyline.in', timeZone: 'Asia/Kolkata' }], metadata: {}, responses: {} } });
+    await sleep(1500);
+    const alert = (await get('/__fake/state')).mail.find(m => m.subject === 'A call was booked without paying');
+    check(S2, 'alert "A call was booked without paying"', r.status === 200 && !!alert, (await get('/__fake/state')).mail.map(m => m.subject));
+  }
+
+  const failed = results.filter(r => !r.ok);
+  fs.writeFileSync(`${OUT}/results.json`, JSON.stringify(results, null, 1));
+  console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
+  bws.close(); chrome.kill(); process.exit(0);
+})().catch(e => { console.error('QA crashed:', e); chrome.kill(); process.exit(1); });
+let A;

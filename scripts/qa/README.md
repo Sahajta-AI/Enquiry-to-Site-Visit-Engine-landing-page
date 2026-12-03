@@ -1,0 +1,15 @@
+# Fee flow 17: end-to-end QA (local, no real money)
+
+Runs every booking journey in headless Chrome against a local copy of the site with all outside services faked
+(Razorpay, Cal.com, Meta, Gmail): nothing is charged, booked, emailed or sent to Meta.
+
+    node scripts/qa/harness.js "$PWD" &       # the site on http://localhost:3456 (no .env used)
+    node scripts/qa/journeys.js /tmp/qa-shots # prints PASS/FAIL per check, screenshots + results.json in the folder
+
+Journeys: desktop happy path (Pixel + server events, same IDs), phone with step 3 skipped, failed then paid,
+checkout closed, UPI pending, tab closed after paying (webhook + recovery email), two tabs / same number (no second
+charge, books once), time taken after paying, already booked before paying, reschedule limit, Facebook in-app
+browser (redirect mode), unpaid follow-up emails, an unpaid booking straight on Cal.com (alert).
+
+Needs Google Chrome at /Applications/Google Chrome.app (macOS) and Node 22+.
+Real phones, the Facebook/Instagram apps and real UPI apps still need a hand test on the preview.
