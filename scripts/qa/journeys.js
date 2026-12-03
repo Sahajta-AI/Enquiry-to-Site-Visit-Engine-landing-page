@@ -201,7 +201,7 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     check(S, 'Razorpay webhook marks it paid', w.result === 'paid', w);
     await get('/__fake/tick');
     const mail = (await get('/__fake/state')).mail.filter(m => /closed\.qa/.test(m.to));
-    check(S, 'recovery email "Your ₹299 + GST came through: pick a time for your call", then its "Re:" reminder', mail.length >= 1 && mail[0].subject === 'Your ₹299 + GST came through: pick a time for your call' && (!mail[1] || mail[1].subject === 'Re: Your ₹299 + GST came through: pick a time for your call'), mail);
+    check(S, 'recovery email "Got your ₹299 + GST. Next: pick a time", then "Your call still needs a time"', mail.length >= 1 && mail[0].subject === 'Got your ₹299 + GST. Next: pick a time' && (!mail[1] || mail[1].subject === 'Your call still needs a time'), mail);
   }
 
   // G. Two tabs / a paid person comes back: no second charge

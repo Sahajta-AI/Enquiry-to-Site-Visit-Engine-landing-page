@@ -1600,8 +1600,8 @@ test('Fee flow 07 recovery: 30 minutes after paying with no booking, a "Pick you
   await payNow(b);
   await runQueue(() => sent.some(e => e.to === 'late@example.com'));
   const mail = sent.find(e => e.to === 'late@example.com');
-  assert.strictEqual(mail.subject, 'Your ₹299 + GST came through: pick a time for your call');
-  assert.ok(mail.text.startsWith('Hi Late, it’s Shubhang from Sahajta AI.\n\nYour application fee came through, thank you. You just haven’t picked a time yet.\n\nPick yours here:\n'));
+  assert.strictEqual(mail.subject, 'Got your ₹299 + GST. Next: pick a time');
+  assert.ok(mail.text.startsWith('Hi Late, this is Shubhang from Sahajta AI.\n\nI got your ₹299 + GST fee. Thank you.\n\nYour call is not booked yet. Please pick a time here:\n'));
   assert.ok(!/slot is held/i.test(mail.text));
   const code = mail.text.match(/\?p=([A-Za-z0-9_-]{22})/)[1];
   assert.ok(sent.some(e => e.subject === 'Paid but didn’t pick a time' && /https:\/\/wa\.me\/919822233377\?text=/.test(e.text)));
@@ -1660,17 +1660,16 @@ test('Fee flow 05 step 3: company details only after a booking; a bad GSTIN or b
   assert.strictEqual((await store.get('pay:' + b.lead_event_id)).company.gstin, '27AAPFU0939F1ZV');
 });
 
-test('Fee flow 07 reminder: paid, no time picked: email 2 (24 h later) goes as a "Re:" reply in email 1\'s Gmail thread', async () => {
+test('Fee flow 07 reminder: paid, no time picked: email 2 (24 h later) is its own email, "Your call still needs a time" (Shubhang\'s 1 Dec copy), not a reply', async () => {
   reset();
   const b = step1({ email: 'thread7@example.com', name: 'Tara Shah', whatsapp_number: '9822233378' });
   await payNow(b);
   await runQueue(() => sent.filter(e => e.to === 'thread7@example.com').length >= 2);
   const [first, second] = sent.filter(e => e.to === 'thread7@example.com');
-  assert.strictEqual(first.subject, 'Your ₹299 + GST came through: pick a time for your call');
-  assert.ok(!first.inReplyTo);
-  assert.strictEqual(second.subject, 'Re: Your ₹299 + GST came through: pick a time for your call');
-  assert.strictEqual(second.threadId, first.threadId);
-  assert.strictEqual(second.inReplyTo, `<${first.id}@mail.gmail.com>`);
+  assert.strictEqual(first.subject, 'Got your ₹299 + GST. Next: pick a time');
+  assert.strictEqual(second.subject, 'Your call still needs a time');
+  assert.ok(!first.inReplyTo && !second.inReplyTo);
+  assert.ok(second.text.startsWith('Hi Tara, Shubhang here.\n\nThanks again for paying the ₹299 + GST fee.'));
 });
 
 test('Fee flow 13: a paid booking can be moved twice (counted on our server from Cal.com\'s webhook, once per move); the third move is refused by /api/reschedule; a move through Cal.com\'s own link past the limit alerts Shubhang; the payment follows the moved booking', async () => {
@@ -1707,14 +1706,15 @@ test('Fee flow 13: a paid booking can be moved twice (counted on our server from
   assert.strictEqual((await go('bk-free')).status, 200);
 });
 
-test('Fee flow 07 emails: Shubhang\'s exact words (3 Dec); email 2 is a "Re:" reply; a blank first name reads "there", never "Hi ,"', () => {
+test('Fee flow 07 emails: Shubhang\'s final 1 Dec copy word for word, the fee written "₹299 + GST"; never "Your slot is still waiting"; a blank first name reads "there", never "Hi ,"', () => {
   const emails = require(path.join(tmp, 'lib', 'emails.js'));
   const r = emails.payRecoveryEmail({ first: '', link: 'https://x/?p=abc' });
-  assert.strictEqual(r.subject, 'Your ₹299 + GST came through: pick a time for your call');
-  assert.strictEqual(r.text, 'Hi there, it’s Shubhang from Sahajta AI.\n\nYour application fee came through, thank you. You just haven’t picked a time yet.\n\nPick yours here:\nhttps://x/?p=abc\n\nIf none of the times work for you, just reply with one that does.\n\nShubhang');
+  assert.strictEqual(r.subject, 'Got your ₹299 + GST. Next: pick a time');
+  assert.strictEqual(r.text, 'Hi there, this is Shubhang from Sahajta AI.\n\nI got your ₹299 + GST fee. Thank you.\n\nYour call is not booked yet. Please pick a time here:\nhttps://x/?p=abc\n\nIt takes about a minute.\n\nOn the call, we will:\n1. See how your leads come in\n2. Find where they go cold\n3. Make a plan to fix it\n\nLink not working? Or no time suits you? Just reply with a time. I will book it or send you the closest one.\n\nTalk soon,\nShubhang');
   const r2 = emails.payReminderEmail({ first: 'Asha', link: 'https://x/?p=abc' });
-  assert.strictEqual(r2.subject, 'Re: Your ₹299 + GST came through: pick a time for your call');
-  assert.strictEqual(r2.text, 'Hi Asha,\n\nQuick one. Your slot is still waiting for you.\n\nPick a time here:\nhttps://x/?p=abc\n\nShubhang');
+  assert.strictEqual(r2.subject, 'Your call still needs a time');
+  assert.strictEqual(r2.text, 'Hi Asha, Shubhang here.\n\nThanks again for paying the ₹299 + GST fee.\n\nYour call is not booked yet. Please pick a time here:\nhttps://x/?p=abc\n\nIt takes about a minute.\n\nOn the call, we will find where your leads go cold. Then we will plan how to fix it.\n\nLink not working? Or no time suits you? Just reply with a time. I will book it or send you the closest one.\n\nTalk soon,\nShubhang');
+  for (const t of [r.text, r2.text]) assert.ok(!/slot/i.test(t), 'nothing is held');
   const inv = emails.invoiceEmail({ first: 'Asha' });
   assert.strictEqual(inv.subject, 'Your GST invoice for the ₹299 + GST application fee');
   assert.strictEqual(inv.html, '<p>Hi Asha,</p><p>Your GST invoice for the Lead Conversion Clarity Call application fee is attached.</p><p>If we work together, this ₹299 comes off your first bill.</p><p>Shubhang</p>');
