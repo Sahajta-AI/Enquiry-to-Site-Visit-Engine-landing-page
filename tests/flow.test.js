@@ -1555,20 +1555,35 @@ test('Fee flow 06.4 status: a captured payment nobody reported (UPI return, clos
   assert.strictEqual((await payStatus('pay_s=' + cb3.headers.get('location').split('pay_s=')[1])).status, 'failed');
 });
 
-test('Fee flow 06.1 + 06.5: an unused payment carries over (same email OR same WhatsApp, no second checkout) and books once; an upcoming call means no payment at all', async () => {
+test('Fee flow 06.1 + 06.5 (fix 3 Dec): an unused payment never carries over by email or WhatsApp number (no booking under the payer\'s name, no "this email paid"); it books from its own visit or its /?p= link; a second payment by the same person alerts Shubhang; an upcoming call means no payment at all', async () => {
   reset();
   const b = step1();
   await payNow(b);
-  // a new visit, another email but the same number: straight to step 2
-  const v2 = step1({ email: 'other-address@example.com' });
-  assert.deepStrictEqual((await payOrder(v2)).body, { ok: true, paid: true, carried: true });
-  assert.strictEqual(rzpOrders.length, 1);
-  const booked = await (await rawPost('/api/submit-lead', slotFor({ lead_event_id: v2.lead_event_id }))).json();
+  // a new visit with the payer's number (or email): a normal checkout, nothing says they paid, and it can't book
+  for (const v2 of [step1({ email: 'other-address@example.com' }), step1({ whatsapp_number: '9822299999' })]) {
+    const r = await payOrder(v2);
+    assert.strictEqual(r.body.paid, false);
+    assert.ok(r.body.checkout && !('carried' in r.body));
+    assert.strictEqual((await payStatus('lead_event_id=' + v2.lead_event_id)).status, 'created');
+    assert.strictEqual((await rawPost('/api/submit-lead', slotFor({ lead_event_id: v2.lead_event_id }))).status, 402);
+  }
+  assert.strictEqual(calBookingPosts.length, 0, 'nobody booked with the payer\'s payment');
+  assert.strictEqual(rzpOrders.length, 3);
+  // the payer's own visit still books
+  const booked = await (await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id }))).json();
   assert.strictEqual(booked.success, true);
-  assert.strictEqual(calBookingPosts[0].responses.email, 'pay@example.com', 'the payer\'s own details');
-  // used: the first visit can't book again
-  assert.strictEqual((await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id, slotTime: '12:00 PM' }))).status, 409);
+  assert.strictEqual(calBookingPosts[0].responses.email, 'pay@example.com');
   assert.strictEqual((await payStatus('lead_event_id=' + b.lead_event_id)).booked, true);
+
+  // the same person pays again in a new visit before booking: both count, Shubhang is told (refund one if needed)
+  reset();
+  const a1 = step1({ email: 'again@example.com', whatsapp_number: '9822233390' });
+  await payNow(a1);
+  const a2 = step1({ email: 'again@example.com', whatsapp_number: '9822233390' });
+  await payNow(a2);
+  await lafter._idle();
+  assert.strictEqual(sent.filter(e => e.subject === 'They may have paid twice').length, 1);
+  assert.strictEqual((await payStatus('lead_event_id=' + a2.lead_event_id)).status, 'paid');
 
   // someone with an upcoming call: "already booked", no order
   reset();
@@ -1748,12 +1763,81 @@ test('Fee flow 10: WhatsApp numbers compare as E.164 digits; the GSTIN check dig
     assert.strictEqual(pay.validateCompany(Object.assign({}, ok, { [k]: v })).ok, false, k);
 });
 
-test('Fee flow 10: an unused payment carries over by the same number in another format', async () => {
+test('Fee flow 10: the same number in another format is still the same person (the "paid twice" alert), but nothing carries over', async () => {
   reset();
   const b = step1({ email: 'fmt1@example.com', whatsapp_number: '9822200011' });
   await payNow(b);
-  const r = await payOrder(step1({ email: 'fmt2@example.com', whatsapp_number: '+919822200011' }));
-  assert.deepStrictEqual(r.body, { ok: true, paid: true, carried: true });
+  const b2 = step1({ email: 'fmt2@example.com', whatsapp_number: '+919822200011' });
+  const r = await payOrder(b2);
+  assert.strictEqual(r.body.paid, false);
+  await payNow(b2);
+  await lafter._idle();
+  assert.strictEqual(sent.filter(e => e.subject === 'They may have paid twice').length, 1);
+});
+
+test('Fee flow 06 fix (3 Dec): two /api/pay/order calls for one visit at the same moment make ONE order; a payment on an older order of the visit still counts; one that can\'t be matched alerts once instead of failing the webhook forever', async () => {
+  reset();
+  const b = step1({ email: 'tabs@example.com', whatsapp_number: '9822233381' });
+  const [r1, r2] = await Promise.all([payOrder(b), payOrder(b)]);
+  assert.strictEqual(rzpOrders.length, 1, 'one order');
+  assert.strictEqual(r1.body.checkout.orderId, r2.body.checkout.orderId);
+
+  // a visit whose record moved on to a newer order (as before the lock): a payment on the old order is theirs
+  reset();
+  const c = step1({ email: 'oldorder@example.com', whatsapp_number: '9822233382' });
+  const o = await payOrder(c);
+  const oldOrder = o.body.checkout.orderId;
+  await store.set('order:order_NEWER1', { id: c.lead_event_id }, { ttl: 600 });
+  await store.update('pay:' + c.lead_event_id, { orderId: 'order_NEWER1' });
+  const p = capture(oldOrder);
+  const h = await (await rzpHook({ event: 'payment.captured', payload: { payment: { entity: p } } })).json();
+  assert.strictEqual(h.result, 'paid');
+  const rec = await store.get('pay:' + c.lead_event_id);
+  assert.strictEqual(rec.status, 'paid');
+  assert.strictEqual(rec.orderId, oldOrder);
+  assert.strictEqual((await (await rawPost('/api/submit-lead', slotFor({ lead_event_id: c.lead_event_id }))).json()).success, true);
+
+  // an order whose visit record is gone: 200 (no endless retries) and one alert
+  reset();
+  const d = step1({ email: 'gone@example.com', whatsapp_number: '9822233383' });
+  const od = await payOrder(d);
+  await store.del('pay:' + d.lead_event_id);
+  const pd = capture(od.body.checkout.orderId);
+  const res = await rzpHook({ event: 'payment.captured', payload: { payment: { entity: pd } } });
+  assert.strictEqual(res.status, 200);
+  assert.strictEqual((await res.json()).result, 'ignored:no-record');
+  await rzpHook({ event: 'payment.captured', payload: { payment: { entity: pd } } });
+  await lafter._idle();
+  assert.strictEqual(sent.filter(e => e.subject === 'Money taken but not counted').length, 1);
+});
+
+test('Fee flow 07 refund fix (3 Dec): refunding a double charge or a part of the fee changes nothing (Odoo note + alert); only a full refund of the booking\'s own payment marks it refunded', async () => {
+  reset();
+  const b = step1({ email: 'dbl@example.com', whatsapp_number: '9822233384' });
+  const { p } = await payNow(b);
+  await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id }));
+  // a second capture on the same order (charged twice), then its refund
+  const p2 = capture(p.order_id);
+  await rzpHook({ event: 'payment.captured', payload: { payment: { entity: p2 } } });
+  await lafter._idle();
+  assert.ok(sent.some(e => e.subject === 'Charged twice: please refund one payment'));
+  let r = await (await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_d1', payment_id: p2.id, amount: 35282 } }, payment: { entity: p2 } } })).json();
+  assert.strictEqual(r.result, 'noted:other-payment');
+  await lafter._idle();
+  let rec = await store.get('pay:' + b.lead_event_id);
+  assert.strictEqual(rec.status, 'paid');
+  assert.strictEqual(rec.paymentId, p.id);
+  assert.ok(rec.booking);
+  assert.ok(sent.some(e => e.subject === 'A refund that changed nothing' && e.text.includes(p2.id)));
+  assert.ok(!sent.some(e => e.subject === 'Refunded, and they have a call booked'));
+  // a partial refund of the real payment: still paid
+  r = await (await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_d2', payment_id: p.id, amount: 10000 } }, payment: { entity: Object.assign({}, p, { refund_status: 'partial' }) } } })).json();
+  assert.strictEqual(r.result, 'noted:partial');
+  assert.strictEqual((await store.get('pay:' + b.lead_event_id)).status, 'paid');
+  // the rest of it (Razorpay now says the payment is fully refunded): refunded
+  r = await (await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_d3', payment_id: p.id, amount: 25282 } }, payment: { entity: Object.assign({}, p, { refund_status: 'full' }) } } })).json();
+  assert.strictEqual(r.result, 'refunded');
+  assert.strictEqual((await store.get('pay:' + b.lead_event_id)).status, 'refunded');
 });
 
 // ---------------------------------------------------------------------------

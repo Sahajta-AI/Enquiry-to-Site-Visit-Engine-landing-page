@@ -10,7 +10,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // sessionStorage from the payment until the booking (Fee flow 06 point 9).
   const wizardState = {
     step: '1',            // '1' | 'paying' | '2' | '3'
-    paid: false,          // the server said this visit's payment (or a carried one) is paid
+    paid: false,          // the server said this visit's payment is paid
     booked: false,        // the payment booked a call (reopening goes to /thank-you)
     payTest: false,       // a test payment: the browser's Purchase never reaches the live Pixel
     name: '',
@@ -701,7 +701,7 @@ document.addEventListener('DOMContentLoaded', () => {
     pollTimer = setTimeout(poll, 2000);
   }
 
-  // Paid (this visit's own payment, or an unused one that carried over): Purchase once, then step 2
+  // Paid (this visit's own payment): Purchase once, then step 2
   function onPaid(opts) {
     clearTimeout(pollTimer);
     ss.del('sv_paying');

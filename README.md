@@ -109,8 +109,13 @@ Cal.com: make the Lead Conversion Clarity Call event **hidden**, so only our boo
 
 What the server keeps (90 days): `pay:{lead_event_id}` (the payment and the booking it made), `order:{order_id}`,
 `paidonce:{payment_id}` (whoever sets it sends Purchase, the Odoo note and the recovery email, once),
-`paidemail:` / `paidphone:` (an unused payment carries over to a new visit by the same email OR WhatsApp number),
-`paycode:` (the "Pick your time" link, 30 days).
+`paidemail:` / `paidphone:` (who has an unused payment: stops the unpaid follow-up and flags a second payment by the
+same person; it never lets a new visit book: an unused payment books only from its own browser visit or its link),
+`paycode:` (the "Pick your time" link, 30 days), `payorderlock:` (one Razorpay order per visit, even from two tabs).
+
+Refunds: only a full refund of the payment the booking was made with marks it refunded (no booking with it, a credit
+note in Odoo). Refunding a double charge, or a part of the fee, changes nothing: an Odoo note and an alert to Shubhang.
+A captured payment that can't be matched to a visit alerts Shubhang once ("Money taken but not counted").
 
 ---
 
