@@ -1907,8 +1907,8 @@ test('Fee flow 07 recovery: 30 minutes after paying with no booking, a "Pick you
   await payNow(b);
   await runQueue(() => sent.some(e => e.to === 'late@example.com'));
   const mail = sent.find(e => e.to === 'late@example.com');
-  assert.strictEqual(mail.subject, 'Got your ₹299 + GST. Next: pick a time');
-  assert.ok(mail.text.startsWith('Hi Late, this is Shubhang from Sahajta AI.\n\nI got your ₹299 + GST fee. Thank you.\n\nYour call is not booked yet. Please pick a time here:\n'));
+  assert.strictEqual(mail.subject, 'Your ₹299 + GST came through: pick a time for your call');
+  assert.ok(mail.text.startsWith('Hi Late, it’s Shubhang from Sahajta AI.\n\nYour application fee came through, thank you. You just haven’t picked a time yet.\n\nPick yours here:\n'));
   assert.ok(!/slot is held/i.test(mail.text));
   const code = mail.text.match(/\?p=([A-Za-z0-9_-]{22})/)[1];
   assert.ok(sent.some(e => e.subject === 'Paid but didn’t pick a time' && /https:\/\/wa\.me\/919822233377\?text=/.test(e.text)));
@@ -1967,15 +1967,30 @@ test('Fee flow 05 step 3: company details only after a booking; a bad GSTIN or b
   assert.strictEqual((await store.get('pay:' + b.lead_event_id)).company.gstin, '27AAPFU0939F1ZV');
 });
 
-test('Fee flow 07 emails: Shubhang\'s exact words; a blank first name reads "there", never "Hi ,"', () => {
+test('Fee flow 07 reminder: paid, no time picked: email 2 (24 h later) goes as a "Re:" reply in email 1\'s Gmail thread', async () => {
+  reset();
+  const b = step1({ email: 'thread7@example.com', name: 'Tara Shah', whatsapp_number: '9822233378' });
+  await payNow(b);
+  await runQueue(() => sent.filter(e => e.to === 'thread7@example.com').length >= 2);
+  const [first, second] = sent.filter(e => e.to === 'thread7@example.com');
+  assert.strictEqual(first.subject, 'Your ₹299 + GST came through: pick a time for your call');
+  assert.ok(!first.inReplyTo);
+  assert.strictEqual(second.subject, 'Re: Your ₹299 + GST came through: pick a time for your call');
+  assert.strictEqual(second.threadId, first.threadId);
+  assert.strictEqual(second.inReplyTo, `<${first.id}@mail.gmail.com>`);
+});
+
+test('Fee flow 07 emails: Shubhang\'s exact words (3 Dec); email 2 is a "Re:" reply; a blank first name reads "there", never "Hi ,"', () => {
   const emails = require(path.join(tmp, 'lib', 'emails.js'));
   const r = emails.payRecoveryEmail({ first: '', link: 'https://x/?p=abc' });
-  assert.ok(r.text.startsWith('Hi there, this is Shubhang from Sahajta AI.'));
-  assert.ok(r.text.endsWith('Link not working? Or no time suits you? Just reply with a time. I will book it or send you the closest one.\n\nTalk soon,\nShubhang'));
-  const r2 = emails.payReminderEmail({ first: '', link: 'https://x/?p=abc' });
-  assert.strictEqual(r2.subject, 'Your call still needs a time');
-  assert.ok(r2.text.startsWith('Hi there, Shubhang here.\n\nThanks again for paying the ₹299 + GST fee.'));
-  assert.match(r2.text, /On the call, we will find where your leads go cold\. Then we will plan how to fix it\./);
+  assert.strictEqual(r.subject, 'Your ₹299 + GST came through: pick a time for your call');
+  assert.strictEqual(r.text, 'Hi there, it’s Shubhang from Sahajta AI.\n\nYour application fee came through, thank you. You just haven’t picked a time yet.\n\nPick yours here:\nhttps://x/?p=abc\n\nIf none of the times work for you, just reply with one that does.\n\nShubhang');
+  const r2 = emails.payReminderEmail({ first: 'Asha', link: 'https://x/?p=abc' });
+  assert.strictEqual(r2.subject, 'Re: Your ₹299 + GST came through: pick a time for your call');
+  assert.strictEqual(r2.text, 'Hi Asha,\n\nQuick one. Your slot is still waiting for you.\n\nPick a time here:\nhttps://x/?p=abc\n\nShubhang');
+  const inv = emails.invoiceEmail({ first: 'Asha' });
+  assert.strictEqual(inv.subject, 'Your GST invoice for the ₹299 + GST application fee');
+  assert.strictEqual(inv.html, '<p>Hi Asha,</p><p>Your GST invoice for the Lead Conversion Clarity Call application fee is attached.</p><p>If we work together, this ₹299 comes off your first bill.</p><p>Shubhang</p>');
 });
 
 test('Fee flow 07 refund: marked refunded (it can no longer book), and if they already have a call, Shubhang decides (alert, never auto-cancelled)', async () => {
@@ -2035,15 +2050,20 @@ test('Fee flow 10: an unused payment carries over by the same number in another 
 const emailsLib = require(path.join(tmp, 'lib', 'emails.js'));
 async function withCopy(fn) { const keep = emailsLib.UNPAID_COPY_COMPLETE; emailsLib.UNPAID_COPY_COMPLETE = true; try { await fn(); } finally { emailsLib.UNPAID_COPY_COMPLETE = keep; } }
 
-test('Fee flow 12: the emails stay off while Shubhang\'s copy has cut-off lines (nothing is sent)', async () => {
+test('Fee flow 12: Shubhang\'s full copy is in (3 Dec): no cut-off line left; with the copy marked incomplete nothing is sent', async () => {
   reset();
-  assert.strictEqual(emailsLib.UNPAID_COPY_COMPLETE, false, 'the screenshots cut 5 lines: the copy is incomplete');
+  assert.strictEqual(emailsLib.UNPAID_COPY_COMPLETE, true);
+  for (const n of [1, 2, 3, 4]) assert.ok(!emailsLib.unpaidEmail(n, { first: 'A', link: 'L' }).text.includes(emailsLib.CUT));
+  assert.match(emailsLib.unpaidEmail(3, { first: 'A', link: 'L' }).text, /they go to developers who want this running soon\./);
+  emailsLib.UNPAID_COPY_COMPLETE = false;
+  try {
   const b = lead({ email: 'cut12@example.com', whatsapp_number: '9811112201', _unpaid: true });
   await post('/api/lead', b);
   await lafter._idle();
   const results = await runQueue();
   assert.ok(results.includes('skipped:copy-incomplete'));
   assert.strictEqual(sent.filter(e => e.to === 'cut12@example.com').length, 0);
+  } finally { emailsLib.UNPAID_COPY_COMPLETE = true; }
 });
 
 test('Fee flow 12: not paid after 15 min -> 4 emails (+15 min, +8 h, +24 h, +48 h) in one thread with their own /?u= link, "Re:" after the first; the link gives the first name only and pays without the details', async () => {
@@ -2114,5 +2134,6 @@ test('Fee flow 12: the booking email thanks them for the ₹299 when the booking
   const d = t0.describe(new Date(Date.now() + 3 * 86400000), 'Asia/Kolkata');
   const base = { first: 'Asha', d, meetLink: 'https://meet.google.com/x', rel: 'later', reschedLink: 'r', preCallLink: 'p', waLink: 'w', videoSet: true };
   assert.match(emailsLib.bookingEmail(Object.assign({ paid: true }, base)).text, /Thanks for booking your Lead Conversion Clarity Call\.\n\nWe’ve received your ₹299 \+ GST application fee\. If we work together, the ₹299 comes off your first bill\.\n\nIt’s scheduled for/);
-  assert.ok(!/₹299/.test(emailsLib.bookingEmail(base).text));
+  assert.match(emailsLib.bookingEmail(Object.assign({ paid: true }, base)).text, /turn into site visits\.\n\nJust so you know, this call isn’t a free consultation\. The setup and the work start once we start working together\.\n\nBefore we meet:/);
+  assert.ok(!/₹299|free consultation/.test(emailsLib.bookingEmail(base).text));
 });
