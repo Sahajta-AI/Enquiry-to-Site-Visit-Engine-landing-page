@@ -1878,10 +1878,10 @@ test('Fee flow 11 (Shubhang, 2 Dec: no payment tags): paying adds the payment no
   assert.ok(!l.tags || !l.tags.length, 'no "Unpaid" tag');
   acts.push({ id: ++seq, res_model: 'crm.lead', res_id: l.id, summary: 'Payment pending: WhatsApp them', date_deadline: isoDay(0), done: false });
   const person = { email: b.email, phone: b.whatsapp_number, name: b.name, test: true };
-  assert.strictEqual(await ol.onPaid(person, { amount: 299, paymentId: 'pay_ABC123', paidAt: Date.parse('2026-12-01T06:30:00Z') }), 'done');
+  assert.strictEqual(await ol.onPaid(person, { amount: 352.82, base: 299, paymentId: 'pay_ABC123', paidAt: Date.parse('2026-12-01T06:30:00Z') }), 'done');
   assert.ok(!l.tags || !l.tags.length, 'no "Fee paid" tag');
   assert.ok(!odooCalls.some(c => c.model === 'crm.tag' && /Unpaid|Fee paid/.test(JSON.stringify(c.a))), 'never even looked up');
-  assert.ok(notes.some(n => n.id === l.id && /^₹299 application fee paid · Razorpay pay_ABC123 · .+ · deduct ₹299 from the first invoice$/.test(n.body)));
+  assert.ok(notes.some(n => n.id === l.id && /^₹352\.82 application fee paid \(₹299 \+ ₹53\.82 GST\) · Razorpay pay_ABC123 · .+ · deduct ₹299 from the first invoice$/.test(n.body)));
   assert.strictEqual(openActs(l.id).filter(x => x.summary === 'Payment pending: WhatsApp them').length, 0, 'marked done');
 
   const c = { company: 'Skyline Homes', role: 'Director', city: 'Bengaluru', gstin: '', leads: '1,000–3,000', problem: 'No-shows' };
@@ -1936,15 +1936,15 @@ test('Fee flow 11: the GST invoice on production (live key, ODOO_V2): one per pa
     assert.deepStrictEqual(m.invoice_line_ids, [[0, 0, { product_id: 17, quantity: 1 }]]);
     const buyer = partners.find(x => x.id === m.partner_id);
     assert.deepStrictEqual([buyer.name, buyer.vat, buyer.l10n_in_gst_treatment, buyer.state_id, buyer.email], ['Rao Estates', '27AAPFU0939F1ZV', 'regular', 600, 'asha@raoestates.in']);
-    assert.deepStrictEqual(payments, [{ journal_id: 9, payment_date: '2026-12-01', communication: 'Razorpay pay_LIVE1', amount: 299 }]);
+    assert.deepStrictEqual(payments, [{ journal_id: 9, payment_date: '2026-12-01', communication: 'Razorpay pay_LIVE1', amount: 352.82 }]);
     assert.deepStrictEqual(invoiceEmails, [m.id]);
     // run again (the 1-hour job after step 3 already did it): nothing new
     await store.del('inv:pay_LIVE1');
     assert.strictEqual(await inv.issue(id, '1 hour after paying'), 'issued');
     assert.strictEqual(moves.length, 1); assert.strictEqual(payments.length, 1); assert.strictEqual(invoiceEmails.length, 1);
     // a refund: one credit note, posted, the refund registered
-    assert.strictEqual(await inv.creditNote(id, { id: 'rfnd_1', amount: 29900 }), 'credited');
-    assert.strictEqual(await inv.creditNote(id, { id: 'rfnd_1', amount: 29900 }), 'claimed');
+    assert.strictEqual(await inv.creditNote(id, { id: 'rfnd_1', amount: 35282 }), 'credited');
+    assert.strictEqual(await inv.creditNote(id, { id: 'rfnd_1', amount: 35282 }), 'claimed');
     const cn = moves.find(x => x.move_type === 'out_refund');
     assert.deepStrictEqual([cn.state, cn.payment_state, cn.reversed_entry_id], ['posted', 'paid', m.id]);
   } finally { delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }

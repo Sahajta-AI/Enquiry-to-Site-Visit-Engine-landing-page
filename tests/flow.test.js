@@ -1628,7 +1628,7 @@ test('11 test page: Lead, Schedule and QualifiedBooking go to the Sandbox from t
   // Fee flow 08: Purchase is the ₹299 fee (value 299 INR); QualifiedBooking is gone
   await tt({ action: 'send', event: 'Purchase', eventId: id + '-pay', target: 'sandbox' });
   assert.strictEqual(metaCalls[1].event.event_id, id + '-pay');
-  assert.deepStrictEqual(metaCalls[1].event.custom_data, { content_name: 'Application fee', value: 299, currency: 'INR' });
+  assert.deepStrictEqual(metaCalls[1].event.custom_data, { content_name: 'Application fee', value: 352.82, currency: 'INR' });
   for (const ev of ['InitiateCheckout', 'PaymentFailed', 'CompanyFormDone']) assert.strictEqual((await (await tt({ action: 'send', event: ev, eventId: id, target: 'sandbox' })).json()).ok, true, ev);
   assert.strictEqual((await (await tt({ action: 'send', event: 'QualifiedBooking', eventId: id, target: 'sandbox' })).json()).ok, false);
 });
@@ -1698,7 +1698,7 @@ const step1 = (over) => Object.assign({
 const payOrder = async (b, headers) => { const r = await rawPost('/api/pay/order', b, headers); return { status: r.status, body: await r.json() }; };
 function capture(orderId, over) {
   const id = 'pay_T' + String(++rzpN).padStart(8, '0');
-  rzpPayments[id] = Object.assign({ id, order_id: orderId, status: 'captured', amount: 29900, currency: 'INR', method: 'upi' }, over || {});
+  rzpPayments[id] = Object.assign({ id, order_id: orderId, status: 'captured', amount: 35282, currency: 'INR', method: 'upi' }, over || {});
   return rzpPayments[id];
 }
 const verifyPay = async (id, p, sig) => (await rawPost('/api/pay/verify', { lead_event_id: id, order_id: p.order_id, payment_id: p.id, signature: sig || rzpSign(p.order_id, p.id) })).json();
@@ -1731,12 +1731,12 @@ test('Fee flow 06.1 order: bots, no tick, bad details and other sites are refuse
   assert.strictEqual(r.body.paid, false);
   const c = r.body.checkout;
   assert.strictEqual(c.key, 'rzp_test_abc123');
-  assert.strictEqual(c.amount, 29900);
+  assert.strictEqual(c.amount, 35282);
   assert.strictEqual(c.currency, 'INR');
   assert.strictEqual(c.contact, '+919822233344');
   assert.strictEqual(c.callbackUrl, 'https://preview.example.test/api/pay/callback');
   assert.strictEqual(c.email, 'pay@example.com', 'Shubhang, 2 Dec: the step-1 email goes to Razorpay prefilled and locked');
-  assert.deepStrictEqual(rzpOrders[0], { id: c.orderId, status: 'created', amount: 29900, currency: 'INR', receipt: b.lead_event_id, notes: { lead_event_id: b.lead_event_id, email: 'pay@example.com' } });
+  assert.deepStrictEqual(rzpOrders[0], { id: c.orderId, status: 'created', amount: 35282, currency: 'INR', receipt: b.lead_event_id, notes: { lead_event_id: b.lead_event_id, email: 'pay@example.com' } });
   const rec = await store.get('pay:' + b.lead_event_id);
   assert.strictEqual(rec.status, 'created');
   assert.strictEqual(rec.termsVersion, '2026-11-30');
@@ -1745,7 +1745,7 @@ test('Fee flow 06.1 order: bots, no tick, bad details and other sites are refuse
   await lafter._idle();
   const ic = metaCalls.find(m => m.event.event_name === 'InitiateCheckout');
   assert.strictEqual(ic.event.event_id, b.lead_event_id + '-checkout');
-  assert.deepStrictEqual(ic.event.custom_data, { value: 299, currency: 'INR', order_id: c.orderId });
+  assert.deepStrictEqual(ic.event.custom_data, { value: 352.82, currency: 'INR', order_id: c.orderId });
 
   // the same visit again (Back, "Try again", a second tab): the same order, never a second
   const again = await payOrder(b);
@@ -1793,7 +1793,7 @@ test('Fee flow 06.3 verify: a bad signature, another order or a wrong amount is 
   assert.strictEqual(purchases.length, 1);
   const pe = purchases[0].event;
   assert.strictEqual(pe.event_id, b.lead_event_id + '-pay');
-  assert.deepStrictEqual(pe.custom_data, { content_name: 'Application fee', value: 299, currency: 'INR', order_id: orderId });
+  assert.deepStrictEqual(pe.custom_data, { content_name: 'Application fee', value: 352.82, currency: 'INR', order_id: orderId });
   assert.strictEqual(pe.event_time, Math.floor(rec.paidAt / 1000));
   assert.strictEqual(pe.user_data.client_ip_address, rec.ip);
   assert.strictEqual(pe.user_data.fbp, 'fb.1.555');
@@ -1907,8 +1907,8 @@ test('Fee flow 07 recovery: 30 minutes after paying with no booking, a "Pick you
   await payNow(b);
   await runQueue(() => sent.some(e => e.to === 'late@example.com'));
   const mail = sent.find(e => e.to === 'late@example.com');
-  assert.strictEqual(mail.subject, 'Got your ₹299. Next: pick a time');
-  assert.ok(mail.text.startsWith('Hi Late, this is Shubhang from Sahajta AI.\n\nI got your ₹299 fee. Thank you.\n\nYour call is not booked yet. Please pick a time here:\n'));
+  assert.strictEqual(mail.subject, 'Got your ₹299 + GST. Next: pick a time');
+  assert.ok(mail.text.startsWith('Hi Late, this is Shubhang from Sahajta AI.\n\nI got your ₹299 + GST fee. Thank you.\n\nYour call is not booked yet. Please pick a time here:\n'));
   assert.ok(!/slot is held/i.test(mail.text));
   const code = mail.text.match(/\?p=([A-Za-z0-9_-]{22})/)[1];
   assert.ok(sent.some(e => e.subject === 'Paid but didn’t pick a time' && /https:\/\/wa\.me\/919822233377\?text=/.test(e.text)));
@@ -1974,7 +1974,7 @@ test('Fee flow 07 emails: Shubhang\'s exact words; a blank first name reads "the
   assert.ok(r.text.endsWith('Link not working? Or no time suits you? Just reply with a time. I will book it or send you the closest one.\n\nTalk soon,\nShubhang'));
   const r2 = emails.payReminderEmail({ first: '', link: 'https://x/?p=abc' });
   assert.strictEqual(r2.subject, 'Your call still needs a time');
-  assert.ok(r2.text.startsWith('Hi there, Shubhang here.\n\nThanks again for paying the ₹299 fee.'));
+  assert.ok(r2.text.startsWith('Hi there, Shubhang here.\n\nThanks again for paying the ₹299 + GST fee.'));
   assert.match(r2.text, /On the call, we will find where your leads go cold\. Then we will plan how to fix it\./);
 });
 
@@ -1983,7 +1983,7 @@ test('Fee flow 07 refund: marked refunded (it can no longer book), and if they a
   const b = step1({ email: 'refund@example.com', whatsapp_number: '9822233311' });
   const { p } = await payNow(b);
   await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id }));
-  const r = await (await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_1', payment_id: p.id, amount: 29900 } }, payment: { entity: p } } })).json();
+  const r = await (await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_1', payment_id: p.id, amount: 35282 } }, payment: { entity: p } } })).json();
   assert.strictEqual(r.result, 'refunded');
   await lafter._idle();
   assert.strictEqual((await store.get('pay:' + b.lead_event_id)).status, 'refunded');
@@ -2113,6 +2113,6 @@ test('Fee flow 12: the booking email thanks them for the ₹299 when the booking
   const t0 = require(path.join(tmp, 'lib', 'time.js'));
   const d = t0.describe(new Date(Date.now() + 3 * 86400000), 'Asia/Kolkata');
   const base = { first: 'Asha', d, meetLink: 'https://meet.google.com/x', rel: 'later', reschedLink: 'r', preCallLink: 'p', waLink: 'w', videoSet: true };
-  assert.match(emailsLib.bookingEmail(Object.assign({ paid: true }, base)).text, /Thanks for booking your Lead Conversion Clarity Call\.\n\nWe’ve received your ₹299 application fee\. If we work together, it comes off your first bill\.\n\nIt’s scheduled for/);
+  assert.match(emailsLib.bookingEmail(Object.assign({ paid: true }, base)).text, /Thanks for booking your Lead Conversion Clarity Call\.\n\nWe’ve received your ₹299 \+ GST application fee\. If we work together, the ₹299 comes off your first bill\.\n\nIt’s scheduled for/);
   assert.ok(!/₹299/.test(emailsLib.bookingEmail(base).text));
 });

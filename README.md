@@ -21,7 +21,7 @@ The **Enquiry-to-Site-Visit Engine** is an end-to-end conversion funnel built fo
   - Creates new Contact records when needed and links `partner_id` to `crm.lead`.
   - Posts clean HTML Log Notes to the right-side Chatter feed (also: paid, refunded, company details, paid but no time picked).
 - **Meta events (Fee flow 08; names exactly as listed)**:
-  - Browser + server, one event ID: `Lead` ({lead_event_id}, "Step 1: details"), `InitiateCheckout` ({id}-checkout, ₹299), `PaymentFailed` ({id}-fail-{n}), `Purchase` ({id}-pay, ₹299, "Application fee"), `Schedule` ("Clarity Call booked"), `CompanyFormDone` ({id}-company)
+  - Browser + server, one event ID: `Lead` ({lead_event_id}, "Step 1: details"), `InitiateCheckout` ({id}-checkout, ₹352.82), `PaymentFailed` ({id}-fail-{n}), `Purchase` ({id}-pay, ₹352.82 = ₹299 + GST, "Application fee"), `Schedule` ("Clarity Call booked"), `CompanyFormDone` ({id}-company)
   - Browser only: `PageView`, `VSLStart`, `VSLProgress`, `TestimonialPlay`, `BookMyCallClick`, `PopupOpen`, `CalendarView`, `FollowUpPayClick`, `FollowUpSlotClick`, `ConfirmWhatsApp`, `PreCallVideoStart`, `PreCallVideo90`, `RescheduleOpen`, `Rescheduled`, `DemoTap`
   - Server only (from Odoo): `QualifiedAfterCall` ({id}-qualified), `DealClosed` ({id}-won; was "Purchase", an old "Purchase" mark counts as sent)
   - Removed: `FormStep`, `QualifiedBooking`
@@ -69,7 +69,7 @@ Environment variables (Vercel, per environment; test keys on Preview and local, 
 live fallback: a `rzp_live_` key on a preview is refused). Keys come from Shubhang through 1Password, never chat or email.
 
 - `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`
-- `APPLICATION_FEE_PAISE` (optional, default `29900` = ₹299)
+- `APPLICATION_FEE_PAISE` (optional, default `35282` = ₹299 + 18% GST = ₹352.82; leave it unset, or set it to 35282)
 
 Razorpay dashboard:
 

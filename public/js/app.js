@@ -4,6 +4,8 @@
  */
 
 document.addEventListener('DOMContentLoaded', () => {
+  // The fee as Meta gets it: ₹299 + 18% GST (Shubhang, 3 Dec). The server uses the same amount (APPLICATION_FEE_PAISE).
+  const FEE_VALUE = 352.82;
   // State. lead_event_id: this visit's id. It ties the lead record, the payment and the booking together, and stays in
   // sessionStorage from the payment until the booking (Fee flow 06 point 9).
   const wizardState = {
@@ -272,7 +274,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (el) el.focus();
   }
 
-  // "Pay ₹299 and pick a time" stays off until the details are valid and the box is ticked
+  // "Pay ₹299 + GST and pick a time" stays off until the details are valid and the box is ticked
   let paying = false;
   // From an unpaid follow-up's link (/?u=): the details are already saved on the server; only the tick box is asked
   let followCode = '';
@@ -371,7 +373,7 @@ document.addEventListener('DOMContentLoaded', () => {
     wizardState.payTest = !!data.test;
     if (!firedOnce.InitiateCheckout) {
       firedOnce.InitiateCheckout = true;
-      trackPay('InitiateCheckout', { value: 299, currency: 'INR' }, false, wizardState.lead_event_id + '-checkout', data.test);
+      trackPay('InitiateCheckout', { value: FEE_VALUE, currency: 'INR' }, false, wizardState.lead_event_id + '-checkout', data.test);
     }
     openCheckout(data.checkout);
   }
@@ -522,7 +524,7 @@ document.addEventListener('DOMContentLoaded', () => {
     ss.set('sv_lead_event_id', wizardState.lead_event_id);
   }
 
-  // "Pay ₹299 and pick a time": the email check, /api/lead, then /api/pay/order, then Razorpay
+  // "Pay ₹299 + GST and pick a time": the email check, /api/lead, then /api/pay/order, then Razorpay
   async function submitStep1() {
     if (checkingEmail || paying) return;
     if (followCode) { await submitFollowUp(); return; }
@@ -575,7 +577,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // InitiateCheckout: the order is made and checkout opens (ID shared with the server)
     if (!firedOnce.InitiateCheckout) {
       firedOnce.InitiateCheckout = true;
-      trackPay('InitiateCheckout', { value: 299, currency: 'INR' }, false, wizardState.lead_event_id + '-checkout', data.test);
+      trackPay('InitiateCheckout', { value: FEE_VALUE, currency: 'INR' }, false, wizardState.lead_event_id + '-checkout', data.test);
     }
     openCheckout(data.checkout);
   }
@@ -707,7 +709,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const id = wizardState.lead_event_id;
     if (!opts.carried && id && ss.get('sv_purchase') !== id) {
       ss.set('sv_purchase', id);
-      trackPay('Purchase', { value: 299, currency: 'INR', content_name: 'Application fee' }, false, id + '-pay', wizardState.payTest);
+      trackPay('Purchase', { value: FEE_VALUE, currency: 'INR', content_name: 'Application fee' }, false, id + '-pay', wizardState.payTest);
     }
     if (!modalBackdrop.classList.contains('active')) { wizardState.step = '2'; return; } // closed meanwhile: step 2 on reopen
     goToStep('2');

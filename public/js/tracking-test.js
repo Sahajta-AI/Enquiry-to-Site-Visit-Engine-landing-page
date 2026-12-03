@@ -97,9 +97,9 @@
   // Browser + server with one event ID: [standard or custom, params, the ID's ending]
   var BOTH = {
     Lead: ['standard', { content_name: 'Step 1: details' }, ''],
-    InitiateCheckout: ['standard', { value: 299, currency: 'INR' }, '-checkout'],
+    InitiateCheckout: ['standard', { value: 352.82, currency: 'INR' }, '-checkout'],
     PaymentFailed: ['custom', {}, '-fail-1'],
-    Purchase: ['standard', { value: 299, currency: 'INR', content_name: 'Application fee' }, '-pay'],
+    Purchase: ['standard', { value: 352.82, currency: 'INR', content_name: 'Application fee' }, '-pay'],
     Schedule: ['standard', { content_name: 'Clarity Call booked' }, ''],
     CompanyFormDone: ['custom', {}, '-company']
   };
