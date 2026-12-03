@@ -275,6 +275,9 @@ app.post('/api/reschedule', async (req, res) => {
     // A call that already started (or happened) can't be moved
     if (!cur.start || new Date(cur.start).getTime() <= Date.now()) return res.status(409).json({ ok: false, code: 'past' });
     if (new Date(cur.start).getTime() === start.getTime()) return res.status(400).json({ ok: false, code: 'same-time' });
+    // Fee flow 13: a paid booking can be moved a set number of times (counted on our server)
+    const allowed = await lpayments.moveAllowed(cur.metadata);
+    if (!allowed.ok) return res.status(409).json({ ok: false, code: 'limit', limit: allowed.limit });
     const out = await lcal.rescheduleBooking(uid, start.toISOString());
     if (!out.ok) {
       // "Taken" only when the time really is no longer open; any other refusal gets the Cal.com link

@@ -88,6 +88,8 @@
       // The date shows once, in the card ("Scheduled for" and the time in bold); no grey line under the heading
 
       show($('ty-tick'), true);
+      // Fee flow 13: a paid booking says so near the top
+      show($('ty-paid'), !!booking.paid);
       show($('ty-card-label'), true);
       setText('ty-card-time', when);
       show($('ty-card-time'), true);
@@ -557,8 +559,10 @@
         $('rs-close').disabled = false;
         if (!res.ok || !res.d.ok) {
           // Cal.com's own page is the fallback whenever ours can't move the call (a taken time just needs another pick)
-          RS.fallback = res.d.code !== 'taken';
+          // The move limit (Fee flow 13) is final here: no Cal.com fallback link, they write to us instead
+          RS.fallback = res.d.code !== 'taken' && res.d.code !== 'limit';
           RS.error = res.d.code === 'taken' ? 'That time was just taken. Please pick another time.'
+            : res.d.code === 'limit' ? 'You’ve already moved this call ' + (res.d.limit === 1 ? 'once' : (res.d.limit || 2) + ' times') + '. To change it again, please write to hello@sahajta.com.'
             : res.d.code === 'not-booked' ? 'This booking can no longer be moved here. Please use the link in your email.'
             : res.d.code === 'past' ? 'This call’s time has already passed, so it can’t be moved here.'
             : res.d.code === 'too-many' ? 'Too many tries. Please wait a few minutes, or use the link below.'

@@ -46,6 +46,7 @@ const calStatus = {};      // uid -> status
 const calEventType = {};   // uid -> event type id, when not the test event
 const rescheduleCalls = []; const takenStarts = []; const refuseStarts = []; let noNewUid = false;
 const calStart = {};       // uid -> start time, when it differs from the webhook's
+const calMeta = {};        // uid -> the booking's metadata in Cal.com's own record
 const calNoMeet = new Set(); // uids whose booking has no Meet link
 const calByEmail = {};     // email -> [{createdAt,start,status}]
 const calUpcoming = [];    // the event's upcoming bookings (the one-call-per-person check)
@@ -93,7 +94,7 @@ global.fetch = async (url, opts) => {
   }
   if (/api\.cal\.com\/v2\/bookings\/[^?]+$/.test(url) && (opts.method || 'GET') === 'GET') {
     const uid = decodeURIComponent(url.split('/').pop());
-    return json({ data: { status: calStatus[uid] || 'accepted', start: calStart[uid] || '2027-11-10T10:35:00.000Z', meetingUrl: calNoMeet.has(uid) ? '' : 'https://meet.google.com/live-link', eventTypeId: calEventType[uid] || 7785231, ...(uid === 'bk-move' ? { attendees: [{ email: 'move@example.com' }] } : {}) } });
+    return json({ data: { status: calStatus[uid] || 'accepted', start: calStart[uid] || '2027-11-10T10:35:00.000Z', meetingUrl: calNoMeet.has(uid) ? '' : 'https://meet.google.com/live-link', eventTypeId: calEventType[uid] || 7785231, ...(calMeta[uid] ? { metadata: calMeta[uid] } : {}), ...(uid === 'bk-move' ? { attendees: [{ email: 'move@example.com' }] } : {}) } });
   }
   if (/api\.cal\.com\/v2\/bookings\/[^/?]+\/reschedule$/.test(url) && opts.method === 'POST') {
     const uid = decodeURIComponent(url.split('/').slice(-2)[0]);
@@ -262,7 +263,7 @@ async function runQueue(until) {
     results.push((await r.json()).result);
   }
 }
-const reset = () => { store._resetMemory(); sent.length = alertsSent.length = published.length = calBookingPosts.length = 0; for (const k of Object.keys(threads)) delete threads[k]; for (const k of Object.keys(calStatus)) delete calStatus[k]; for (const k of Object.keys(calEventType)) delete calEventType[k]; rescheduleCalls.length = 0; takenStarts.length = 0; refuseStarts.length = 0; noNewUid = false; for (const k of Object.keys(calStart)) delete calStart[k]; calNoMeet.clear(); for (const k of Object.keys(calByEmail)) delete calByEmail[k]; gmailFailures = 0; gmailFailStatus = 500; gmailLateReply = false; publishDown = false; metaCalls.length = 0; calMode = 'ok'; slotsMode = 'ok'; calUpcoming.length = 0; calUpcomingDown = false; slotGone = false; phoneSearchDown = false; searchHangs = false; monthSlots = {}; eventNotice = 960; rzpOrders.length = 0; for (const k of Object.keys(rzpPayments)) delete rzpPayments[k]; rzpOrderDown = false; };
+const reset = () => { store._resetMemory(); sent.length = alertsSent.length = published.length = calBookingPosts.length = 0; for (const k of Object.keys(threads)) delete threads[k]; for (const k of Object.keys(calStatus)) delete calStatus[k]; for (const k of Object.keys(calEventType)) delete calEventType[k]; rescheduleCalls.length = 0; takenStarts.length = 0; refuseStarts.length = 0; noNewUid = false; for (const k of Object.keys(calStart)) delete calStart[k]; for (const k of Object.keys(calMeta)) delete calMeta[k]; calNoMeet.clear(); for (const k of Object.keys(calByEmail)) delete calByEmail[k]; gmailFailures = 0; gmailFailStatus = 500; gmailLateReply = false; publishDown = false; metaCalls.length = 0; calMode = 'ok'; slotsMode = 'ok'; calUpcoming.length = 0; calUpcomingDown = false; slotGone = false; phoneSearchDown = false; searchHangs = false; monthSlots = {}; eventNotice = 960; rzpOrders.length = 0; for (const k of Object.keys(rzpPayments)) delete rzpPayments[k]; rzpOrderDown = false; };
 
 test('8.1: a booking sends the first email at once; the same webhook twice sends one; a wrong secret sends none', async () => {
   reset();
@@ -645,91 +646,7 @@ test('part 7: another website\'s Origin is refused', async () => {
   assert.strictEqual(r.status, 403);
 });
 
-test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] part 7 + 8.3: leaving at the time step emails Shubhang, starts the nudge pair; nudges only to that lead', async () => {
-  reset();
-  const body = lead();
-  assert.strictEqual((await post('/api/lead', body)).status, 200);
-  const r = await (await post('/api/lead-signal', { kind: 'didnt_book', lead_event_id: body.lead_event_id })).json();
-  assert.strictEqual(r.result, 'sent+nudges');
-  const toShubhang = sent[0];
-  assert.strictEqual(toShubhang.to, 'shubhang@sahajta.com');
-  assert.strictEqual(toShubhang.subject, 'Didn’t book: Rohan Mehta, Skyline Homes');
-  assert.match(toShubhang.text, /Email: rohan@example\.com/);
-  assert.ok(toShubhang.text.endsWith('They get our two nudge emails unless they book or reply.'));
-  // the same signal again, and the same email from another browser: nothing more
-  assert.strictEqual((await (await post('/api/lead-signal', { kind: 'didnt_book', lead_event_id: body.lead_event_id })).json()).result, 'duplicate');
-  const other = lead({ email: 'Rohan@Example.com ' });
-  await post('/api/lead', other);
-  assert.strictEqual((await (await post('/api/lead-signal', { kind: 'didnt_book', lead_event_id: other.lead_event_id })).json()).result, 'duplicate-email');
-  assert.strictEqual(sent.length, 1);
-
-  // the first nudge goes out, with the preview's own address and a code in the link
-  await runQueueUntil(() => sent.some(e => /One step left/.test(e.subject)));
-  const nudge1 = sent.find(e => /One step left/.test(e.subject));
-  assert.strictEqual(nudge1.to, 'rohan@example.com');
-  assert.match(nudge1.text, /https:\/\/preview\.example\.test\/\?r=[A-Za-z0-9_-]{22}\n/);
-  assert.ok(!/rohan|Skyline|9876543210/.test(nudge1.text.split('Pick yours here:')[1]), 'the link holds no details');
-});
-
 const runQueueUntil = (cond) => runQueue(cond);
-
-test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] 8.3: the link opens the time step (resume), returns only the first name, and a booking through it is one booking with nudge: yes', async () => {
-  reset();
-  const body = lead({ email: 'priya@example.com', name: 'Priya Shah' });
-  await post('/api/lead', body);
-  await post('/api/lead-signal', { kind: 'didnt_book', lead_event_id: body.lead_event_id });
-  await runQueueUntil(() => sent.some(e => /One step left/.test(e.subject)));
-  const code = sent.find(e => /One step left/.test(e.subject)).text.match(/\?r=([A-Za-z0-9_-]{22})/)[1];
-
-  const ok = await (await post('/api/resume', { code })).json();
-  assert.deepStrictEqual(ok, { ok: true, firstName: 'Priya' });
-  assert.deepStrictEqual(await (await post('/api/resume', { code: 'A'.repeat(22) })).json(), { ok: false });
-  assert.deepStrictEqual(await (await post('/api/resume', { code: '<script>' })).json(), { ok: false });
-
-  // book through it: only the code, the time and this visit's ad cookies are sent
-  const slot = { resume_code: code, slotDate: day(), slotTime: '11:00 AM', bookedSlot: 'x', timezone: 'Asia/Kolkata', fbc: 'fb.1.999.NEW' };
-  const book = await (await post('/api/submit-lead', slot)).json();
-  assert.strictEqual(book.success, true);
-  assert.strictEqual(calBookingPosts.length, 1);
-  const cal = calBookingPosts[0];
-  assert.strictEqual(cal.metadata.nudge, 'yes');
-  assert.strictEqual(cal.metadata.qualified, 'yes');
-  assert.strictEqual(cal.metadata.test, 'yes');
-  assert.strictEqual(cal.eventTypeId, 7785231);
-  assert.strictEqual(cal.responses.name, 'Priya Shah');
-  assert.strictEqual(cal.responses.email, 'priya@example.com');
-  assert.strictEqual(cal.responses.notes, 'TEST BOOKING\nWhatsApp: +91 98765 43210\nApplication fee: paid'); // Fee flow: no questions any more
-
-  // the code is used: a retry for the same time returns that booking, another time does not book again
-  assert.strictEqual((await (await post('/api/submit-lead', slot)).json()).success, true);
-  assert.strictEqual(calBookingPosts.length, 1);
-  assert.strictEqual((await post('/api/submit-lead', Object.assign({}, slot, { slotTime: '12:00 PM' }))).status, 400);
-  assert.deepStrictEqual(await (await post('/api/resume', { code })).json(), { ok: false });
-
-  // no second nudge after they booked
-  await runQueue();
-  assert.strictEqual(sent.filter(e => /Re: One step left/.test(e.subject)).length, 0);
-});
-
-test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] 8.3: a nudge-link booking: Meta\'s Schedule event reuses each saved ad detail the new visit lacks (fbclid -> fbc)', async () => {
-  reset();
-  const body = lead({ email: 'sched@example.com', name: 'Sam Das', fbc: '', sv_attrib: { utm_source: 'facebook', fbclid: 'SAVEDCLICK', first_seen: '1763000000000' } });
-  await post('/api/lead', body);
-  await post('/api/lead-signal', { kind: 'didnt_book', lead_event_id: body.lead_event_id });
-  await runQueueUntil(() => sent.some(e => /One step left/.test(e.subject) && e.to === 'sched@example.com'));
-  const code = sent.find(e => /One step left/.test(e.subject) && e.to === 'sched@example.com').text.match(/\?r=([A-Za-z0-9_-]{22})/)[1];
-  metaCalls.length = 0;
-  // the new visit has only its own campaign, no click id and no fbc cookie
-  const slot = { resume_code: code, slotDate: day(), slotTime: '11:00 AM', bookedSlot: 'x', timezone: 'Asia/Kolkata', sv_attrib: { utm_campaign: 'new-campaign' } };
-  assert.strictEqual((await (await post('/api/submit-lead', slot)).json()).success, true);
-  await new Promise(r => setTimeout(r, 150));
-  const schedule = metaCalls.find(c => c.event.event_name === 'Schedule');
-  assert.ok(schedule, 'Schedule sent');
-  assert.match(String(schedule.event.user_data.fbc || ''), /SAVEDCLICK$/, 'the saved click id made it to Meta');
-  // and the booking metadata (already key by key) agrees
-  assert.strictEqual(calBookingPosts[0].metadata.fbclid, 'SAVEDCLICK');
-  assert.strictEqual(calBookingPosts[0].metadata.utm_campaign, 'new-campaign');
-});
 
 test('8.3: someone who books through the form (same visit) gets no nudge and no alert', async () => {
   reset();
@@ -747,26 +664,6 @@ test('8.3: someone who books through the form (same visit) gets no nudge and no 
   assert.strictEqual(alertsSent.length, 0);
 });
 
-test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] 8.3: the second nudge goes under the first; a reply to the first stops it', async () => {
-  for (const reply of [false, true]) {
-    reset();
-    const body = lead({ email: `n${reply}@example.com`, name: 'Kabir Singh' });
-    await post('/api/lead', body);
-    await post('/api/lead-signal', { kind: 'didnt_book', lead_event_id: body.lead_event_id });
-    await runQueueUntil(() => sent.some(e => /^One step left/.test(e.subject)));
-    const n1 = sent.find(e => /^One step left/.test(e.subject));
-    if (reply) threads[n1.threadId].push('their-reply');
-    await runQueue();
-    const n2 = sent.find(e => /^Re: One step left/.test(e.subject));
-    if (reply) assert.ok(!n2, 'replied: no second nudge');
-    else {
-      assert.ok(n2);
-      assert.strictEqual(n2.threadId, n1.threadId);
-      assert.strictEqual(n2.inReplyTo, `<${n1.id}@mail.gmail.com>`);
-    }
-  }
-});
-
 test('8.3: no times shown emails Shubhang with the WhatsApp line and starts no nudges', async () => {
   reset();
   const body = lead({ email: 'zed@example.com', name: 'Zed Khan' });
@@ -777,210 +674,6 @@ test('8.3: no times shown emails Shubhang with the WhatsApp line and starts no n
   assert.ok(sent[0].text.endsWith('No nudge emails for them: WhatsApp them yourself.'));
   const kinds = await Promise.all(published.map(async p => ((await store.get('job:' + p.jobId)) || {}).kind));
   assert.ok(!kinds.includes('task'), 'no nudge jobs (only the unpaid check, which stops at send time for a paid visit)');
-});
-
-test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] 8.3: the daily limit stops new pairs and alerts once', async () => {
-  reset();
-  for (let i = 0; i < 4; i++) {
-    const b = lead({ email: `bulk${i}@example.com`, name: 'Bulk ' + i });
-    await post('/api/lead', b);
-    await post('/api/lead-signal', { kind: 'didnt_book', lead_event_id: b.lead_event_id });
-  }
-  const pairs = published.length; // each pair publishes its first nudge (and a 10-minute check when it runs)
-  assert.strictEqual(published.filter(p => true).length, 2, 'limit is 2 pairs: only two first nudges scheduled');
-  assert.strictEqual(alertsSent.length, 1, 'one alert, not one per extra person');
-  assert.ok(pairs >= 2);
-  const leaveEmails = sent.filter(e => /^Didn’t book/.test(e.subject));
-  assert.strictEqual(leaveEmails.length, 4);
-  assert.ok(leaveEmails.slice(0, 2).every(e => e.text.endsWith('They get our two nudge emails unless they book or reply.')));
-  assert.ok(leaveEmails.slice(2).every(e => e.text.endsWith('No nudge emails for them: WhatsApp them yourself.')));
-});
-
-test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] 8.3: nudge 1 went but nudge 2 could not be queued: the retry never sends nudge 1 again, it only queues nudge 2', async () => {
-  reset();
-  const b = lead({ email: 'twice@example.com', name: 'Tara Iyer' });
-  await post('/api/lead', b);
-  await post('/api/lead-signal', { kind: 'didnt_book', lead_event_id: b.lead_event_id });
-  // the queue goes down the moment nudge 1's job starts: nudge 1 is sent, queuing nudge 2 fails
-  const job = published.find(p => !p.ran);
-  job.ran = true;
-  publishDown = true;
-  const raw = JSON.stringify({ jobId: job.jobId });
-  await post('/api/jobs/run', raw, { 'upstash-signature': qstashSig(raw) });
-  publishDown = false;
-  const nudges = () => sent.filter(e => e.to === 'twice@example.com' && /One step left/.test(e.subject));
-  assert.strictEqual(nudges().length, 1, 'nudge 1 went');
-  const code = nudges()[0].text.match(/\?r=([A-Za-z0-9_-]{22})/)[1];
-  // the retry
-  const before = published.length;
-  assert.strictEqual(await tasks.runTask('nudge1', code, 2), 'sent');
-  assert.strictEqual(nudges().length, 1, 'still one nudge 1');
-  assert.strictEqual(published.length, before + 1, 'nudge 2 is queued now');
-});
-
-test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] 8.3: nudge 1 went but saving "sent" failed: never sent again, and Shubhang is told nudge 2 is not queued', async () => {
-  reset();
-  const b = lead({ email: 'unsure@example.com', name: 'Uma Sen' });
-  await post('/api/lead', b);
-  await post('/api/lead-signal', { kind: 'didnt_book', lead_event_id: b.lead_event_id });
-  const nudges = () => sent.filter(e => e.to === 'unsure@example.com' && /One step left/.test(e.subject));
-  // the store refuses the "sent" save (twice) right after Gmail sent it
-  const realUpdate = store.update;
-  store.update = async (key, patch) => { if (patch && patch.nudge1 && patch.nudge1.sentAt) throw new Error('store down'); return realUpdate(key, patch); };
-  try {
-    const job = published.find(p => !p.ran); job.ran = true;
-    const raw = JSON.stringify({ jobId: job.jobId });
-    await post('/api/jobs/run', raw, { 'upstash-signature': qstashSig(raw) });
-  } finally { store.update = realUpdate; }
-  assert.strictEqual(nudges().length, 1, 'Gmail sent it once');
-  const code = nudges()[0].text.match(/\?r=([A-Za-z0-9_-]{22})/)[1];
-  const a = alertsSent.filter(x => /Nudge 2 not queued/.test(x.subject));
-  assert.strictEqual(a.length, 1);
-  assert.match(a[0].text, /^Nudge 2 not queued: Uma Sen, Skyline Homes\. Nudge 1 went, but saving that it went failed, so nudge 2 could not be queued\. If they haven’t booked or replied by tomorrow, WhatsApp them\.$/);
-  // no retry was queued; even a stray one never sends it again
-  assert.notStrictEqual(await tasks.runTask('nudge1', code, 2), 'sent');
-  await runQueue();
-  assert.strictEqual(nudges().length, 1, 'never a second nudge 1');
-  assert.strictEqual(alertsSent.filter(x => /may not have gone|Nudge email not sent/.test(x.subject)).length, 0, 'no wrong "unsure" or "not sent" alert');
-
-  // Gmail clearly fails once: the claim is cleared, so the retry sends it (once)
-  reset();
-  const b2 = lead({ email: 'retry@example.com', name: 'Ravi Nair' });
-  await post('/api/lead', b2);
-  await post('/api/lead-signal', { kind: 'didnt_book', lead_event_id: b2.lead_event_id });
-  gmailFailures = 1; gmailFailStatus = 429;
-  await runQueue();
-  gmailFailures = 0;
-  assert.strictEqual(sent.filter(e => e.to === 'retry@example.com' && /^One step left/.test(e.subject)).length, 1, 'sent on the retry, once');
-  assert.strictEqual(alertsSent.length, 0);
-});
-
-test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] 8.3: Gmail sends nudge 1 but answers too late (timeout): the claim stays, the retry never sends it again, Shubhang is asked to check', async () => {
-  reset();
-  const b = lead({ email: 'late@example.com', name: 'Lata Iyer' });
-  await post('/api/lead', b);
-  await post('/api/lead-signal', { kind: 'didnt_book', lead_event_id: b.lead_event_id });
-  gmailLateReply = true;
-  await runQueue();
-  assert.strictEqual(sent.filter(e => e.to === 'late@example.com' && /One step left/.test(e.subject)).length, 1, 'only once');
-  const a = alertsSent.filter(x => /may not have gone/.test(x.subject));
-  assert.strictEqual(a.length, 1);
-  assert.match(a[0].text, /^Nudge email may not have gone: Lata Iyer, Skyline Homes\. .*Check Sent in Gmail; if it isn't there, WhatsApp them instead\. Nudge 2 was not queued either: if they haven’t booked or replied by tomorrow, WhatsApp them\.$/);
-});
-
-test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] 8.3: a lead who booked gets no "unsure" alert, even with a claim left from a lost Gmail answer', async () => {
-  reset();
-  const b = lead({ email: 'bookedlate@example.com', name: 'Bina Shah' });
-  await post('/api/lead', b);
-  await post('/api/lead-signal', { kind: 'didnt_book', lead_event_id: b.lead_event_id });
-  gmailLateReply = true;
-  const job = published.find(p => !p.ran); job.ran = true;
-  const raw = JSON.stringify({ jobId: job.jobId });
-  await post('/api/jobs/run', raw, { 'upstash-signature': qstashSig(raw) });
-  calByEmail['bookedlate@example.com'] = [{ createdAt: Date.now(), start: Date.now() + 86400000, status: 'accepted' }];
-  await runQueue();
-  assert.strictEqual(alertsSent.filter(x => /may not have gone/.test(x.subject)).length, 0, 'booked is checked first');
-  assert.strictEqual(sent.filter(e => e.to === 'bookedlate@example.com').length, 1);
-});
-
-test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] 8.3: Gmail clearly refused and clearing the claim also failed: reported as "not sent", never as "unsure"', async () => {
-  reset();
-  const b = lead({ email: 'stuck@example.com', name: 'Sara Das' });
-  await post('/api/lead', b);
-  await post('/api/lead-signal', { kind: 'didnt_book', lead_event_id: b.lead_event_id });
-  gmailFailures = 1; gmailFailStatus = 400;
-  const realUpdate = store.update;
-  store.update = async (key, patch) => { if (patch && patch.nudge1Sending === null) throw new Error('store down'); return realUpdate(key, patch); };
-  try { await runQueue(); } finally { store.update = realUpdate; gmailFailures = 0; }
-  assert.strictEqual(sent.filter(e => e.to === 'stuck@example.com').length, 0);
-  assert.deepStrictEqual(alertsSent.map(x => x.subject), ['Nudge email not sent']);
-  assert.strictEqual(alertsSent[0].text, 'Nudge email not sent: Sara Das, Skyline Homes. WhatsApp them two times instead.');
-});
-
-test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] 8.3: Gmail answers 500 or 503 (a server error): treated like a timeout, never resent, one "may not have gone" alert', async () => {
-  for (const status of [500, 503]) {
-    reset();
-    const email = `err${status}@example.com`;
-    const b = lead({ email, name: 'Esha Pai' });
-    await post('/api/lead', b);
-    await post('/api/lead-signal', { kind: 'didnt_book', lead_event_id: b.lead_event_id });
-    gmailFailures = 1; gmailFailStatus = status;
-    await runQueue(); // the nudge, its retries and the 10-minute check
-    gmailFailures = 0;
-    assert.strictEqual(sent.filter(e => e.to === email).length, 0, status + ': not sent again after the server error');
-    assert.deepStrictEqual(alertsSent.map(x => x.subject), ['Nudge email may not have gone'], status + ': one alert, the right one');
-  }
-});
-
-test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] 8.3: nudge 1 went, saving "sent" failed and the task state could not be saved either: one alert only, never a wrong "not sent"', async () => {
-  reset();
-  const b = lead({ email: 'onealert@example.com', name: 'Om Joshi' });
-  await post('/api/lead', b);
-  await post('/api/lead-signal', { kind: 'didnt_book', lead_event_id: b.lead_event_id });
-  const realUpdate = store.update;
-  // during nudge 1's run the store refuses both the "sent" save and the task's "failed" state, so the 10-minute
-  // check (run later, once the store is back) still finds "claimed"
-  store.update = async (key, patch) => {
-    if (patch && ((patch.nudge1 && patch.nudge1.sentAt) || patch.status === 'failed')) throw new Error('store down');
-    return realUpdate(key, patch);
-  };
-  try {
-    const job = published.find(p => !p.ran); job.ran = true;
-    const raw = JSON.stringify({ jobId: job.jobId });
-    await post('/api/jobs/run', raw, { 'upstash-signature': qstashSig(raw) });
-  } finally { store.update = realUpdate; }
-  assert.strictEqual((await store.get(`task:nudge1:${(await store.get('job:' + published[0].jobId)).payload.key}`)).status, 'claimed', 'the check will find "claimed"');
-  await runQueue(); // the 10-minute check
-  assert.strictEqual(sent.filter(e => e.to === 'onealert@example.com').length, 1, 'nudge 1 went once');
-  assert.deepStrictEqual(alertsSent.map(x => x.subject), ['Nudge 2 not queued'], 'only the right alert; the 10-minute check adds nothing');
-});
-
-test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] 8.3: the 10-minute check finds a nudge Gmail was asked to send: "may not have gone", never "not sent"', async () => {
-  reset();
-  const b = lead({ email: 'checkclaim@example.com', name: 'Kiran Bose' });
-  await post('/api/lead', b);
-  await post('/api/lead-signal', { kind: 'didnt_book', lead_event_id: b.lead_event_id });
-  // the nudge's task is claimed and Gmail was asked to send it, then the function stopped (no answer, no retry)
-  const job = published.find(p => !p.ran);
-  const jobRec = await store.get('job:' + job.jobId);
-  const nudgeCode = jobRec.payload.key;
-  await store.set(`task:nudge1:${nudgeCode}`, { status: 'claimed', claimedAt: Date.now() });
-  await store.update('nudge:' + nudgeCode, { nudge1Sending: Date.now() });
-  assert.strictEqual(await tasks.runCheck('nudge1', nudgeCode), 'alerted');
-  assert.deepStrictEqual(alertsSent.map(x => x.subject), ['Nudge email may not have gone']);
-});
-
-test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] 8.3: nudge 1 went but nudge 2 could never be queued: after the last try, "Nudge 2 not queued", never "Nudge email not sent"', async () => {
-  reset();
-  const b = lead({ email: 'noqueue2@example.com', name: 'Neel Rao' });
-  await post('/api/lead', b);
-  await post('/api/lead-signal', { kind: 'didnt_book', lead_event_id: b.lead_event_id });
-  const job = published.find(p => !p.ran); job.ran = true;
-  const nudgeCode = (await store.get('job:' + job.jobId)).payload.key;
-  publishDown = true; // the queue is down for nudge 1's run and every retry
-  try {
-    const raw = JSON.stringify({ jobId: job.jobId });
-    await post('/api/jobs/run', raw, { 'upstash-signature': qstashSig(raw) });
-    assert.strictEqual(await tasks.runTask('nudge1', nudgeCode, 2), 'retry');
-    assert.strictEqual(await tasks.runTask('nudge1', nudgeCode, 3), 'failed');
-  } finally { publishDown = false; }
-  assert.strictEqual(sent.filter(e => e.to === 'noqueue2@example.com').length, 1, 'nudge 1 went once');
-  assert.deepStrictEqual(alertsSent.map(x => x.subject), ['Nudge 2 not queued']);
-  assert.strictEqual(alertsSent[0].text, 'Nudge 2 not queued: Neel Rao, Skyline Homes. Nudge 1 went, but nudge 2 could not be queued. If they haven’t booked or replied by tomorrow, WhatsApp them.');
-  assert.strictEqual(await tasks.runCheck('nudge1', nudgeCode), 'ok');
-});
-
-test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] 8.3: a failing nudge is tried 3 times, then Shubhang is alerted with the brief\'s words', async () => {
-  reset();
-  const b = lead({ email: 'fail@example.com', name: 'Fay Roy' });
-  await post('/api/lead', b);
-  await post('/api/lead-signal', { kind: 'didnt_book', lead_event_id: b.lead_event_id });
-  gmailFailures = 99; gmailFailStatus = 403;
-  await runQueue();
-  gmailFailures = 0;
-  assert.strictEqual(sent.filter(e => e.to === 'fail@example.com').length, 0);
-  assert.strictEqual(alertsSent.length, 1);
-  assert.strictEqual(alertsSent[0].text, 'Nudge email not sent: Fay Roy, Skyline Homes. WhatsApp them two times instead.');
 });
 
 test('jobs: a call that is not from the queue is refused', async () => {
@@ -1382,21 +1075,6 @@ test('27 Nov one upcoming call per person: a cancelled call, a call that already
     assert.strictEqual(r.status, 200, label);
     assert.strictEqual(calBookingPosts.length, 1, label + ': booked');
   }
-});
-
-test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] 27 Nov one upcoming call per person: a booking from a nudge link with an upcoming call -> no new booking, the code is not used up', async () => {
-  reset();
-  const body = lead({ email: 'nudged@skyline.in', whatsapp_number: '9811110005' });
-  await post('/api/lead', body);
-  await post('/api/lead-signal', { kind: 'didnt_book', lead_event_id: body.lead_event_id });
-  const code = (await store.get('nudgelead:' + body.lead_event_id)).code;
-  calByEmail['nudged@skyline.in'] = [{ uid: 'bk-n', createdAt: new Date().toISOString(), start: new Date(Date.now() + 86400000).toISOString(), status: 'accepted' }];
-  const r = await post('/api/submit-lead', { resume_code: code, slotDate: day(), slotTime: '11:00 AM', timezone: 'Asia/Kolkata', schedule_event_id: crypto.randomUUID() });
-  assert.strictEqual(r.status, 409);
-  assert.strictEqual((await r.json()).code, 'already-booked');
-  assert.strictEqual(calBookingPosts.length, 0);
-  const n = await store.get('nudge:' + code);
-  assert.ok(n.booked && !n.used, 'nudges stop; the link still opens');
 });
 
 test('27 Nov Cal.com\'s own 1-booking limit refuses: "You already have a call booked. The details are in your email.", never "check your email", no extra lookup, no details', async () => {
@@ -1980,6 +1658,40 @@ test('Fee flow 07 reminder: paid, no time picked: email 2 (24 h later) goes as a
   assert.strictEqual(second.inReplyTo, `<${first.id}@mail.gmail.com>`);
 });
 
+test('Fee flow 13: a paid booking can be moved twice (counted on our server from Cal.com\'s webhook, once per move); the third move is refused by /api/reschedule; a move through Cal.com\'s own link past the limit alerts Shubhang; the payment follows the moved booking', async () => {
+  reset();
+  const b = step1({ email: 'mover@example.com', whatsapp_number: '9822233390' });
+  await payNow(b);
+  await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id }));
+  const md = { paid: 'yes', lead_event_id: b.lead_event_id };
+  const day = new Date(Date.now() + 2 * 86400000 + 5.5 * 3600000).toISOString().slice(0, 10);
+  const go = async (uid) => { const r = await post('/api/reschedule', { uid, slotDate: day, slotTime: '11:30 AM', timezone: 'Asia/Kolkata' }); return { status: r.status, d: await r.json() }; };
+  const moved = (uid, from) => JSON.stringify({ triggerEvent: 'BOOKING_RESCHEDULED', payload: {
+    uid, rescheduleUid: from, eventTypeId: 7785231, startTime: new Date(Date.now() + 3 * 86400000).toISOString(),
+    organizer: { email: 'shubhang@sahajta.com' }, attendees: [{ name: 'Mo Ver', email: 'mover@example.com', timeZone: 'Asia/Kolkata' }], metadata: md
+  } });
+  const soon = new Date(Date.now() + 86400000).toISOString();
+  for (const u of ['bk-mv0', 'bk-mv1', 'bk-mv2']) { calStart[u] = soon; calMeta[u] = md; }
+  assert.strictEqual((await go('bk-mv0')).status, 200, 'move 1');
+  await sendWebhook(moved('bk-mv1', 'bk-mv0'));
+  await sendWebhook(moved('bk-mv1', 'bk-mv0')); // the same webhook twice counts once
+  assert.strictEqual((await store.get('pay:' + b.lead_event_id)).moves, 1);
+  assert.strictEqual((await store.get('pay:' + b.lead_event_id)).booking.uid, 'bk-mv1', 'the payment follows the moved booking');
+  assert.strictEqual((await go('bk-mv1')).status, 200, 'move 2');
+  await sendWebhook(moved('bk-mv2', 'bk-mv1'));
+  const calls = rescheduleCalls.length;
+  assert.deepStrictEqual((await go('bk-mv2')).d, { ok: false, code: 'limit', limit: 2 });
+  assert.strictEqual(rescheduleCalls.length, calls, 'Cal.com is never asked for the third move');
+  assert.strictEqual(sent.filter(e => e.subject === 'A call was moved more times than allowed').length, 0);
+  // a third move through Cal.com's own link can't be blocked: Shubhang is told, once
+  await sendWebhook(moved('bk-mv3', 'bk-mv2'));
+  await sendWebhook(moved('bk-mv3', 'bk-mv2'));
+  assert.strictEqual(sent.filter(e => e.subject === 'A call was moved more times than allowed').length, 1);
+  // a booking without our payment (the free call) is never limited
+  calStart['bk-free'] = soon;
+  assert.strictEqual((await go('bk-free')).status, 200);
+});
+
 test('Fee flow 07 emails: Shubhang\'s exact words (3 Dec); email 2 is a "Re:" reply; a blank first name reads "there", never "Hi ,"', () => {
   const emails = require(path.join(tmp, 'lib', 'emails.js'));
   const r = emails.payRecoveryEmail({ first: '', link: 'https://x/?p=abc' });
@@ -2136,4 +1848,105 @@ test('Fee flow 12: the booking email thanks them for the ₹299 when the booking
   assert.match(emailsLib.bookingEmail(Object.assign({ paid: true }, base)).text, /Thanks for booking your Lead Conversion Clarity Call\.\n\nWe’ve received your ₹299 \+ GST application fee\. If we work together, the ₹299 comes off your first bill\.\n\nIt’s scheduled for/);
   assert.match(emailsLib.bookingEmail(Object.assign({ paid: true }, base)).text, /turn into site visits\.\n\nJust so you know, this call isn’t a free consultation\. The setup and the work start once we start working together\.\n\nBefore we meet:/);
   assert.ok(!/₹299|free consultation/.test(emailsLib.bookingEmail(base).text));
+});
+
+// ---------------------------------------------------------------------------
+// Fee flow 15: the tests the row lists that weren't covered yet
+// ---------------------------------------------------------------------------
+test('Fee flow 15 order: a rate limit per address (20 orders in 10 minutes, then 429, no Razorpay order)', async () => {
+  reset();
+  let last;
+  for (let i = 0; i < 21; i++) last = await payOrder(step1({ email: `rate${i}@example.com`, whatsapp_number: '98222' + String(10000 + i) }));
+  assert.strictEqual(last.status, 429);
+  assert.strictEqual(last.body.code, 'too-many');
+  assert.strictEqual(rzpOrders.length, 20);
+});
+
+test('Fee flow 15 verify: another currency is never "paid"', async () => {
+  reset();
+  const b = step1();
+  const orderId = (await payOrder(b)).body.checkout.orderId;
+  assert.strictEqual((await verifyPay(b.lead_event_id, capture(orderId, { currency: 'USD' }))).status, 'pending');
+  assert.strictEqual((await store.get('pay:' + b.lead_event_id)).status, 'created');
+});
+
+test('Fee flow 15 webhook: the store fails -> 5xx, so Razorpay tries again; the retry (same event id) is then counted; verify + webhook together give one Purchase and one Odoo note', async () => {
+  reset();
+  const ol = require(path.join(tmp, 'lib', 'odooleads.js'));
+  const keep = ol.onPaid;
+  let odooNotes = 0;
+  ol.onPaid = async () => { odooNotes++; return 'done'; };
+  const keepUpdate = store.update;
+  try {
+    const b = step1();
+    const orderId = (await payOrder(b)).body.checkout.orderId;
+    const p = capture(orderId);
+    store.update = async () => { throw new Error('store down'); };
+    const r1 = await rzpHook({ event: 'payment.captured', payload: { payment: { entity: p } } }, 'evt-down');
+    store.update = keepUpdate;
+    assert.strictEqual(r1.status, 500);
+    const r2 = await rzpHook({ event: 'payment.captured', payload: { payment: { entity: p } } }, 'evt-down');
+    assert.strictEqual((await r2.json()).result, 'paid');
+    await verifyPay(b.lead_event_id, p);
+    await lafter._idle();
+    assert.strictEqual(metaCalls.filter(m => m.event.event_name === 'Purchase').length, 1);
+    assert.strictEqual(odooNotes, 1);
+  } finally { ol.onPaid = keep; store.update = keepUpdate; }
+});
+
+test('Fee flow 15 resume: a "Pick your time" link stops working once the payment is refunded (no booking without payment)', async () => {
+  reset();
+  const b = step1({ email: 'refres@example.com', whatsapp_number: '9822233391' });
+  await payNow(b);
+  const payments = require(path.join(tmp, 'lib', 'payments.js'));
+  const code = await payments.payCodeFor(b.lead_event_id);
+  assert.deepStrictEqual((await (await rawPost('/api/pay/resume', { code })).json()).ok, true);
+  await store.update('pay:' + b.lead_event_id, { status: 'refunded' });
+  assert.deepStrictEqual(await (await rawPost('/api/pay/resume', { code })).json(), { ok: false });
+  assert.strictEqual((await (await rawPost('/api/submit-lead', slotFor({ pay_code: code }))).json()).success, false);
+  assert.strictEqual(calBookingPosts.length, 0);
+});
+
+test('Fee flow 15 unpaid: a bounced address stops the sequence (one bounce step, no more emails); emails 2-4 never go at night (held to 8 am IST)', async () => {
+  reset();
+  const b = lead({ email: 'bounce12@example.com', whatsapp_number: '9811112209', _unpaid: true });
+  await post('/api/lead', b);
+  await lafter._idle();
+  await runQueue(() => sent.some(e => e.to === 'bounce12@example.com'));
+  await store.set('bounced:bounce12@example.com', { at: Date.now() }, { ttl: 600 });
+  assert.ok((await runQueue()).includes('stopped:bounced'));
+  assert.strictEqual(sent.filter(e => e.to === 'bounce12@example.com' && /One step left/.test(e.subject)).length, 1);
+
+  const unpaid = require(path.join(tmp, 'lib', 'unpaid.js'));
+  const lateNight = Date.parse('2026-12-03T17:00:00Z'); // 10:30 pm IST
+  const due2 = new Date(unpaid.dueAt(2, lateNight)); // +8 h 15 min = 6:45 am IST -> 8:00 am IST
+  assert.strictEqual(due2.toISOString(), '2026-12-04T02:30:00.000Z');
+  assert.strictEqual(unpaid.dueAt(1, lateNight), lateNight + 15 * 60 * 1000, 'email 1 goes 15 minutes after, even at night');
+  const noon = Date.parse('2026-12-03T06:30:00Z'); // 12 pm IST: +24 h 15 min is 12:15 pm, no hold
+  assert.strictEqual(unpaid.dueAt(3, noon), noon + (24 * 60 + 15) * 60 * 1000);
+});
+
+test('Fee flow 15 browser: the event ID reaches fbq (Meta counts browser + server once); the leave signal is armed only after the payment (a UPI app switch never counts as leaving)', async () => {
+  const vm = require('vm');
+  const calls = [];
+  const win = {
+    svPixel: { id: '123' }, fbq: function () { calls.push(Array.from(arguments)); },
+    location: { search: '', href: 'https://x/' }, localStorage: { getItem: () => null, setItem: () => {} }
+  };
+  const ctx = { window: win, document: { referrer: '' }, URLSearchParams, Date, JSON, setTimeout, Promise,
+    fetch: async () => ({ json: async () => ({ newTracking: true, pixelKind: 'sandbox' }) }) };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'sv-core.js'), 'utf8'), ctx);
+  await win.SVTrack.config();
+  win.SVTrack.standard('Lead', { content_name: 'Step 1: details' }, 'lead-1');
+  win.SVTrack.newEvent('Purchase', { value: 352.82, currency: 'INR' }, false, 'lead-1-pay');
+  // (the page's objects come from another realm: compared as JSON)
+  assert.strictEqual(JSON.stringify(calls.find(c => c[1] === 'Lead')[3]), '{"eventID":"lead-1"}');
+  const purchase = calls.find(c => c[1] === 'Purchase');
+  assert.strictEqual(JSON.stringify([purchase[0], purchase[3]]), '["track",{"eventID":"lead-1-pay"}]');
+
+  // app.js: the only place the leave signal is armed is step 2, and only once the server said it is paid
+  const app = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'app.js'), 'utf8');
+  const arms = app.split('\n').filter(l => /leaveArmed\s*=\s*true/.test(l));
+  assert.strictEqual(arms.length, 1);
+  assert.match(arms[0], /step === '2'.*wizardState\.paid && !wizardState\.booked\) leaveArmed = true/);
 });

@@ -1199,7 +1199,8 @@ document.addEventListener('DOMContentLoaded', () => {
       slotTime: payload.slotTime,
       timezone: payload.timezone,
       rescheduleUrl: (result && result.rescheduleUrl) || '',
-      bookingCode: (result && result.bookingCode) || '' // "Ref …" on the WhatsApp confirm message
+      bookingCode: (result && result.bookingCode) || '', // "Ref …" on the WhatsApp confirm message
+      paid: true // the server books only with a confirmed payment, so the thank-you page says "Payment received" 
     };
     ss.set('sv_booked', JSON.stringify(booked));
     wizardState.booked = true;

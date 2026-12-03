@@ -1366,44 +1366,6 @@ test('V2 Odoo 7: left without booking, nudges off: one "Filled the form, didn\'t
 
 const BOUNCE = { from: 'Mail Delivery Subsystem <mailer-daemon@googlemail.com>', subject: 'Delivery Status Notification (Failure)', ct: 'multipart/report; report-type=delivery-status; boundary="x"' };
 
-test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] V2 bounce (26 Nov, Jinal): a bounced nudge is never a "reply": nudge 2 stops, one alert, a note and "WhatsApp: email bounced" today, no more emails to that address', async () => {
-  v2on();
-  process.env.NUDGES_ENABLED = '1';
-  const email = 'jinal' + (++n) + '@typo.example.com';
-  const b = leadBody({ email, whatsapp_number: '9844445555' });
-  await sendLead(b);
-  assert.strictEqual(await signal('didnt_book', b.lead_event_id), 'noted+nudges');
-  await settle();
-  const id = leads.find(l => l.email_from === email).id;
-  const code = (await store.get('nudgelead:' + b.lead_event_id)).code;
-  await store.update('nudge:' + code, { nudge1: { sentAt: Date.now(), gmailId: 'm90', threadId: 't90' }, nudge2Due: Date.now() });
-  threadsFake.t90 = [{ id: 'm90' }, Object.assign({ id: 'm91' }, BOUNCE)];
-  const before = sent.length;
-  assert.strictEqual(await tasksMod.HANDLERS.nudge2(code), 'stopped:bounced');
-  await settle();
-  assert.ok(!notes.some(x => x.id === id && /Replied to the nudge/.test(x.body)), 'never a "Replied" note');
-  const bn = notes.filter(x => x.id === id && /^Email bounced: our nudge email to /.test(x.body));
-  assert.strictEqual(bn.length, 1);
-  assert.match(bn[0].body, /couldn&#39;t be delivered\. No more emails go to this address\. WhatsApp them and ask for the right email\./);
-  const r = openActs(id).filter(x => x.summary === 'WhatsApp: email bounced, ask for the right email');
-  assert.strictEqual(r.length, 1);
-  assert.strictEqual(r[0].date_deadline, isoDay(0));
-  const alertsNow = sent.slice(before).filter(e => e.subject === 'An email to a lead bounced');
-  assert.strictEqual(alertsNow.length, 1);
-  const alertText = alertsNow[0].mime.split(/\r?\n\r?\n/).slice(1).map(p => { try { return Buffer.from(p.replace(/--.*$/s, '').replace(/\s+/g, ''), 'base64').toString('utf8'); } catch (e) { return ''; } }).join(' ');
-  assert.match(alertText, /WhatsApp them on 9844445555 and ask for the right email/);
-  assert.deepStrictEqual(sent.slice(before).map(e => e.subject), ['An email to a lead bounced'], 'nudge 2 never went');
-  // the 10-minute check and the next-day check find it again: nothing more (once per address); still not a reply
-  assert.strictEqual(await tasksMod.runCheck('nudge1', code).catch(() => 'x'), 'ok');
-  await store.set('task:nudge1:' + code, { status: 'sent' });
-  assert.strictEqual(await tasksMod.runCheck('nudge1', code), 'known');
-  assert.strictEqual(await tasksMod.runNudgeCheck(code), 'reminder');
-  await settle();
-  assert.strictEqual(notes.filter(x => x.id === id && /^Email bounced/.test(x.body)).length, 1);
-  assert.strictEqual(sent.filter(e => e.subject === 'An email to a lead bounced').length, 1);
-  assert.ok(!notes.some(x => x.id === id && /Replied to the nudge/.test(x.body)));
-});
-
 test('V2 bounce (26 Nov, Sindhuja): the 10-minute check after the booking email finds the bounce: alert + note + reminder; the second email then never goes', async () => {
   v2on();
   const email = 'sindhu' + (++n) + '@gmail.example.com';
@@ -1470,72 +1432,6 @@ test('bounce: a "(Delay)" notice is not a bounce, and a real reply next to nothi
   assert.strictEqual(gm.isBounce({ from: 'postmaster@outlook.com', subject: 'Undeliverable: One step left', contentType: 'multipart/report; report-type=delivery-status' }), true);
 });
 
-test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] V2 (25 Nov, lead 142): a reply to the nudge removes our open "follow up (didn\'t book)" reminder (never Done); a hand-made reminder stays', async () => {
-  v2on();
-  process.env.NUDGES_ENABLED = '1';
-  const email = 'replyfu' + (++n) + '@example.com';
-  const b1 = leadBody({ email, whatsapp_number: '9822223333' });
-  await sendLead(b1);
-  assert.strictEqual(await signal('didnt_book', b1.lead_event_id), 'noted+nudges');
-  await settle();
-  const id = leads.find(l => l.email_from === email).id;
-  const b2 = leadBody({ email, whatsapp_number: '9822223333' });
-  await sendLead(b2);
-  assert.strictEqual(await signal('didnt_book', b2.lead_event_id), 'noted-again');
-  await settle();
-  const follow = () => openActs(id).filter(x => x.summary === 'WhatsApp: follow up (didn\'t book)');
-  assert.strictEqual(follow().length, 1, 'the same-day second visit left a follow-up');
-  acts.push({ id: ++seq, res_model: 'crm.lead', res_id: id, summary: 'WhatsApp: second follow-up (no reply)', date_deadline: isoDay(1), done: false });
-
-  const code = (await store.get('nudgelead:' + b1.lead_event_id)).code;
-  await store.update('nudge:' + code, { nudge1: { sentAt: Date.now(), gmailId: 'm80', threadId: 't80' }, nudge2: { sentAt: Date.now(), gmailId: 'm81' } });
-  threadsFake.t80 = [{ id: 'm80' }, { id: 'm81' }, { id: 'm82', from: 'Asha Rao <' + email + '>' }];
-  assert.strictEqual(await tasksMod.runNudgeCheck(code), 'replied');
-  await settle();
-  assert.strictEqual(follow().length, 0, 'our follow-up is removed');
-  assert.ok(!acts.some(x => x.done), 'never marked Done');
-  assert.ok(openActs(id).some(x => x.summary === 'WhatsApp: second follow-up (no reply)'), 'a hand-made reminder is never touched');
-  assert.strictEqual(notes.filter(x => x.id === id && x.body === 'Replied to the nudge email: no WhatsApp follow-up needed').length, 1);
-});
-
-test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] V2 Odoo 7: with nudges: no reminder now; the day after nudge 2: no booking and no reply -> follow-up reminder; a reply -> a note, then "Reply to their email" if Shubhang hasn\'t answered', async () => {
-  for (const scenario of ['no-reply', 'replied-unanswered', 'replied-answered', 'booked']) {
-    v2on();
-    process.env.NUDGES_ENABLED = '1';
-    const b = leadBody({ whatsapp_number: '9834343434' });
-    await sendLead(b);
-    const l = leads[0];
-    assert.strictEqual(await signal('didnt_book', b.lead_event_id), 'noted+nudges', scenario);
-    assert.strictEqual(notesStarting(l.id, 'Filled the form, didn&#39;t book').length, 1);
-    assert.ok(!openActs(l.id).some(x => x.summary === 'WhatsApp: follow up (didn\'t book)'), 'no reminder while the nudges run');
-    const code = (await store.get('nudgelead:' + b.lead_event_id)).code;
-    await store.update('nudge:' + code, { nudge1: { sentAt: Date.now(), gmailId: 'm70', threadId: 't70' }, nudge2: { sentAt: Date.now(), gmailId: 'm71' }, booked: scenario === 'booked' });
-    threadsFake.t70 = [{ id: 'm70' }, { id: 'm71' }];
-    if (scenario !== 'no-reply') threadsFake.t70.push({ id: 'm72', from: 'Asha Rao <' + b.email + '>' });
-    if (scenario === 'replied-answered') threadsFake.t70.push({ id: 'm73', from: 'Shubhang Sethi <shubhang@sahajta.com>' });
-    const r = await tasksMod.runNudgeCheck(code);
-    const follow = () => openActs(l.id).filter(x => x.summary === 'WhatsApp: follow up (didn\'t book)');
-    if (scenario === 'no-reply') {
-      assert.strictEqual(r, 'reminder');
-      assert.strictEqual(follow().length, 1);
-      assert.match(follow()[0].note, /Both nudge emails went, no booking and no reply\. WhatsApp them to get the call booked\./);
-      assert.strictEqual(await tasksMod.runNudgeCheck(code), 'duplicate');
-    } else if (scenario === 'booked') {
-      assert.strictEqual(r, 'booked');
-      assert.strictEqual(follow().length, 0);
-    } else {
-      assert.strictEqual(r, 'replied');
-      assert.strictEqual(follow().length, 0, 'no follow-up reminder after a reply');
-      assert.ok(notes.some(x => x.id === l.id && x.body === 'Replied to the nudge email: no WhatsApp follow-up needed'));
-      const rr = await tasksMod.runReplyCheck(code);
-      const replyTodo = openActs(l.id).filter(x => x.summary === 'Reply to their email');
-      if (scenario === 'replied-answered') { assert.strictEqual(rr, 'answered'); assert.strictEqual(replyTodo.length, 0); } else {
-        assert.strictEqual(rr, 'reminder'); assert.strictEqual(replyTodo.length, 1); assert.ok(!replyTodo[0].note, 'no description');
-      }
-    }
-  }
-});
-
 test('V2 Odoo 7: the 2-hour check: queued with the form; no booking -> the "didn\'t book" steps once; a booking in Cal.com -> nothing', async () => {
   v2on();
   const b = leadBody({ whatsapp_number: '9845454545' });
@@ -1562,30 +1458,6 @@ test('V2 Odoo 7: the 2-hour check: queued with the form; no booking -> the "didn
   await sendLead(leadBody({ whatsapp_number: '9867676767' }));
   const offJobs = await Promise.all(queued.map(id => store.get('job:' + id)));
   assert.ok(!offJobs.some(j => j && j.kind === 'didnt-book-check'));
-});
-
-test.skip('[retired by Fee flow 09: the nudge emails; rebuilt as row 12\'s unpaid sequence] V2 Odoo 13 (Shubhang, 24 Nov): a second visit the same day without booking still gets its "filled again" note, once, and no new nudges', async () => {
-  v2on();
-  process.env.NUDGES_ENABLED = '1';
-  const email = 'sameday' + (++n) + '@example.com';
-  const b1 = leadBody({ email, whatsapp_number: '9811112222' });
-  await sendLead(b1);
-  assert.strictEqual(await signal('didnt_book', b1.lead_event_id), 'noted+nudges');
-  await settle();
-  const id = leads.find(l => l.email_from === email).id;
-  assert.strictEqual(notesStarting(id, 'Filled the form, didn&#39;t book').length, 1);
-
-  const b2 = leadBody({ email, whatsapp_number: '9811112222' });
-  await sendLead(b2);
-  assert.strictEqual(leads.filter(l => l.email_from === email).length, 1, 'same lead');
-  assert.strictEqual(await signal('didnt_book', b2.lead_event_id), 'noted-again');
-  await settle();
-  assert.strictEqual(notesStarting(id, 'Filled the form again, didn&#39;t book').length, 1);
-  assert.ok(!(await store.get('nudgelead:' + b2.lead_event_id)), 'no new nudges');
-  assert.strictEqual(await signal('didnt_book', b2.lead_event_id), 'duplicate', 'the same visit again: nothing more');
-  assert.strictEqual(await leadsMod.runDidntBookCheck(b2.lead_event_id), 'duplicate', 'its 2-hour check: nothing more');
-  await settle();
-  assert.strictEqual(notesStarting(id, 'Filled the form again, didn&#39;t book').length, 1);
 });
 
 test('V2 Odoo 13: fills the form again: no note now; didn\'t book -> "Filled the form again, didn\'t book" + follow-up today, no new nudges; call already booked -> a note and "Check why they filled the form again"', async () => {
@@ -1947,5 +1819,44 @@ test('Fee flow 11: the GST invoice on production (live key, ODOO_V2): one per pa
     assert.strictEqual(await inv.creditNote(id, { id: 'rfnd_1', amount: 35282 }), 'claimed');
     const cn = moves.find(x => x.move_type === 'out_refund');
     assert.deepStrictEqual([cn.state, cn.payment_state, cn.reversed_entry_id], ['posted', 'paid', m.id]);
+  } finally { delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }
+});
+
+test('Fee flow 15 invoice: the 1-hour job issues it (and finds it on a second run); step 3 skipped -> Karnataka consumer (CGST + SGST); an unknown city -> Karnataka with "check the place of supply"; Shubhang\'s email subject and words go to Odoo\'s send step', async () => {
+  v2on();
+  const inv = require(path.join(tmp, 'lib', 'odooinvoice.js'));
+  const tasks = require(path.join(tmp, 'lib', 'tasks.js'));
+  const seed = async (id, paymentId, extra) => store.set('pay:' + id, Object.assign({ leadEventId: id, status: 'paid', paymentId, orderId: 'order_x', paidAt: Date.parse('2026-12-03T06:30:00Z'),
+    name: 'Kiran Rao', email: 'kiran@example.in', phone: '9876543211', test: false }, extra), { ttl: 3600 });
+  process.env.RAZORPAY_KEY_ID = 'rzp_live_x'; process.env.VERCEL_ENV = 'production';
+  try {
+    // step 3 skipped: the 1-hour job makes it, billed to the person, Karnataka
+    const a = crypto.randomUUID();
+    await seed(a, 'pay_SKIP3');
+    assert.strictEqual(await tasks.runJob({ kind: 'pay-invoice', payload: { key: a } }), 'issued');
+    const m = moves.find(x => x.ref === 'pay_SKIP3');
+    const buyer = partners.find(x => x.id === m.partner_id);
+    assert.deepStrictEqual([buyer.name, buyer.l10n_in_gst_treatment, buyer.state_id], ['Kiran Rao', 'consumer', 593]);
+    const mail = wizards.find(w => w.model === 'account.move.send.wizard' && w.ctx.active_ids[0] === m.id).vals;
+    assert.strictEqual(mail.subject, 'Your GST invoice for the ₹299 + GST application fee');
+    assert.strictEqual(mail.body, '<p>Hi Kiran,</p><p>Your GST invoice for the Lead Conversion Clarity Call application fee is attached.</p><p>If we work together, this ₹299 comes off your first bill.</p><p>Shubhang</p>');
+    // the job runs again (a queue retry): the claim stops it, nothing doubles
+    assert.strictEqual(await tasks.runJob({ kind: 'pay-invoice', payload: { key: a } }), 'claimed');
+    assert.strictEqual(moves.filter(x => x.ref === 'pay_SKIP3').length, 1);
+    assert.strictEqual(invoiceEmails.filter(x => x === m.id).length, 1);
+
+    // a city we don't know: Karnataka, and the Odoo note asks to check the place of supply
+    const b = crypto.randomUUID();
+    await seed(b, 'pay_TOWN', { company: { company: 'Small Town Homes', role: 'Owner', city: 'Hosapete Village', gstin: '', leads: 'Under 300', problem: 'No-shows' } });
+    assert.strictEqual(await inv.issue(b, 'step 3'), 'issued');
+    const m2 = moves.find(x => x.ref === 'pay_TOWN');
+    const buyer2 = partners.find(x => x.id === m2.partner_id);
+    assert.deepStrictEqual([buyer2.name, buyer2.l10n_in_gst_treatment, buyer2.state_id], ['Small Town Homes', 'unregistered', 593]);
+    // the invoice note then asks to check the place of supply (state not known from the city)
+    const bt = await inv.billTo(await store.get('pay:' + b));
+    assert.deepStrictEqual([bt.state, bt.stateKnown], ['Karnataka', false]);
+    // step 3 skipped: Karnataka by rule, nothing to check
+    const bt2 = await inv.billTo(await store.get('pay:' + a));
+    assert.deepStrictEqual([bt2.state, bt2.stateKnown], ['Karnataka', true]);
   } finally { delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }
 });

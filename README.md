@@ -6,7 +6,25 @@
 
 ## 🌟 Overview
 
-The **Enquiry-to-Site-Visit Engine** is an end-to-end conversion funnel built for real estate developers and sales teams. It captures high-intent buyers, qualifies them through an interactive 4-step intake wizard, embeds live strategy call scheduling via Cal.com, syncs relational lead cards into Odoo CRM, and tracks full-funnel conversion drop-offs on Meta Pixel.
+The **Enquiry-to-Site-Visit Engine** is the booking site for Sahajta AI's Lead Conversion Clarity Call. A visitor
+gives their details, pays the application fee (₹299 + GST = ₹352.82) through Razorpay, picks a time (Cal.com, booked
+by our server only after a confirmed payment), and can add company details. Every step lands in Odoo CRM and on Meta
+(Pixel + Conversions API, one event ID each), with automatic emails from Shubhang's Gmail.
+
+The flow, end to end:
+
+1. **Step 1** (pop-up): name, work email, WhatsApp, the tick box → Razorpay checkout (email and number filled in and locked).
+2. **Payment** checked on the server (signature + Razorpay's own record: captured, ₹352.82, INR, our order), counted
+   once whether the page, the redirect or the webhook reports it first.
+3. **Step 2**: pick a time (7 days) → the server books Cal.com with `paid = yes` in the booking's metadata.
+4. **Step 3** (optional): company, role, city, leads band, problem, GSTIN → Odoo lead details and the GST invoice.
+5. **/thank-you**: "Payment received", confirm on WhatsApp, the briefing video; moving the call is limited to 2 moves,
+   counted on our server.
+
+Not paid 15 minutes after step 1: four follow-up emails (+15 min, +8 h, +24 h, +48 h; stop on payment, booking,
+reply or bounce). Paid but no time picked: "Pick your time" emails at +30 min and +24 h. A real payment on Production
+gets a posted GST invoice from Odoo (step 3's GSTIN and state; Karnataka when step 3 is skipped), and a refund gets a
+credit note.
 
 ---
 
@@ -16,6 +34,11 @@ The **Enquiry-to-Site-Visit Engine** is an end-to-end conversion funnel built fo
   - Step 1: name, work email, WhatsApp, the tick box, then Razorpay (test keys on previews and local copies, live keys on Production only)
   - Step 2: pick a time (7 days); only with a payment the server has checked with Razorpay
   - Step 3: company details (optional; skipping keeps the booking), then `/thank-you`
+- **Emails (Shubhang's words, in `lib/emails.js`)**: booking email (with "We’ve received your ₹299 + GST application fee"
+  and "not a free consultation"), unpaid follow-up #1–#4 (`NUDGES_ENABLED`), paid-but-no-time #1–#2 (the second as a
+  reply), the GST invoice email (sent by Odoo with the PDF)
+- **Reschedule limit (Fee flow 13)**: 2 moves per paid booking, counted from Cal.com's webhook on our server; our picker
+  refuses the third; a move through Cal.com's own link past the limit alerts Shubhang
 - **Relational Odoo CRM Integration (`res.partner` & `crm.lead`)**:
   - 100% relational: Checks existing contacts by email in `res.partner` (Read-only).
   - Creates new Contact records when needed and links `partner_id` to `crm.lead`.
