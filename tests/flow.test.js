@@ -1605,6 +1605,10 @@ test('Fee flow 07 recovery: 30 minutes after paying with no booking, a "Pick you
   assert.ok(!/slot is held/i.test(mail.text));
   const code = mail.text.match(/\?p=([A-Za-z0-9_-]{22})/)[1];
   assert.ok(sent.some(e => e.subject === 'Paid but didn’t pick a time' && /https:\/\/wa\.me\/919822233377\?text=/.test(e.text)));
+  const waAlert = sent.find(e => e.subject === 'Paid but didn’t pick a time');
+  const waMsg = decodeURIComponent(waAlert.text.match(/wa\.me\/919822233377\?text=(\S+)/)[1]);
+  assert.match(waMsg, /Your ₹299 \+ GST payment came through\./);
+  assert.ok(!waMsg.includes('352.82'));
   assert.deepStrictEqual(await (await rawPost('/api/pay/resume', { code })).json(), { ok: true, firstName: 'Late' });
   assert.deepStrictEqual(await (await rawPost('/api/pay/resume', { code: 'B'.repeat(22) })).json(), { ok: false });
   const r = await (await rawPost('/api/submit-lead', slotFor({ pay_code: code }))).json();
@@ -1715,6 +1719,12 @@ test('Fee flow 07 emails: Shubhang\'s final 1 Dec copy word for word, the fee wr
   assert.strictEqual(r2.subject, 'Your call still needs a time');
   assert.strictEqual(r2.text, 'Hi Asha, Shubhang here.\n\nThanks again for paying the ₹299 + GST fee.\n\nYour call is not booked yet. Please pick a time here:\nhttps://x/?p=abc\n\nIt takes about a minute.\n\nOn the call, we will find where your leads go cold. Then we will plan how to fix it.\n\nLink not working? Or no time suits you? Just reply with a time. I will book it or send you the closest one.\n\nTalk soon,\nShubhang');
   for (const t of [r.text, r2.text]) assert.ok(!/slot/i.test(t), 'nothing is held');
+  // the HTML shows the link as short text "Pick your time" (like the other emails); the plain copy keeps the address
+  for (const t of [r, r2]) {
+    const html = emails.toHtml(t.htmlText, t.boldLines);
+    assert.ok(html.includes('>Pick your time</a>') && html.includes('href="https://x/?p=abc"'));
+    assert.ok(!/>https:\/\/x\/\?p=abc</.test(html), 'no raw address as the link text');
+  }
   const inv = emails.invoiceEmail({ first: 'Asha' });
   assert.strictEqual(inv.subject, 'Your GST invoice for the ₹299 + GST application fee');
   assert.strictEqual(inv.html, '<p>Hi Asha,</p><p>Your GST invoice for the Lead Conversion Clarity Call application fee is attached.</p><p>If we work together, this ₹299 comes off your first bill.</p><p>Shubhang</p>');
