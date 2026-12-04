@@ -37,8 +37,10 @@ credit note.
 - **Emails (Shubhang's words, in `lib/emails.js`)**: booking email (with "We’ve received your ₹299 + GST application fee"
   and "not a free consultation"), unpaid follow-up #1–#4 (`NUDGES_ENABLED`), paid-but-no-time #1–#2 (the second as a
   reply), the GST invoice email (sent by Odoo with the PDF)
-- **Reschedule limit (Fee flow 13)**: 2 moves per paid booking, counted from Cal.com's webhook on our server; our picker
-  refuses the third; a move through Cal.com's own link past the limit alerts Shubhang
+- **Reschedule limit (Fee flow 13)**: 2 moves per paid booking, the lead's moves only (a move Shubhang makes himself in
+  Cal.com, rescheduledBy = the host, isn't counted). Each counted move takes a numbered slot on our server at once, so
+  two quick moves can't both pass; our picker refuses the third; a move through Cal.com's own link past the limit alerts
+  Shubhang; a host cancel or a no-show (a new booking) starts the count again
 - **Relational Odoo CRM Integration (`res.partner` & `crm.lead`)**:
   - 100% relational: Checks existing contacts by email in `res.partner` (Read-only).
   - Creates new Contact records when needed and links `partner_id` to `crm.lead`.

@@ -1722,6 +1722,44 @@ test('Fee flow 13: a paid booking can be moved twice (counted on our server from
   assert.strictEqual((await go('bk-free')).status, 200);
 });
 
+test('Fee flow 13 (4 Dec night): only the lead\'s moves count (Shubhang\'s own move in Cal.com does not); two quick moves can\'t both pass the limit; a host cancel starts the count again', async () => {
+  reset();
+  const b = step1({ email: 'mover2@example.com', whatsapp_number: '9822233391' });
+  await payNow(b);
+  await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id }));
+  const md = { paid: 'yes', lead_event_id: b.lead_event_id };
+  const day = new Date(Date.now() + 2 * 86400000 + 5.5 * 3600000).toISOString().slice(0, 10);
+  const go = async (uid, time) => { const r = await post('/api/reschedule', { uid, slotDate: day, slotTime: time || '11:30 AM', timezone: 'Asia/Kolkata' }); return { status: r.status, d: await r.json() }; };
+  const moved = (uid, from, by) => JSON.stringify({ triggerEvent: 'BOOKING_RESCHEDULED', payload: Object.assign({
+    uid, rescheduleUid: from, eventTypeId: 7785231, startTime: new Date(Date.now() + 3 * 86400000).toISOString(),
+    organizer: { email: 'shubhang@sahajta.com' }, attendees: [{ name: 'Mo Ver', email: 'mover2@example.com', timeZone: 'Asia/Kolkata' }], metadata: md
+  }, by ? { rescheduledBy: by } : {}) });
+  const soon = new Date(Date.now() + 86400000).toISOString();
+  for (const u of ['bk-host0', 'bk-host1', 'bk-host2', 'bk-host3']) { calStart[u] = soon; calMeta[u] = md; }
+  // Shubhang moves it himself in Cal.com: not counted, the booking follows
+  await sendWebhook(moved('bk-host1', 'bk-host0', 'shubhang@sahajta.com'));
+  let rec = await store.get('pay:' + b.lead_event_id);
+  assert.strictEqual(rec.moves || 0, 0, 'the host\'s move is not the lead\'s');
+  assert.strictEqual(rec.booking.uid, 'bk-host1');
+  assert.strictEqual(sent.filter(e => e.subject === 'A call was moved more times than allowed').length, 0);
+  // the lead moves once through our site (counted once, also when its webhook comes)
+  assert.strictEqual((await go('bk-host1')).status, 200);
+  await sendWebhook(moved('bk-host2', 'bk-host1'));
+  assert.strictEqual((await store.get('pay:' + b.lead_event_id)).moves, 1);
+  // two quick moves at the same moment (the webhook of the first not here yet): only one passes
+  const [x, y] = await Promise.all([go('bk-host2', '11:30 AM'), go('bk-host2', '12:00 PM')]);
+  assert.deepStrictEqual([x.status, y.status].sort(), [200, 409]);
+  assert.strictEqual((await store.get('pay:' + b.lead_event_id)).moves, 2);
+  // Shubhang cancels the call: the payment can book once more, with 2 moves again
+  const payments = require(path.join(tmp, 'lib', 'payments.js'));
+  assert.strictEqual(await payments.reEntitle(b.lead_event_id, 'cancelled by Sahajta'), true);
+  rec = await store.get('pay:' + b.lead_event_id);
+  assert.strictEqual(rec.moves, 0);
+  assert.strictEqual((await payments.moveAllowed(md)).ok, true);
+  const res = await payments.reserveMove(md, 'bk-new1');
+  assert.strictEqual(res.slot, 1, 'the count starts again');
+});
+
 test('Fee flow 07 emails: Shubhang\'s final 1 Dec copy word for word, the fee written "₹299 + GST"; never "Your slot is still waiting"; a blank first name reads "there", never "Hi ,"', () => {
   const emails = require(path.join(tmp, 'lib', 'emails.js'));
   const r = emails.payRecoveryEmail({ first: '', link: 'https://x/?p=abc' });
