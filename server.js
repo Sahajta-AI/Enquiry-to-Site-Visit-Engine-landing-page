@@ -609,7 +609,7 @@ app.post('/api/pay/resume', async (req, res) => {
   if (!lleads.originAllowed(req)) return res.status(403).json({ ok: false });
   try {
     const r = await lpayments.lookupPayCode(req.body && req.body.code);
-    res.json(r ? { ok: true, firstName: r.firstName } : { ok: false });
+    res.json(r ? Object.assign({ ok: true, firstName: r.firstName }, r.step ? { step: r.step } : {}) : { ok: false });
   } catch (err) {
     res.json({ ok: false });
   }
@@ -620,7 +620,7 @@ app.post('/api/details/resume', async (req, res) => {
   if (!lleads.originAllowed(req)) return res.status(403).json({ ok: false });
   try {
     const r = await lpayments.lookupDetailsCode(req.body && req.body.code);
-    res.json(r ? { ok: true, firstName: r.firstName, done: r.done } : { ok: false });
+    res.json(r ? { ok: true, firstName: r.firstName, done: r.done, active: r.active } : { ok: false });
   } catch (err) {
     res.json({ ok: false });
   }

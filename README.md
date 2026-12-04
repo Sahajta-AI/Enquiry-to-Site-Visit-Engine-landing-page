@@ -121,16 +121,23 @@ pageshow, focus) and whenever the pop-up opens: paid -> step 2 (booked -> /thank
 "Confirming your payment". Closing Razorpay's window never says "no money was taken" until Razorpay shows no payment
 or only a failed one on the order (status `attempt`: none / failed / pending); before checkout opens again the order
 is always checked with Razorpay. No bot check before payment. "Pick your time" emails at 5 minutes and 24 hours.
-While this person's payment from another visit or device is still going on (UPI created/authorised, order from the
-last 10 minutes), no second order: the page shows "Checking your payment…" and asks again (`check_only`). After 2.5
-minutes still pending: "We're still checking. We'll email you as soon as it's confirmed" with "Try again". The "already
-paid" email goes at most once an hour per person; a TEST_EMAILS payment never blocks a real try. /api/lead keeps every
-lead (a trap or a very fast form is marked "possible bot" in Odoo, with no Meta Lead and no unpaid follow-up).
+Rule for all payment work (Shubhang, 4 Dec night): never miss a payer. A payment is refused only for "already paid"
+(this person's recorded unused payment) or "already booked" (an upcoming call); in every other doubt they can pay (a
+second payment elsewhere just raises "They may have paid twice"). "Checking your payment…" shows "We're still
+checking. We'll email you as soon as it's confirmed" with "Try again" after 30 seconds and keeps checking in the
+background (a payment that lands goes to step 2). A refunded visit gets a new order. "Already paid" emails the link
+first, then says "We've just emailed you…" (or "Check your email…" when the hourly cap skipped it), with "Didn't get
+the email? WhatsApp us"; a different typed email alerts Shubhang with both emails and the link. The email check warns
+once and never blocks. /api/lead keeps every lead (a trap or a very fast form is marked "possible bot" in Odoo, with
+no Meta Lead and no unpaid follow-up).
 
 Step 2 shows only the next 7 days. Step 3 has one button, "Finish booking"; closing the pop-up there keeps the booking
 and opens the thank-you page, which shows "Complete your details" (/?d=code, step 3 for that booking) until it is
-filled. The "Complete your details" email (30 minutes after booking) and its reminder before the call are queued
-(`details-email` jobs) but send nothing until Shubhang's copy is filled in (`DETAILS_COPY` in lib/emails.js).
+filled. "Complete your details" emails (Shubhang's copy): "One small step before our call" 30 minutes after booking,
+and "Your details are still missing" 24 hours before the call (3 hours if the call is sooner), each only while step 3 is
+empty and the booking is on. A /?p= link still opens step 3 after its booking until step 3 is saved. A failed step-3
+save stays on step 3 ("We couldn't save this. Please try again"). The browser stops treating a visit as booked once
+the booking is cancelled or the call is over.
 
 Refunds: only a full refund of the payment the booking was made with marks it refunded (no booking with it, a credit
 note in Odoo). Refunding a double charge, or a part of the fee, changes nothing: an Odoo note and an alert to Shubhang.

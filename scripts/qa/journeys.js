@@ -239,6 +239,7 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     check(S, 'another device, same email: "You’ve already paid. We’ve just emailed you a link to pick your time."', await t2.waitFor(`/You’ve already paid\. We’ve just emailed you a link to pick your time\./.test(document.getElementById('pay-error').textContent)`, 8000), await t2.ev(`document.getElementById('pay-error').textContent`));
     await sleep(800);
     const st = await get('/__fake/state');
+    check(S, '"already paid" has a way out: "Didn’t get the email? WhatsApp us"', await t2.ev(`document.getElementById('pay-error').textContent.includes('Didn’t get the email? WhatsApp us') && ((document.querySelector('#pay-error a')||{}).href||'').includes('wa.me/')`));
     check(S, 'the link went to the payer’s email', st.mail.slice(mailBefore).some(m => m.to === 'twotabs.qa@skyline.in' && /Next: pick a time/.test(m.subject)), st.mail.slice(mailBefore));
     const t3 = await newPage(390, 844); // same WhatsApp number, another email
     await t3.go('/'); await fillStep1(t3, 'other.qa@skyline.in', '9876500008'); await pay(t3, 'ok');
@@ -277,8 +278,9 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     check(S, '"Checking your payment…" after the window closed', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-paying' && /Checking your payment/.test(document.querySelector('#wizard-step-paying .paying-title').textContent)`, 8000), await step(p));
     await sleep(4000);
     check(S, 'no "payment didn’t go through" while UPI is pending', (await step(p)) === 'wizard-step-paying' && await p.ev(`document.getElementById('pay-failed').hidden`));
+    check(S, 'after 30 s: step 1 with "We’re still checking. We’ll email you as soon as it’s confirmed." and "Try again"', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-1' && /We’re still checking\. We’ll email you as soon as it’s confirmed\./.test(document.getElementById('pay-error').textContent) && /Try again/.test(document.getElementById('btn-pay').textContent) && !document.getElementById('btn-pay').disabled`, 35000), await step(p));
     await get('/__fake/capture?order=' + await p.ev(`__rzpOpts.order_id`));
-    check(S, 'captured -> step 2', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 20000), await step(p));
+    check(S, 'still checked in the background: captured -> step 2', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 20000), await step(p));
     await p.close();
   }
 
