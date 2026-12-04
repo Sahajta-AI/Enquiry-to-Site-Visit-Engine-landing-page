@@ -96,8 +96,9 @@ live fallback: a `rzp_live_` key on a preview is refused). Keys come from Shubha
 
 Razorpay dashboard:
 
-1. **Webhook**: `{SITE_URL}/api/razorpay-webhook` with the events `payment.captured`, `payment.failed`, `order.paid`,
-   `refund.processed` and the same secret as `RAZORPAY_WEBHOOK_SECRET`. Live webhook: Production only. Test-mode
+1. **Webhook**: `{SITE_URL}/api/razorpay-webhook` with the events `payment.captured`, `payment.failed`,
+   `payment.authorized` (a payment still authorised after 10 minutes alerts Shubhang), `order.paid`, `refund.processed`
+   and the same secret as `RAZORPAY_WEBHOOK_SECRET`. Live webhook: Production only. Test-mode
    webhook: a stable preview address with the Vercel bypass secret (as for QStash).
 2. **Payment capture**: automatic (a payment only counts once it is captured).
 3. **Email**: Razorpay's checkout requires it, so the page fills in the step-1 email and number and locks them
@@ -129,7 +130,11 @@ background (a payment that lands goes to step 2). A refunded visit gets a new or
 first, then says "We've just emailed you…" (or "Check your email…" when the hourly cap skipped it), with "Didn't get
 the email? WhatsApp us"; a different typed email alerts Shubhang with both emails and the link. The email check warns
 once and never blocks. /api/lead keeps every lead (a trap or a very fast form is marked "possible bot" in Odoo, with
-no Meta Lead and no unpaid follow-up).
+no Meta Lead and no unpaid follow-up). Every payment that can't start (Razorpay refuses the order, keys not
+set, the store fails) alerts Shubhang per person. "Try again" on the visit's own order doesn't count toward the IP limit
+(20 orders in 10 minutes), and a request without an IP isn't limited by IP. A payer Shubhang books by hand in Cal.com
+(same email or number) has their unused payment used for that booking. A no-show (Odoo Lost reason "No-show") is matched
+by email or WhatsApp number.
 
 Step 2 shows only the next 7 days. Step 3 has one button, "Finish booking"; closing the pop-up there keeps the booking
 and opens the thank-you page, which shows "Complete your details" (/?d=code, step 3 for that booking) until it is

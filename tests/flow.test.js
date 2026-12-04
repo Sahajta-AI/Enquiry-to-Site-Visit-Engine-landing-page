@@ -1443,13 +1443,13 @@ test('Fee flow 06: a live Razorpay key on a preview is refused (never a live fal
     const r = await payOrder(step1());
     assert.strictEqual(r.status, 503);
     assert.strictEqual(r.body.code, 'unavailable');
-    assert.ok(await waitFor(() => sent.some(e => e.subject === 'Payments are not working' && /live Razorpay key is set on a preview/.test(e.text))));
+    assert.ok(await waitFor(() => sent.some(e => e.subject === 'A payment could not start' && /live Razorpay key is set on a preview/.test(e.text))));
   } finally { process.env.RAZORPAY_KEY_ID = 'rzp_test_abc123'; }
   assert.strictEqual(rzpOrders.length, 0);
   rzpOrderDown = true;
   const r2 = await payOrder(step1({ email: 'down@example.com', whatsapp_number: '9822233300' }));
   assert.strictEqual(r2.status, 502);
-  assert.ok(await waitFor(() => sent.some(e => e.subject === 'Razorpay refused to start a payment')));
+  assert.ok(await waitFor(() => sent.some(e => e.subject === 'A payment could not start' && /Razorpay did not create an order/.test(e.text) && /down@example\.com/.test(e.text))));
 });
 
 test('Fee flow 06.3 verify: a bad signature, another order or a wrong amount is never "paid"; a real capture is paid once, with one Purchase ({id}-pay, ₹299, paid_at, the buyer\'s own IP), one Odoo-free note path and the recovery job queued', async () => {
@@ -1948,6 +1948,104 @@ test('Fee flow 05 point 5 (4 Dec): a paid booking without step 3 gets a "Complet
   const cd = (await store.get('pay:' + c.lead_event_id)).detailsCode;
   await store.update('pay:' + c.lead_event_id, { booking: Object.assign({}, (await store.get('pay:' + c.lead_event_id)).booking, { cancelledAt: Date.now() }) });
   assert.strictEqual((await (await rawPost('/api/details/resume', { code: cd })).json()).active, false);
+});
+
+test('Fee flow 06 (4 Dec night) points 1 + 6: every payment that can\'t start is told to Shubhang per person (no 30-minute cap); "Try again" on the same visit\'s order never counts toward the IP limit', async () => {
+  reset();
+  rzpOrderDown = true;
+  await payOrder(step1({ email: 'lost1@example.com', name: 'Lost One', whatsapp_number: '9822233361' }));
+  await payOrder(step1({ email: 'lost2@example.com', name: 'Lost Two', whatsapp_number: '9822233362' }));
+  await lafter._idle();
+  const cant = sent.filter(e => e.subject === 'A payment could not start');
+  assert.strictEqual(cant.length, 2, 'both people named');
+  assert.ok(/Lost One/.test(cant[0].text) && /lost1@example\.com/.test(cant[0].text) && /9822233361/.test(cant[0].text));
+  assert.ok(/Lost Two/.test(cant[1].text));
+  rzpOrderDown = false;
+  reset();
+  const b = step1({ email: 'retry@example.com', whatsapp_number: '9822233363' });
+  for (let i = 0; i < 25; i++) assert.ok((await payOrder(b)).body.checkout, 'try ' + (i + 1));
+  assert.strictEqual(rzpOrders.length, 1);
+});
+
+test('Fee flow 06 (4 Dec night) point 2: a payment still "authorised" 10 minutes later (not captured) alerts Shubhang; one captured meanwhile does not', async () => {
+  reset();
+  const b = step1({ email: 'held@example.com', name: 'Held Payer', whatsapp_number: '9822233364' });
+  const o = await payOrder(b);
+  const p = capture(o.body.checkout.orderId, { status: 'authorized' });
+  assert.strictEqual((await verifyPay(b.lead_event_id, p)).status, 'pending');
+  await runQueue(() => sent.some(e => e.subject === 'A payment is held but not captured'));
+  const a = sent.find(e => e.subject === 'A payment is held but not captured');
+  assert.ok(a && /Held Payer/.test(a.text) && a.text.includes(p.id));
+  reset();
+  const c = step1({ email: 'held2@example.com', whatsapp_number: '9822233365' });
+  const oc = await payOrder(c);
+  const pc = capture(oc.body.checkout.orderId, { status: 'authorized' });
+  await verifyPay(c.lead_event_id, pc);
+  pc.status = 'captured';
+  await runQueue();
+  assert.ok(!sent.some(e => e.subject === 'A payment is held but not captured'));
+});
+
+test('Fee flow 06 (4 Dec night) point 3: Shubhang books a payer by hand in Cal.com: their unused payment (same email or number) is used for it, no "booked without paying" alert, no more "Pick your time" email', async () => {
+  reset();
+  const b = step1({ email: 'byhand@example.com', name: 'Hand Booked', whatsapp_number: '9822233366' });
+  await payNow(b);
+  await sendWebhook(webhookBody({ uid: 'bk-hand', metadata: {}, attendees: [{ name: 'Hand Booked', email: 'byhand@example.com', timeZone: 'Asia/Kolkata' }] }));
+  assert.ok(!sent.some(e => e.subject === 'A call was booked without paying'));
+  const rec = await store.get('pay:' + b.lead_event_id);
+  assert.strictEqual(rec.booking.uid, 'bk-hand');
+  const payments = require(path.join(tmp, 'lib', 'payments.js'));
+  assert.strictEqual(await payments.runRecovery(b.lead_event_id, 2), 'skipped:booked');
+  // by number (another email typed in Cal.com, the number in the notes)
+  reset();
+  const c = step1({ email: 'byhand2@example.com', whatsapp_number: '9822233367' });
+  await payNow(c);
+  await sendWebhook(webhookBody({ uid: 'bk-hand2', metadata: {}, attendees: [{ name: 'X', email: 'someone-else@example.com', timeZone: 'Asia/Kolkata' }], responses: { notes: { value: 'WhatsApp: +91 98222 33367' } } }));
+  assert.strictEqual((await store.get('pay:' + c.lead_event_id)).booking.uid, 'bk-hand2');
+  assert.ok(!sent.some(e => e.subject === 'A call was booked without paying'));
+  // nobody with a payment: still flagged
+  await sendWebhook(webhookBody({ uid: 'bk-free', metadata: {}, attendees: [{ name: 'Y', email: 'nopay@example.com', timeZone: 'Asia/Kolkata' }] }));
+  assert.ok(sent.some(e => e.subject === 'A call was booked without paying' && /bk-free/.test(e.text)));
+});
+
+test('Fee flow 06 (4 Dec night) points 4 + 5: a failed try never sets a paid visit back to "failed"; a no-show is matched by the WhatsApp number too', async () => {
+  reset();
+  const b = step1({ email: 'notfail@example.com', whatsapp_number: '9822233368' });
+  const { p } = await payNow(b);
+  const f = capture(p.order_id, { status: 'failed' });
+  await rzpHook({ event: 'payment.failed', payload: { payment: { entity: f } } });
+  assert.strictEqual((await store.get('pay:' + b.lead_event_id)).status, 'paid');
+  assert.strictEqual((await payStatus('lead_event_id=' + b.lead_event_id)).status, 'paid');
+  // a failure written in the gap before the capture's claim is put back to "paid"
+  const payments = require(path.join(tmp, 'lib', 'payments.js'));
+  const c = step1({ email: 'notfail2@example.com', whatsapp_number: '9822233369' });
+  const oc = await payOrder(c);
+  const pc = capture(oc.body.checkout.orderId);
+  const realUpdate = store.update;
+  let once = true;
+  store.update = async (k, v, ...r) => {
+    const out = await realUpdate(k, v, ...r);
+    if (once && v && v.status === 'failed') { once = false; await payments.markPaid(c.lead_event_id, pc, 'webhook'); }
+    return out;
+  };
+  try { await payments.recordFailure(c.lead_event_id, 'pay_FAILRACE01'); } finally { store.update = realUpdate; }
+  assert.strictEqual((await store.get('pay:' + c.lead_event_id)).status, 'paid');
+
+  // no-show by number: the Odoo lead has another email, the same number
+  reset();
+  const d = step1({ email: 'noshow@example.com', whatsapp_number: '9822233370' });
+  await payNow(d);
+  await rawPost('/api/submit-lead', slotFor({ lead_event_id: d.lead_event_id }));
+  const odoo = require(path.join(tmp, 'lib', 'odoo.js'));
+  const keep = { configured: odoo.configured, cached: odoo.cached, searchRead: odoo.searchRead, firstId: odoo.firstId };
+  process.env.ODOO_V2 = '1';
+  odoo.configured = () => true;
+  odoo.cached = async () => 5;
+  odoo.searchRead = async () => [{ id: 1, email_from: 'typo@exmaple.com', phone: '+91 98222 33370' }];
+  try {
+    assert.strictEqual(await payments.checkNoShows(), 'reentitled:1');
+  } finally { Object.assign(odoo, keep); delete process.env.ODOO_V2; }
+  assert.strictEqual((await store.get('pay:' + d.lead_event_id)).booking, null, 'can book once more');
 });
 
 test('Fee flow 10: the same number in another format is the same person: "already paid", no second order', async () => {
