@@ -119,9 +119,13 @@ A captured payment that can't be matched to a visit alerts Shubhang once ("Money
 
 GST invoice safety (Fee flow 11 review): the draft is posted only if its total is exactly the fee (APPLICATION_FEE_PAISE,
 ₹352.82), else it stays a draft and Shubhang is alerted. A draft made before step 3 is made again with the step-3
-company, GSTIN and state; once the invoice is sent, later step-3 details only alert Shubhang to re-issue it. A GSTIN
-already in Odoo is reused only with the same email or name (else a new partner). A TEST_EMAILS address paying for real
-on production gets no invoice, and Shubhang is alerted.
+company, GSTIN and state (only our own untouched draft is deleted; one edited by hand, or posted once and reset, is left
+and Shubhang is alerted); once the invoice is sent, later step-3 details only alert Shubhang to re-issue it. A partner
+is reused only when its email is the payer's (with a GSTIN: a company with that GSTIN; never a person, never by GSTIN
+or name alone), and the invoice is emailed only if its customer's email is the payer's. An invoice posted by hand (e.g.
+after a hold) is marked done and never emailed again. A refund while the invoice is being made stops the email, and the
+credit note follows (for the total refunded). A TEST_EMAILS address paying for real on production gets no invoice, and
+Shubhang is alerted.
 
 ---
 

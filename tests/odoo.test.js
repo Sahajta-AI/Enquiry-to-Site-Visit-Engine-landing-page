@@ -96,16 +96,16 @@ function fakeOdoo(model, method, a) {
   if (model === 'res.country') return [{ id: 104 }];
   if (model === 'account.move') {
     if (method === 'search_read') return moves.filter(m => a.domain.every(d => match(m, d))).map(m => Object.assign({}, m));
-    if (method === 'create') { const m = Object.assign({ id: ++seq, state: 'draft', payment_state: 'not_paid', name: '/', amount_total: moveTotal, create_date: new Date().toISOString().slice(0, 19).replace('T', ' ') }, a.vals_list[0]); moves.push(m); return [m.id]; }
+    if (method === 'create') { const now = new Date().toISOString().slice(0, 19).replace('T', ' '); const m = Object.assign({ id: ++seq, state: 'draft', payment_state: 'not_paid', name: '/', amount_total: moveTotal, posted_before: false, is_move_sent: false, create_date: now, write_date: now }, a.vals_list[0]); moves.push(m); return [m.id]; }
     if (method === 'unlink') { moves = moves.filter(m => !a.ids.includes(m.id)); return true; }
-    if (method === 'action_post') { a.ids.forEach(id => { const m = moves.find(x => x.id === id); m.state = 'posted'; m.name = (m.move_type === 'out_refund' ? 'RINV/' : 'INV/') + id; }); return true; }
+    if (method === 'action_post') { a.ids.forEach(id => { const m = moves.find(x => x.id === id); m.state = 'posted'; m.posted_before = true; m.name = (m.move_type === 'out_refund' ? 'RINV/' : 'INV/') + id; }); return true; }
   }
   if (['account.payment.register', 'account.move.send.wizard', 'account.move.reversal'].includes(model)) {
     if (method === 'create') { wizards.push({ id: ++seq, model, vals: a.vals_list[0], ctx: a.context }); return [seq]; }
     const w = wizards.find(x => x.id === a.ids[0]);
     const moveId = w.ctx.active_ids[0];
     if (method === 'action_create_payments') { moves.find(m => m.id === moveId).payment_state = 'paid'; payments.push(w.vals); return true; }
-    if (method === 'action_send_and_print') { invoiceEmails.push(moveId); return true; }
+    if (method === 'action_send_and_print') { invoiceEmails.push(moveId); moves.find(m => m.id === moveId).is_move_sent = true; return true; }
     if (method === 'refund_moves') { const orig = moves.find(m => m.id === moveId); moves.push({ id: ++seq, move_type: 'out_refund', reversed_entry_id: orig.id, state: 'draft', payment_state: 'not_paid', partner_id: orig.partner_id }); return true; }
   }
   if (model === 'crm.recurring.plan') return a.domain[0][2] === 'Monthly' ? [{ id: 1 }] : [];
@@ -1928,22 +1928,172 @@ test('Fee flow 11 review (3 Dec): step 3 after the 1-hour invoice went out alert
   } finally { delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }
 });
 
-test('Fee flow 11 review (3 Dec): a typed GSTIN that belongs to another Odoo customer never bills them (a new partner); the same GSTIN with the same email is reused; a contact from the lead gets its state and GST treatment', async () => {
+test('Fee flow 11 review (4 Dec): partners are reused only with the payer\'s email: a typed GSTIN + legal name of another customer makes a new partner; with a GSTIN the company is billed, never the lead\'s person contact; same GSTIN + same email is reused; a person contact (step 3 skipped) is completed', async () => {
   v2on();
   const inv = require(path.join(tmp, 'lib', 'odooinvoice.js'));
-  partners.push({ id: 900, active: true, name: 'Someone Else Pvt Ltd', email: 'accounts@someone.in', vat: '27AAPFU0939F1ZV', state_id: 600, l10n_in_gst_treatment: 'regular' });
-  const rec = (email, extra) => Object.assign({ name: 'Nikhil Joshi', email, company: { company: 'Joshi Homes', city: 'Pune', gstin: '27AAPFU0939F1ZV' } }, extra || {});
-  const stranger = await inv.billTo(rec('nikhil@joshi.in'));
-  assert.notStrictEqual(stranger.id, 900);
-  assert.deepStrictEqual(partners.find(x => x.id === 900).email, 'accounts@someone.in', 'the other customer is untouched');
-  const same = await inv.billTo(rec('Accounts@Someone.in'));
-  assert.strictEqual(same.id, 900, 'same GSTIN and same email: reused');
-  // a contact made from the lead (name + email, no state, no GST treatment): reused and completed
-  partners.push({ id: 901, active: true, name: 'Priya Nair', email: 'priya@example.in' });
+  partners.push({ id: 900, active: true, is_company: true, name: 'Someone Else Pvt Ltd', email: 'accounts@someone.in', vat: '27AAPFU0939F1ZV', state_id: 600, l10n_in_gst_treatment: 'regular' });
+  // both public: the GSTIN and the legal name, but another email -> a new partner, the real customer untouched
+  const spoof = await inv.billTo({ name: 'Nikhil Joshi', email: 'nikhil@joshi.in', company: { company: 'Someone Else Pvt Ltd', city: 'Pune', gstin: '27AAPFU0939F1ZV' } });
+  assert.notStrictEqual(spoof.id, 900);
+  assert.strictEqual(partners.find(x => x.id === spoof.id).email, 'nikhil@joshi.in', 'the invoice goes to the payer');
+  assert.deepStrictEqual(partners.find(x => x.id === 900), { id: 900, active: true, is_company: true, name: 'Someone Else Pvt Ltd', email: 'accounts@someone.in', vat: '27AAPFU0939F1ZV', state_id: 600, l10n_in_gst_treatment: 'regular' });
+  // same GSTIN and the same email: reused
+  assert.strictEqual((await inv.billTo({ name: 'A', email: 'Accounts@Someone.in', company: { company: 'Someone Else', city: 'Pune', gstin: '27AAPFU0939F1ZV' } })).id, 900);
+  // the lead's person contact has the payer's email: with a GSTIN, the company is billed, the person is not touched
+  partners.push({ id: 902, active: true, is_company: false, name: 'Ravi Kumar', email: 'ravi@kumar.in' });
+  const b2b = await inv.billTo({ name: 'Ravi Kumar', email: 'ravi@kumar.in', company: { company: 'Kumar Realty', city: 'Pune', gstin: '27AAPFU0939F1ZV' } });
+  assert.notStrictEqual(b2b.id, 902);
+  const co = partners.find(x => x.id === b2b.id);
+  assert.deepStrictEqual([co.name, co.is_company, co.vat, co.email], ['Kumar Realty', true, '27AAPFU0939F1ZV', 'ravi@kumar.in']);
+  assert.ok(!partners.find(x => x.id === 902).vat, 'no GSTIN written onto a person');
+  // step 3 skipped: the person contact (name + email) is reused and completed
+  partners.push({ id: 901, active: true, is_company: false, name: 'Priya Nair', email: 'priya@example.in' });
   const p = await inv.billTo({ name: 'Priya Nair', email: 'priya@example.in' });
   assert.strictEqual(p.id, 901);
   const c = partners.find(x => x.id === 901);
   assert.deepStrictEqual([c.state_id, c.l10n_in_gst_treatment, c.country_id], [593, 'consumer', 104]);
+});
+
+test('Fee flow 11 review (4 Dec): an invoice posted by hand after a hold is never emailed again; a second hold (draft made again, same wrong price) alerts again; a draft edited by hand is not deleted (alert); the email goes only to the payer', async () => {
+  v2on();
+  const inv = require(path.join(tmp, 'lib', 'odooinvoice.js'));
+  const tasks = require(path.join(tmp, 'lib', 'tasks.js'));
+  const seed = (id, pid, extra) => store.set('pay:' + id, Object.assign({ leadEventId: id, status: 'paid', paymentId: pid, orderId: 'o', paidAt: Date.now(), name: 'Dev Rao', email: 'dev@rao.in', phone: '9876500003', test: false }, extra || {}), { ttl: 3600 });
+  const company = { company: 'Rao Realty', role: 'Owner', city: 'Pune', gstin: '27AAPFU0939F1ZV', leads: '3,000+', problem: 'No-shows' };
+  const held = () => sent.filter(e => e.subject === 'A GST invoice was left in draft').length;
+  process.env.RAZORPAY_KEY_ID = 'rzp_live_x'; process.env.VERCEL_ENV = 'production';
+  try {
+    // 3. held, Shubhang fixes, posts, pays and sends it by hand: the job then marks it done, no second email
+    const a = crypto.randomUUID();
+    await seed(a, 'pay_HAND1');
+    moveTotal = 352.81;
+    assert.strictEqual(await inv.issue(a, '1 hour after paying'), 'held:amount');
+    const m = moves.find(x => x.ref === 'pay_HAND1');
+    Object.assign(m, { amount_total: 352.82, state: 'posted', posted_before: true, name: 'INV/H1', payment_state: 'paid', is_move_sent: true });
+    moveTotal = 352.82;
+    assert.strictEqual(await tasks.runJob({ kind: 'pay-invoice', payload: { key: a } }), 'exists:by-hand');
+    assert.strictEqual(invoiceEmails.length, 0, 'never emailed by us');
+    assert.strictEqual(payments.length, 0, 'no second payment');
+    assert.strictEqual(await inv.issue(a, 'step 3'), 'exists');
+
+    // 4. held, then step 3 makes the draft again with the same wrong price: alerted again
+    const b = crypto.randomUUID();
+    await seed(b, 'pay_HOLD2');
+    moveTotal = 300;
+    assert.strictEqual(await inv.issue(b, '1 hour after paying'), 'held:amount');
+    const before = held();
+    await store.update('pay:' + b, { company });
+    assert.strictEqual(await inv.issue(b, 'step 3'), 'held:amount');
+    assert.strictEqual(held(), before + 1, 'the second hold is not silent');
+    moveTotal = 352.82;
+
+    // 5. a draft Shubhang edited by hand is not deleted when step 3 changes the details: alert, left as it is
+    const c = crypto.randomUUID();
+    await seed(c, 'pay_EDIT3');
+    moveTotal = 1;
+    assert.strictEqual(await inv.issue(c, '1 hour after paying'), 'held:amount');
+    const d3 = moves.find(x => x.ref === 'pay_EDIT3');
+    d3.write_date = '2099-01-01 00:00:00'; d3.amount_total = 352.82; // edited by hand
+    moveTotal = 352.82;
+    await store.update('pay:' + c, { company });
+    const heldBefore = held();
+    assert.strictEqual(await inv.issue(c, 'step 3'), 'held:draft');
+    assert.ok(moves.some(x => x.id === d3.id), 'not deleted');
+    assert.strictEqual(held(), heldBefore + 1, 'Shubhang is told');
+    // a draft posted once and reset is not deleted either
+    Object.assign(d3, { write_date: d3.create_date, posted_before: true });
+    await store.update('pay:' + c, { company: Object.assign({}, company, { city: 'Mumbai', company: 'Rao Realty 2' }) });
+    assert.strictEqual(await inv.issue(c, 'step 3'), 'held:draft');
+
+    // 1. the invoice's customer has another email (changed in Odoo): it is not sent, Shubhang is told
+    const e = crypto.randomUUID();
+    await seed(e, 'pay_MAIL4', { email: 'mail4@payer.in', name: 'Mail Four' });
+    const sentBefore = invoiceEmails.length;
+    moveTotal = 2;
+    assert.strictEqual(await inv.issue(e, '1 hour after paying'), 'held:amount');
+    const m4 = moves.find(x => x.ref === 'pay_MAIL4');
+    m4.amount_total = 352.82; moveTotal = 352.82;
+    partners.find(x => x.id === m4.partner_id).email = 'someone-else@x.in'; // changed in Odoo meanwhile
+    // still a draft: made again for a partner with the payer's email
+    const odooLib = require(path.join(tmp, 'lib', 'odoo.js'));
+    const realCall = odooLib.call;
+    let failSend = true;
+    odooLib.call = async (model, method, args, o) => {
+      if (model === 'account.move.send.wizard' && failSend) { failSend = false; throw new Error('mail server down'); }
+      return realCall(model, method, args, o);
+    };
+    try { assert.strictEqual(await inv.issue(e, '1 hour after paying'), 'failed'); } finally { odooLib.call = realCall; }
+    const m4b = moves.find(x => x.ref === 'pay_MAIL4');
+    assert.strictEqual(partners.find(x => x.id === m4b.partner_id).email, 'mail4@payer.in');
+    assert.strictEqual(m4b.state, 'posted');
+    // posted by us, the email failed, then the customer's email was changed in Odoo: not sent, Shubhang is told
+    partners.find(x => x.id === m4b.partner_id).email = 'someone-else@x.in';
+    assert.strictEqual(await inv.issue(e, '1 hour after paying'), 'held:email');
+    assert.strictEqual(invoiceEmails.length, sentBefore);
+    assert.ok(sent.some(x => x.subject === 'A GST invoice was not emailed'));
+    // when it is sent, Odoo is told to send it to the invoice's partner (the payer)
+    const f = crypto.randomUUID();
+    await seed(f, 'pay_MAIL5', { email: 'fresh@payer.in', name: 'Fresh Payer' });
+    assert.strictEqual(await inv.issue(f, '1 hour after paying'), 'issued');
+    const mf = moves.find(x => x.ref === 'pay_MAIL5');
+    const w = wizards.find(x => x.model === 'account.move.send.wizard' && x.ctx.active_ids[0] === mf.id);
+    assert.deepStrictEqual(w.vals.mail_partner_ids, [[6, 0, [mf.partner_id]]]);
+    assert.strictEqual(partners.find(x => x.id === mf.partner_id).email, 'fresh@payer.in');
+  } finally { delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; moveTotal = 352.82; }
+});
+
+test('Fee flow 11 review (4 Dec): a refund while the invoice is being made: never emailed, the credit note follows (retried while the invoice is in progress) for the TOTAL refunded; a run that finds the lock taken looks again later', async () => {
+  v2on();
+  const inv = require(path.join(tmp, 'lib', 'odooinvoice.js'));
+  const tasks = require(path.join(tmp, 'lib', 'tasks.js'));
+  const seed = (id, pid, extra) => store.set('pay:' + id, Object.assign({ leadEventId: id, status: 'paid', paymentId: pid, orderId: 'o', paidAt: Date.now(), name: 'Uma Iyer', email: 'uma@iyer.in', phone: '9876500004', test: false }, extra || {}), { ttl: 3600 });
+  process.env.RAZORPAY_KEY_ID = 'rzp_live_x'; process.env.VERCEL_ENV = 'production';
+  try {
+    // creditNote while issue() holds the lock: no invoice yet -> retry queued
+    const a = crypto.randomUUID();
+    await seed(a, 'pay_RF1');
+    await store.set('inv:pay_RF1', { id: a }, { ttl: 600 });
+    await store.update('pay:' + a, { status: 'refunded', refundId: 'rfnd_a', refundPaise: 35282 });
+    const q = queued.length;
+    assert.strictEqual(await inv.creditNote(a), 'retry');
+    assert.ok(queued.length > q);
+    await store.del('inv:pay_RF1');
+    // issue() for a refunded payment: never starts
+    assert.strictEqual(await inv.issue(a, '1 hour after paying'), 'skipped:not-paid');
+
+    // the refund lands between posting and the email: no email, and the credit note is made at once
+    const b = crypto.randomUUID();
+    await seed(b, 'pay_RF2');
+    const odooLib = require(path.join(tmp, 'lib', 'odoo.js'));
+    const realCall = odooLib.call;
+    odooLib.call = async (model, method, args, o) => {
+      const r = await realCall(model, method, args, o);
+      if (model === 'account.payment.register' && method === 'action_create_payments') await store.update('pay:' + b, { status: 'refunded', refundId: 'rfnd_b', refundPaise: 35282 });
+      return r;
+    };
+    try { assert.strictEqual(await inv.issue(b, '1 hour after paying'), 'refunded'); } finally { odooLib.call = realCall; }
+    const mb = moves.find(x => x.ref === 'pay_RF2');
+    assert.strictEqual(invoiceEmails.filter(x => x === mb.id).length, 0, 'no email for a refunded payment');
+    const cn = moves.find(x => x.move_type === 'out_refund' && x.reversed_entry_id === mb.id);
+    assert.ok(cn && cn.state === 'posted');
+
+    // 7. part refunds adding up to the fee: the credit note is for the total (₹352.82), not the last part
+    const c = crypto.randomUUID();
+    await seed(c, 'pay_RF3');
+    assert.strictEqual(await inv.issue(c, '1 hour after paying'), 'issued');
+    await store.update('pay:' + c, { status: 'refunded', refundId: 'rfnd_c2', refundPaise: 35282 });
+    const pBefore = payments.length;
+    assert.strictEqual(await tasks.runJob({ kind: 'pay-credit', payload: { key: c } }), 'credited');
+    assert.strictEqual(payments.slice(pBefore)[0].amount, 352.82);
+
+    // 8. the 1-hour job finds step 3 holding the lock: it looks again in 3 minutes
+    const d = crypto.randomUUID();
+    await seed(d, 'pay_RF4');
+    await store.set('inv:pay_RF4', { id: d }, { ttl: 600 });
+    const q2 = queued.length;
+    assert.strictEqual(await tasks.runJob({ kind: 'pay-invoice', payload: { key: d } }), 'claimed');
+    assert.ok(queued.length > q2, 'queued again');
+  } finally { delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }
 });
 
 test('Fee flow 11 review (3 Dec): a TEST_EMAILS address paying real money on production with the live key alerts Shubhang (no GST invoice for it); never off production or with a test key', async () => {
