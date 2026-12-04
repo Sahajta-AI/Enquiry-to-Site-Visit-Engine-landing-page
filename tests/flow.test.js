@@ -1394,14 +1394,20 @@ const rzpHook = (body, eventId, secret) => {
 const payStatus = async (q) => (await realFetch(base + '/api/pay/status?' + q)).json();
 const slotFor = (over) => Object.assign({ slotDate: day(), slotTime: '11:00 AM', bookedSlot: 'x', timezone: 'Asia/Kolkata', schedule_event_id: crypto.randomUUID() }, over || {});
 
-test('Fee flow 06.1 order: bots, no tick, bad details and other sites are refused (no order); a good step 1 makes one ₹299 order, never sends the email to Razorpay, and InitiateCheckout goes with {id}-checkout', async () => {
+test('Fee flow 06.1 order: no tick, bad details and other sites are refused (no order); no bot check before payment (Shubhang, 4 Dec); a good step 1 makes one ₹299 order, never sends the email to Razorpay, and InitiateCheckout goes with {id}-checkout', async () => {
   reset();
-  for (const over of [{ hp_note: 'x' }, { form_ms: 1200 }, { consent: false }, { consent: 'yes' }, { email: 'bad' }, { whatsapp_number: '123' }, { name: 'A' }, { lead_event_id: 'nope' }]) {
+  for (const over of [{ consent: false }, { consent: 'yes' }, { email: 'bad' }, { whatsapp_number: '123' }, { name: 'A' }, { lead_event_id: 'nope' }]) {
     const r = await payOrder(step1(over));
     assert.ok(r.status === 400, JSON.stringify(over));
   }
   assert.strictEqual((await payOrder(step1(), { Origin: 'https://evil.example' })).status, 403);
   assert.strictEqual(rzpOrders.length, 0);
+  // a filled trap field or a fast form (autofill) no longer stops a payment
+  for (const over of [{ hp_note: 'x', email: 'fast1@example.com', whatsapp_number: '9822233301' }, { form_ms: 1200, email: 'fast2@example.com', whatsapp_number: '9822233302' }]) {
+    assert.strictEqual((await payOrder(step1(over))).status, 200, JSON.stringify(over));
+  }
+  rzpOrders.length = 0;
+  reset();
 
   const b = step1();
   const r = await payOrder(b);
@@ -1555,35 +1561,39 @@ test('Fee flow 06.4 status: a captured payment nobody reported (UPI return, clos
   assert.strictEqual((await payStatus('pay_s=' + cb3.headers.get('location').split('pay_s=')[1])).status, 'failed');
 });
 
-test('Fee flow 06.1 + 06.5 (fix 3 Dec): an unused payment never carries over by email or WhatsApp number (no booking under the payer\'s name, no "this email paid"); it books from its own visit or its /?p= link; a second payment by the same person alerts Shubhang; an upcoming call means no payment at all', async () => {
+test('Fee flow 05.3 (Shubhang, 4 Dec): the same person (email OR WhatsApp number) with an unused payment never pays twice: no order, "You\'ve already paid", and the "Pick your time" link goes at once to the email the payment was made with (at most once in 10 minutes); that visit still can\'t book with it; the payer\'s own visit books', async () => {
   reset();
   const b = step1();
   await payNow(b);
-  // a new visit with the payer's number (or email): a normal checkout, nothing says they paid, and it can't book
-  for (const v2 of [step1({ email: 'other-address@example.com' }), step1({ whatsapp_number: '9822299999' })]) {
-    const r = await payOrder(v2);
-    assert.strictEqual(r.body.paid, false);
-    assert.ok(r.body.checkout && !('carried' in r.body));
-    assert.strictEqual((await payStatus('lead_event_id=' + v2.lead_event_id)).status, 'created');
-    assert.strictEqual((await rawPost('/api/submit-lead', slotFor({ lead_event_id: v2.lead_event_id }))).status, 402);
-  }
-  assert.strictEqual(calBookingPosts.length, 0, 'nobody booked with the payer\'s payment');
-  assert.strictEqual(rzpOrders.length, 3);
-  // the payer's own visit still books
-  const booked = await (await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id }))).json();
+  await lafter._idle();
+  sent.length = 0;
+  // another visit / device with the payer's number but another email: no order, the link goes to the PAYER's email
+  const v2 = step1({ email: 'other-address@example.com' });
+  const r1 = await payOrder(v2);
+  assert.strictEqual(r1.status, 409);
+  assert.deepStrictEqual(r1.body, { ok: false, code: 'already-paid', error: 'You’ve already paid. We’ve just emailed you a link to pick your time.' });
+  assert.strictEqual(rzpOrders.length, 1, 'no second order');
+  await lafter._idle();
+  const links = sent.filter(e => e.subject === 'Got your ₹299 + GST. Next: pick a time');
+  assert.strictEqual(links.length, 1);
+  assert.strictEqual(links[0].to, 'pay@example.com', 'only the payer\'s own email');
+  assert.ok(!sent.some(e => e.to === 'other-address@example.com'));
+  const code = links[0].text.match(/\?p=([A-Za-z0-9_-]{22})/)[1];
+  // the same email again a minute later: still no order, no second email within 10 minutes
+  assert.strictEqual((await payOrder(step1({ whatsapp_number: '9822299999' }))).body.code, 'already-paid');
+  await lafter._idle();
+  assert.strictEqual(sent.filter(e => e.subject === 'Got your ₹299 + GST. Next: pick a time').length, 1);
+  // the other visit can't book with it
+  assert.strictEqual((await rawPost('/api/submit-lead', slotFor({ lead_event_id: v2.lead_event_id }))).status, 402);
+  assert.strictEqual(calBookingPosts.length, 0);
+  // the link books (that's how another device gets to step 2)
+  assert.deepStrictEqual(await (await rawPost('/api/pay/resume', { code })).json(), { ok: true, firstName: 'Pay' });
+  const booked = await (await rawPost('/api/submit-lead', slotFor({ pay_code: code }))).json();
   assert.strictEqual(booked.success, true);
   assert.strictEqual(calBookingPosts[0].responses.email, 'pay@example.com');
   assert.strictEqual((await payStatus('lead_event_id=' + b.lead_event_id)).booked, true);
-
-  // the same person pays again in a new visit before booking: both count, Shubhang is told (refund one if needed)
-  reset();
-  const a1 = step1({ email: 'again@example.com', whatsapp_number: '9822233390' });
-  await payNow(a1);
-  const a2 = step1({ email: 'again@example.com', whatsapp_number: '9822233390' });
-  await payNow(a2);
-  await lafter._idle();
-  assert.strictEqual(sent.filter(e => e.subject === 'They may have paid twice').length, 1);
-  assert.strictEqual((await payStatus('lead_event_id=' + a2.lead_event_id)).status, 'paid');
+  // used: a new step 1 by the same person is a normal payment again (a new call)
+  assert.ok((await payOrder(step1({ lead_event_id: crypto.randomUUID() }))).body.checkout);
 
   // someone with an upcoming call: "already booked", no order
   reset();
@@ -1773,16 +1783,56 @@ test('Fee flow 10: WhatsApp numbers compare as E.164 digits; the GSTIN check dig
     assert.strictEqual(pay.validateCompany(Object.assign({}, ok, { [k]: v })).ok, false, k);
 });
 
-test('Fee flow 10: the same number in another format is still the same person (the "paid twice" alert), but nothing carries over', async () => {
+test('Fee flow 05.4 + 05.5 + 05.9 (Shubhang, 4 Dec): status says whether the order has a payment (none / failed / pending) so a closed checkout is never called a failure while UPI is still going; "Try again" and a failure report always ask Razorpay first (an order that is already paid goes to step 2); the "Pick your time" email is due 5 minutes after paying', async () => {
+  reset();
+  const b = step1({ email: 'upi5@example.com', whatsapp_number: '9822233395' });
+  const o = await payOrder(b);
+  const orderId = o.body.checkout.orderId;
+  // checkout closed with nothing tried: no payment on the order
+  assert.strictEqual((await payStatus('lead_event_id=' + b.lead_event_id)).attempt, 'none');
+  // a UPI payment still going on in the app (Razorpay: created): pending, never "failed"
+  const upi = capture(orderId, { status: 'created' });
+  await new Promise(r => setTimeout(r, 3100)); // one look every 3 s
+  const st = await payStatus('lead_event_id=' + b.lead_event_id);
+  assert.deepStrictEqual([st.status, st.attempt], ['pending', 'pending']);
+  // only a failed try: failed
+  upi.status = 'failed';
+  await new Promise(r => setTimeout(r, 3100));
+  assert.strictEqual((await payStatus('lead_event_id=' + b.lead_event_id)).attempt, 'failed');
+  // the money went through after all, then "Try again" at once (inside the 3-second window): paid, no second checkout
+  await payStatus('lead_event_id=' + b.lead_event_id);
+  capture(orderId);
+  const again = await payOrder(b);
+  assert.deepStrictEqual(again.body, { ok: true, paid: true });
+  assert.strictEqual(rzpOrders.length, 1);
+
+  // "Order already paid" inside Razorpay's window: the failure report finds the order paid -> step 2
+  reset();
+  const c = step1({ email: 'dup5@example.com', whatsapp_number: '9822233396' });
+  const oc = await payOrder(c);
+  await payStatus('lead_event_id=' + c.lead_event_id); // a look just now (the 3-second window)
+  capture(oc.body.checkout.orderId);
+  const rep = await (await rawPost('/api/pay/failed', { lead_event_id: c.lead_event_id, payment_id: '' })).json();
+  assert.strictEqual(rep.status, 'paid');
+
+  // the "Pick your time" email: queued for 5 minutes after paying
+  reset();
+  const d = step1({ email: 'five5@example.com', whatsapp_number: '9822233397' });
+  const t0 = Date.now();
+  await payNow(d);
+  await lafter._idle();
+  const due = published.map(p => p.notBefore * 1000).filter(x => x > t0 + 4 * 60000 && x < t0 + 6 * 60000 + 5000);
+  assert.ok(due.length >= 1, 'a job about 5 minutes after paying');
+  assert.ok(!published.some(p => Math.abs(p.notBefore * 1000 - (t0 + 30 * 60000)) < 60000), 'nothing at 30 minutes');
+});
+
+test('Fee flow 10: the same number in another format is the same person: "already paid", no second order', async () => {
   reset();
   const b = step1({ email: 'fmt1@example.com', whatsapp_number: '9822200011' });
   await payNow(b);
-  const b2 = step1({ email: 'fmt2@example.com', whatsapp_number: '+919822200011' });
-  const r = await payOrder(b2);
-  assert.strictEqual(r.body.paid, false);
-  await payNow(b2);
-  await lafter._idle();
-  assert.strictEqual(sent.filter(e => e.subject === 'They may have paid twice').length, 1);
+  const r = await payOrder(step1({ email: 'fmt2@example.com', whatsapp_number: '+919822200011' }));
+  assert.strictEqual(r.body.code, 'already-paid');
+  assert.strictEqual(rzpOrders.length, 1);
 });
 
 test('Fee flow 06 fix (3 Dec): two /api/pay/order calls for one visit at the same moment make ONE order; a payment on an older order of the visit still counts; one that can\'t be matched alerts once instead of failing the webhook forever', async () => {

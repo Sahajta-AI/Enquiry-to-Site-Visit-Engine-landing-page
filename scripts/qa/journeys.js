@@ -15,6 +15,7 @@ const get = async (p) => (await fetch(BASE + p)).json();
 // yet captured), silent (paid, but the tab is closed before the page hears back)
 const RZP_STUB = `window.Razorpay=function(o){var h={};this.on=function(e,f){h[e]=f};this.open=function(){window.__rzpOpts=o;var m=window.__qaMode||'ok';
 if(m==='cancel'){setTimeout(function(){o.modal.ondismiss()},300);return}
+if(m==='away'||m==='dismisspending'){fetch('/__fake/pay?mode=pending&order='+o.order_id).then(function(){if(m==='dismisspending')setTimeout(function(){o.modal.ondismiss()},300)});return}
 fetch('/__fake/pay?mode='+(m==='silent'?'ok':m)+'&order='+o.order_id).then(function(r){return r.json()}).then(function(r){window.__lastPay=r;
 if(m==='fail'){h['payment.failed']&&h['payment.failed']({error:{metadata:{payment_id:r.razorpay_payment_id}}});setTimeout(function(){o.modal.ondismiss()},300)}
 else if(m!=='silent'){setTimeout(function(){o.handler(r)},300)}})}};`;
@@ -22,8 +23,8 @@ else if(m!=='silent'){setTimeout(function(){o.handler(r)},300)}})}};`;
 let bws; let bid = 0; const bpend = {};
 const bsend = (method, params) => new Promise(r => { const i = ++bid; bpend[i] = r; bws.send(JSON.stringify({ id: i, method, params })); });
 
-async function newPage(W, H, ua) {
-  const { result: { browserContextId } } = await bsend('Target.createBrowserContext', {});
+async function newPage(W, H, ua, sameAs) {
+  const browserContextId = sameAs ? sameAs.browserContextId : (await bsend('Target.createBrowserContext', {})).result.browserContextId;
   const { result: { targetId } } = await bsend('Target.createTarget', { url: 'about:blank', browserContextId });
   const list = await (await fetch('http://127.0.0.1:9340/json/list')).json();
   const ws = new WebSocket(list.find(t => t.id === targetId).webSocketDebuggerUrl);
@@ -47,8 +48,8 @@ async function newPage(W, H, ua) {
   const waitFor = async (expr, ms) => { const end = Date.now() + (ms || 8000); while (Date.now() < end) { if (await ev(expr)) return true; await sleep(200); } return false; };
   const go = async (path) => { await send('Page.navigate', { url: BASE + path }); await sleep(2200); };
   const shot = async (name) => { const r = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(`${OUT}/${name}.png`, Buffer.from(r.result.data, 'base64')); };
-  const close = async () => { ws.close(); await bsend('Target.closeTarget', { targetId }); await bsend('Target.disposeBrowserContext', { browserContextId }); };
-  return { send, ev, waitFor, go, shot, close, errors, targetId };
+  const close = async () => { ws.close(); await bsend('Target.closeTarget', { targetId }); if (!sameAs) await bsend('Target.disposeBrowserContext', { browserContextId }).catch(() => {}); };
+  return { send, ev, waitFor, go, shot, close, errors, targetId, browserContextId };
 }
 
 const step = (p) => p.ev(`(document.querySelector('.wizard-step.active')||{}).id`);
@@ -204,25 +205,75 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     check(S, 'recovery email "Got your ₹299 + GST. Next: pick a time", then "Your call still needs a time"', mail.length >= 1 && mail[0].subject === 'Got your ₹299 + GST. Next: pick a time' && (!mail[1] || mail[1].subject === 'Your call still needs a time'), mail);
   }
 
-  // G. Two tabs / a paid person comes back: no second charge
+  // G. A paid person comes back (Shubhang, 4 Dec): same browser -> step 2; another device (same email or number) ->
+  // "You've already paid", the "Pick your time" link by email to the payer, never a second order or charge
   {
-    const S = 'G two tabs, no second charge'; const t1 = await newPage(1366, 768);
+    const S = 'G paid person comes back, no second charge'; const t1 = await newPage(1366, 768);
     await t1.go('/'); await fillStep1(t1, 'twotabs.qa@skyline.in', '9876500008'); await pay(t1, 'ok');
     await t1.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000);
     const orders = (await get('/__fake/state')).orders;
-    const t2 = await newPage(1366, 768);
-    await t2.go('/'); await fillStep1(t2, 'twotabs.qa@skyline.in', '9876500008'); await pay(t2, 'ok');
-    check(S, 'second tab (same email) goes straight to step 2', await t2.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000), await step(t2));
-    check(S, 'no second Razorpay order', (await get('/__fake/state')).orders === orders);
+    const tab = await newPage(1366, 768, null, t1); // another tab of the same browser
+    await tab.go('/'); await tab.ev(`document.querySelector('.js-open-modal').click()`);
+    check(S, 'another tab of the same browser opens at step 2 (no Pay button)', await tab.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 8000), await step(tab));
+    const mailBefore = (await get('/__fake/state')).mail.length;
+    const t2 = await newPage(1366, 768); // another device, same email
+    await t2.go('/'); await fillStep1(t2, 'twotabs.qa@skyline.in', '9876500018'); await pay(t2, 'ok');
+    check(S, 'another device, same email: "You’ve already paid. We’ve just emailed you a link to pick your time."', await t2.waitFor(`/You’ve already paid\. We’ve just emailed you a link to pick your time\./.test(document.getElementById('pay-error').textContent)`, 8000), await t2.ev(`document.getElementById('pay-error').textContent`));
+    await sleep(800);
+    const st = await get('/__fake/state');
+    check(S, 'the link went to the payer’s email', st.mail.slice(mailBefore).some(m => m.to === 'twotabs.qa@skyline.in' && /Next: pick a time/.test(m.subject)), st.mail.slice(mailBefore));
     const t3 = await newPage(390, 844); // same WhatsApp number, another email
-    await t3.go('/'); await fillStep1(t3, 'other.qa@skyline.in', '+91 98765 00008'.replace(/\D/g, '').slice(-10)); await pay(t3, 'ok');
-    check(S, 'same WhatsApp number, other email: no second charge either', await t3.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000) && (await get('/__fake/state')).orders === orders);
+    await t3.go('/'); await fillStep1(t3, 'other.qa@skyline.in', '9876500008'); await pay(t3, 'ok');
+    check(S, 'same WhatsApp number, other email: "already paid" too', await t3.waitFor(`/already paid/.test(document.getElementById('pay-error').textContent)`, 8000));
+    check(S, 'no second Razorpay order', (await get('/__fake/state')).orders === orders, (await get('/__fake/state')).orders - orders);
     await bookFirst(t1);
     await t1.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000);
-    await bookFirst(t2); await sleep(2500);
     const bookings = (await get('/__fake/state')).bookings.filter(b => b.email === 'twotabs.qa@skyline.in');
-    check(S, 'the payment books once (second tab refused)', bookings.length === 1, bookings.length);
-    for (const t of [t1, t2, t3]) await t.close();
+    check(S, 'the payment books once', bookings.length === 1, bookings.length);
+    for (const t of [tab, t1, t2, t3]) await t.close();
+  }
+
+  // G2. The UPI app returns as a new tab (empty sessionStorage), and a reload on "Confirming your payment" (how
+  // Shubhang paid twice on his phone): both come back to the confirming screen, then step 2; never step 1
+  {
+    const S = 'G2 UPI return in a new tab / reload'; const p = await newPage(390, 844);
+    await p.go('/'); await fillStep1(p, 'upiaway.qa@skyline.in', '9876500028');
+    await pay(p, 'away'); await sleep(1200);
+    const order = await p.ev(`__rzpOpts.order_id`);
+    const back = await newPage(390, 844, null, p); // the UPI app opens the site again in a new tab
+    await back.go('/');
+    check(S, 'new tab after the UPI app: "Confirming your payment", not step 1', await back.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-paying'`, 8000), await step(back));
+    await back.go('/'); // a reload on the confirming screen
+    check(S, 'reload on "Confirming your payment": the same screen again', await back.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-paying'`, 8000), await step(back));
+    await get('/__fake/capture?order=' + order);
+    check(S, 'captured -> step 2 by itself', await back.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 20000), await step(back));
+    await back.close(); await p.close();
+  }
+
+  // G3. Razorpay's window closed while a UPI payment is still going: "Checking your payment…", never "no money was
+  // taken" straight away; captured -> step 2
+  {
+    const S = 'G3 checkout closed during UPI'; const p = await newPage(390, 844);
+    await p.go('/'); await fillStep1(p, 'upiclose.qa@skyline.in', '9876500038');
+    await pay(p, 'dismisspending');
+    check(S, '"Checking your payment…" after the window closed', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-paying' && /Checking your payment/.test(document.querySelector('#wizard-step-paying .paying-title').textContent)`, 8000), await step(p));
+    await sleep(4000);
+    check(S, 'no "payment didn’t go through" while UPI is pending', (await step(p)) === 'wizard-step-paying' && await p.ev(`document.getElementById('pay-failed').hidden`));
+    await get('/__fake/capture?order=' + await p.ev(`__rzpOpts.order_id`));
+    check(S, 'captured -> step 2', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 20000), await step(p));
+    await p.close();
+  }
+
+  // G4. Double tap on Pay: the button is off at the first tap, one order only
+  {
+    const S = 'G4 double tap on Pay'; const p = await newPage(390, 844);
+    await p.go('/'); await fillStep1(p, 'doubletap.qa@skyline.in', '9876500048');
+    const before = (await get('/__fake/state')).orders;
+    await p.ev(`window.__qaMode='ok'; const b=document.getElementById('btn-pay'); b.click(); b.click(); document.getElementById('intake-contact-form').requestSubmit(); true`);
+    check(S, 'the button is off straight away', await p.ev(`document.getElementById('btn-pay').disabled`));
+    await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000);
+    check(S, 'one Razorpay order for three taps', (await get('/__fake/state')).orders - before === 1, (await get('/__fake/state')).orders - before);
+    await p.close();
   }
 
   // H. The time is taken between paying and booking

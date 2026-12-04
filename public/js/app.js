@@ -36,6 +36,25 @@ document.addEventListener('DOMContentLoaded', () => {
     del: (k) => { try { sessionStorage.removeItem(k); } catch (e) {} }
   };
 
+  // Fee flow 05 point 1 (Shubhang, 4 Dec): the visit id and the "paying" flag are also kept in localStorage for 24 hours.
+  // A UPI app often returns as a reloaded or new tab with an empty sessionStorage: the payment must still be found.
+  // Only these two values (an id and a flag) go there, never a name, email or number.
+  const KEEP_MS = 24 * 3600 * 1000;
+  const keep = {
+    get: (k) => {
+      const v = ss.get(k);
+      if (v) return v;
+      try {
+        const o = JSON.parse(localStorage.getItem(k) || 'null');
+        if (o && o.exp > Date.now() && o.v) { ss.set(k, o.v); return o.v; }
+        if (o) localStorage.removeItem(k);
+      } catch (e) {}
+      return '';
+    },
+    set: (k, v) => { ss.set(k, v); try { localStorage.setItem(k, JSON.stringify({ v, exp: Date.now() + KEEP_MS })); } catch (e) {} },
+    del: (k) => { ss.del(k); try { localStorage.removeItem(k); } catch (e) {} }
+  };
+
   function newId() {
     try { if (crypto.randomUUID) return crypto.randomUUID(); } catch (err) {}
     try {
@@ -153,6 +172,7 @@ document.addEventListener('DOMContentLoaded', () => {
     document.body.classList.add('modal-open');
     goToStep(wizardState.paid && wizardState.step === '1' ? '2' : wizardState.step);
     if (modalCloseBtn) modalCloseBtn.focus({ preventScroll: true });
+    checkPayment(); // Fee flow 05 point 2: paid elsewhere (a UPI app, another tab) -> step 2
   }
 
   function closeModal() {
@@ -188,6 +208,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function goToStep(step) {
     step = String(step);
     if (step === '2' && !wizardState.paid && !resume) step = '1'; // no time step without a payment
+    if (step === '1' && wizardState.paid && !resume) step = '2'; // and never step 1's Pay button again once paid (point 11)
     wizardState.step = step;
     const box = document.querySelector('#intake-modal .modal-container');
     if (box) box.classList.toggle('is-time-step', step === '2');
@@ -276,12 +297,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // "Pay ₹299 + GST and pick a time" stays off until the details are valid and the box is ticked
   let paying = false;
+  let submitBusy = false; // Fee flow 05 point 7: from the first tap until step 1 is done
   // From an unpaid follow-up's link (/?u=): the details are already saved on the server; only the tick box is asked
   let followCode = '';
   function updatePayButton() {
     if (!payBtn) return;
     const ok = (followCode || (validators.name() && validators.email() && validators.whatsapp())) && consentInput.checked;
-    payBtn.disabled = !ok || paying;
+    payBtn.disabled = !ok || paying || submitBusy;
   }
 
   function setPhoneMode(international) {
@@ -369,6 +391,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const { res, data } = await api('/api/pay/order', Object.assign(step1Body(), { consent: true, follow_code: followCode }), 15000);
     if (data && data.ok && data.paid) { setPaying(false); onPaid({ carried: !!data.carried }); return; }
     if (data && data.code === 'already-booked') { setPaying(false); showAlreadyBookedOnStep1(data); return; }
+    if (data && data.code === 'already-paid') { setPaying(false); showPayError(data.error || msg('msgAlreadyPaid')); return; }
     if (!res || !data || !data.ok || !data.checkout) { setPaying(false); showPayError(msg('msgPayError')); return; }
     wizardState.payTest = !!data.test;
     if (!firedOnce.InitiateCheckout) {
@@ -519,13 +542,22 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function ensureLeadId() {
     if (wizardState.lead_event_id) return;
-    const kept = ss.get('sv_lead_event_id');
+    const kept = keep.get('sv_lead_event_id');
     wizardState.lead_event_id = /^[0-9a-f-]{36}$/i.test(kept) ? kept : newId();
-    ss.set('sv_lead_event_id', wizardState.lead_event_id);
+    keep.set('sv_lead_event_id', wizardState.lead_event_id);
   }
 
-  // "Pay ₹299 + GST and pick a time": the email check, /api/lead, then /api/pay/order, then Razorpay
+  // "Pay ₹299 + GST and pick a time": the email check, /api/lead, then /api/pay/order, then Razorpay.
+  // Fee flow 05 point 7: the button goes off at the first tap (before the email check), so two taps can never send two
+  // /api/lead or /api/pay/order calls; the server's per-visit lock is the second guard.
   async function submitStep1() {
+    if (submitBusy || checkingEmail || paying) return;
+    submitBusy = true;
+    if (payBtn) payBtn.disabled = true;
+    try { await submitStep1Now(); } finally { submitBusy = false; updatePayButton(); }
+  }
+
+  async function submitStep1Now() {
     if (checkingEmail || paying) return;
     if (followCode) { await submitFollowUp(); return; }
     const order = ['name', 'email', 'whatsapp'];
@@ -568,6 +600,7 @@ document.addEventListener('DOMContentLoaded', () => {
       showAlreadyBookedOnStep1(data);
       return;
     }
+    if (data && data.code === 'already-paid') { setPaying(false); showPayError(data.error || msg('msgAlreadyPaid')); return; }
     if (!res || !data || !data.ok || !data.checkout) {
       setPaying(false);
       showPayError(res && res.status === 429 ? 'Too many tries. Please wait a few minutes, or WhatsApp us.' : msg('msgPayError'));
@@ -609,6 +642,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     let reportedFailure = false;
     let succeeded = false;
+    closingOurselves = false;
     const options = {
       key: c.key,
       order_id: c.orderId,
@@ -620,15 +654,17 @@ document.addEventListener('DOMContentLoaded', () => {
       prefill: { name: c.name, email: c.email || '', contact: c.contact },
       readonly: { email: !!c.email, contact: true },
       theme: { color: '#0B422A' },
-      handler: (r) => { succeeded = true; onCheckoutSuccess(r); },
+      handler: (r) => { succeeded = true; checkoutOpen = false; onCheckoutSuccess(r); },
       modal: {
         ondismiss: () => {
+          checkoutOpen = false;
           setPaying(false);
-          if (succeeded) return;
-          ss.del('sv_paying');
-          // Closed without paying (or after a failed try): one PaymentFailed for a close with no failed try
-          if (!reportedFailure) reportFailure('');
-          showPayFailed();
+          if (succeeded || closingOurselves) return;
+          // Fee flow 05 point 4: a UPI payment can still be completing in the app. Never "no money was taken" straight
+          // away: "Checking your payment…" while we ask the server (up to 60 s). Only a failed payment, or no payment
+          // on the order at all, shows the failure (with one PaymentFailed if no failed try was counted yet).
+          dismissNeedsReport = !reportedFailure;
+          startPolling('check');
         }
       }
     };
@@ -636,14 +672,16 @@ document.addEventListener('DOMContentLoaded', () => {
       options.redirect = true;
       options.callback_url = c.callbackUrl;
     }
-    ss.set('sv_paying', '1');
+    keep.set('sv_paying', '1');
     let rzp;
     try { rzp = new window.Razorpay(options); } catch (err) {
       setPaying(false);
-      ss.del('sv_paying');
+      keep.del('sv_paying');
       showPayError(msg('msgPayError'));
       return;
     }
+    activeRzp = rzp;
+    checkoutOpen = true;
     rzp.on('payment.failed', (r) => {
       // Razorpay keeps its window open to try again; the failure is counted now (one PaymentFailed per payment)
       reportedFailure = true;
@@ -653,9 +691,22 @@ document.addEventListener('DOMContentLoaded', () => {
     rzp.open();
   }
 
+  // Our own close of Razorpay's window (the order turned out paid): not a dismiss
+  let activeRzp = null;
+  let checkoutOpen = false;
+  let closingOurselves = false;
+  let dismissNeedsReport = false;
+  function closeCheckout() {
+    if (!checkoutOpen || !activeRzp) return;
+    closingOurselves = true;
+    checkoutOpen = false;
+    try { activeRzp.close(); } catch (e) {}
+  }
+
   async function reportFailure(paymentId) {
     const { data } = await api('/api/pay/failed', { lead_event_id: wizardState.lead_event_id, payment_id: paymentId || '' }, 8000);
-    if (data && data.status === 'paid') { onPaid({}); return; }
+    // Fee flow 05 point 5: "Order already paid" inside Razorpay's window -> close it and go to step 2
+    if (data && data.status === 'paid') { closeCheckout(); onPaid({}); return; }
     if (data && data.n) trackPay('PaymentFailed', {}, true, `${wizardState.lead_event_id}-fail-${data.n}`, wizardState.payTest);
   }
 
@@ -671,7 +722,7 @@ document.addEventListener('DOMContentLoaded', () => {
       order_id: r.razorpay_order_id, payment_id: r.razorpay_payment_id, signature: r.razorpay_signature
     }, 20000);
     if (data && data.status === 'paid') { onPaid({}); return; }
-    if (data && data.status === 'failed') { ss.del('sv_paying'); showPayFailed(); return; }
+    if (data && data.status === 'failed') { keep.del('sv_paying'); showPayFailed(); return; }
     startPolling();
   }
 
@@ -682,21 +733,42 @@ document.addEventListener('DOMContentLoaded', () => {
     if (note) note.hidden = on;
   }
 
-  function startPolling() {
+  // mode 'verify': after Razorpay's success (a payment exists). mode 'check': after Razorpay's window was closed, or the
+  // page came back while paying: the answer decides ("none" or "failed" = no money taken; "pending" = keep waiting).
+  let pollMode = 'verify';
+  function setPayingTitle(mode) {
+    const t = document.querySelector('#wizard-step-paying .paying-title');
+    if (t) t.textContent = mode === 'check' ? 'Checking your payment…' : 'Confirming your payment';
+  }
+  function startPolling(mode) {
+    pollMode = mode || 'verify';
+    setPayingTitle(pollMode);
+    showSlow(false);
     goToStep('paying');
     clearTimeout(pollTimer);
     pollUntil = Date.now() + 60000;
     poll();
   }
+  const isPolling = () => wizardState.step === 'paying';
+
+  function noMoneyTaken() {
+    clearTimeout(pollTimer);
+    pollTimer = 0;
+    keep.del('sv_paying');
+    if (dismissNeedsReport) { dismissNeedsReport = false; reportFailure(''); }
+    showPayFailed();
+  }
 
   async function poll() {
+    pollTimer = 0;
     const { data } = await api('/api/pay/status?lead_event_id=' + encodeURIComponent(wizardState.lead_event_id), undefined, 8000);
     if (data && data.status === 'paid') {
       if (data.booked) { onBookedElsewhere(); return; }
       onPaid({});
       return;
     }
-    if (data && data.status === 'failed' && Date.now() > pollUntil - 50000) { ss.del('sv_paying'); showPayFailed(); return; }
+    if (pollMode === 'check' && data && (data.attempt === 'none' || data.attempt === 'failed')) { noMoneyTaken(); return; }
+    if (pollMode === 'verify' && data && data.status === 'failed' && Date.now() > pollUntil - 50000) { keep.del('sv_paying'); showPayFailed(); return; }
     if (Date.now() > pollUntil) { showSlow(true); pollTimer = setTimeout(poll, 10000); return; } // still asking, slower
     pollTimer = setTimeout(poll, 2000);
   }
@@ -704,7 +776,10 @@ document.addEventListener('DOMContentLoaded', () => {
   // Paid (this visit's own payment): Purchase once, then step 2
   function onPaid(opts) {
     clearTimeout(pollTimer);
-    ss.del('sv_paying');
+    pollTimer = 0;
+    dismissNeedsReport = false;
+    closeCheckout();
+    keep.del('sv_paying');
     wizardState.paid = true;
     const id = wizardState.lead_event_id;
     if (!opts.carried && id && ss.get('sv_purchase') !== id) {
@@ -717,7 +792,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function onBookedElsewhere() {
     clearTimeout(pollTimer);
-    ss.del('sv_paying');
+    keep.del('sv_paying');
     wizardState.paid = true;
     wizardState.booked = true;
     window.location.assign('/thank-you');
@@ -1252,7 +1327,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function finishToThankYou() {
     endResume();
-    ss.del('sv_lead_event_id'); // after a booking, a new booking is a new visit
+    keep.del('sv_lead_event_id'); // after a booking, a new booking is a new visit
     ss.del('sv_step1');
     setTimeout(() => { window.location.assign('/thank-you'); }, 300); // the events leave the browser first
   }
@@ -1347,30 +1422,72 @@ document.addEventListener('DOMContentLoaded', () => {
     return true;
   }
 
-  // Back from Razorpay's redirect (/?pay_s=), or a reload after paying: the server's status decides the screen
+  // Fee flow 05 points 2 and 8 (Shubhang, 4 Dec): once someone has paid, every path brings them to step 2. The payment
+  // is checked every time the page comes back (load, a UPI app's return, another tab, a reload on "Confirming your
+  // payment") and every time the pop-up opens. paid -> step 2 (booked -> the thank-you page); a payment still going on
+  // -> "Confirming your payment" with polling; nothing on the order -> the paying flag is dropped quietly.
+  let checkingPayment = false;
+  let lastPaymentCheck = 0;
+  async function checkPayment() {
+    if (checkingPayment || resume || (wizardState.booked && wizardState.paid)) return;
+    const id = wizardState.lead_event_id || keep.get('sv_lead_event_id');
+    if (!/^[0-9a-f-]{36}$/i.test(id) || isPolling()) return;
+    if (Date.now() - lastPaymentCheck < 2000) return;
+    checkingPayment = true;
+    lastPaymentCheck = Date.now();
+    try {
+      const { data } = await api('/api/pay/status?lead_event_id=' + encodeURIComponent(id), undefined, 8000);
+      if (!data || !data.ok || data.status === 'none') return;
+      wizardState.lead_event_id = id;
+      const modalOpen = modalBackdrop.classList.contains('active');
+      const wasPaying = keep.get('sv_paying') === '1';
+      if (data.status === 'paid') {
+        wizardState.paid = true;
+        if (data.booked) {
+          wizardState.booked = true;
+          if (modalOpen || wasPaying) onBookedElsewhere();
+          return;
+        }
+        if (!modalOpen && (wasPaying || checkoutOpen)) openModal(null);
+        onPaid({});
+        return;
+      }
+      if (checkoutOpen || isPolling()) return; // Razorpay's window is still open: it reports itself
+      if (data.status === 'refunded') { keep.del('sv_paying'); return; }
+      const pending = data.status === 'pending' || data.attempt === 'pending';
+      if (!wasPaying && !pending) return;
+      if (data.attempt === 'none') { keep.del('sv_paying'); return; } // checkout was opened, nothing was paid
+      if (data.attempt === 'failed' && !pending) {
+        keep.del('sv_paying');
+        if (!modalOpen) openModal(null);
+        showPayFailed();
+        return;
+      }
+      if (!modalOpen) openModal(null);
+      startPolling('check'); // created / pending (or not known yet): "Confirming", asked again every 2 s
+    } finally {
+      checkingPayment = false;
+    }
+  }
+
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkPayment(); });
+  window.addEventListener('pageshow', () => checkPayment());
+  window.addEventListener('focus', () => checkPayment());
+
+  // Back from Razorpay's redirect (/?pay_s=), or a reload / new tab after paying: the server's status decides the screen
   async function tryPayReturn() {
     const code = ss.get('sv_pay_s');
     ss.del('sv_pay_s');
-    let id = ss.get('sv_lead_event_id');
-    const query = code ? 'pay_s=' + encodeURIComponent(code) : (/^[0-9a-f-]{36}$/i.test(id) ? 'lead_event_id=' + encodeURIComponent(id) : '');
-    if (!query) return;
-    const { data } = await api('/api/pay/status?' + query, undefined, 8000);
-    if (!data || !data.ok || data.status === 'none') return;
-    if (data.lead_event_id) { id = data.lead_event_id; ss.set('sv_lead_event_id', id); }
+    if (code) {
+      const { data } = await api('/api/pay/status?pay_s=' + encodeURIComponent(code), undefined, 8000);
+      if (data && data.lead_event_id) { keep.set('sv_lead_event_id', data.lead_event_id); keep.set('sv_paying', '1'); }
+    }
+    const id = keep.get('sv_lead_event_id');
+    if (!/^[0-9a-f-]{36}$/i.test(id)) return;
     wizardState.lead_event_id = id;
     restoreStep1();
-    const wasPaying = !!code || ss.get('sv_paying') === '1';
-    if (data.status === 'paid') {
-      if (data.booked) { wizardState.paid = true; wizardState.booked = true; return; } // reopening goes to the thank-you page
-      wizardState.paid = true;
-      wizardState.step = '2';
-      if (wasPaying) { openModal(null); onPaid({}); }
-      return;
-    }
-    if (!wasPaying) return;
-    if (data.status === 'failed') { openModal(null); showPayFailed(); ss.del('sv_paying'); return; }
-    openModal(null); // created or pending: confirming, as after the checkout (a UPI app can take a while)
-    startPolling();
+    lastPaymentCheck = 0;
+    await checkPayment();
   }
 
   // An unpaid follow-up's link (/?u=): the pop-up opens at step 1
@@ -1385,7 +1502,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!data || !data.ok) { openModal(null); return true; } // used or expired: the normal step 1
     followCode = code;
     wizardState.lead_event_id = data.lead_event_id;
-    ss.set('sv_lead_event_id', data.lead_event_id);
+    keep.set('sv_lead_event_id', data.lead_event_id);
     const form = document.getElementById('intake-contact-form');
     form.classList.add('is-follow-up');
     const hello = document.createElement('p');
@@ -1395,7 +1512,7 @@ document.addEventListener('DOMContentLoaded', () => {
     again.type = 'button';
     again.className = 'link-btn';
     again.textContent = 'Not you? Start again';
-    again.addEventListener('click', () => { followCode = ''; form.classList.remove('is-follow-up'); hello.remove(); again.remove(); wizardState.lead_event_id = ''; ss.del('sv_lead_event_id'); ensureLeadId(); updatePayButton(); });
+    again.addEventListener('click', () => { followCode = ''; form.classList.remove('is-follow-up'); hello.remove(); again.remove(); wizardState.lead_event_id = ''; keep.del('sv_lead_event_id'); ensureLeadId(); updatePayButton(); });
     form.prepend(again);
     form.prepend(hello);
     updatePayButton();
@@ -1410,7 +1527,7 @@ document.addEventListener('DOMContentLoaded', () => {
       wizardState.paid = false;
       wizardState.step = '1';
       wizardState.lead_event_id = '';
-      ss.del('sv_lead_event_id');
+      keep.del('sv_lead_event_id');
       delete firedOnce.Lead;
       delete firedOnce.InitiateCheckout;
       goToStep('1');

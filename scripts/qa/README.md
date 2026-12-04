@@ -7,8 +7,10 @@ Runs every booking journey in headless Chrome against a local copy of the site w
     node scripts/qa/journeys.js /tmp/qa-shots # prints PASS/FAIL per check, screenshots + results.json in the folder
 
 Journeys: desktop happy path (Pixel + server events, same IDs), phone with step 3 skipped, failed then paid,
-checkout closed, UPI pending, tab closed after paying (webhook + recovery email), two tabs / same number (no second
-charge, books once), time taken after paying, already booked before paying, reschedule limit, Facebook in-app
+checkout closed, UPI pending, tab closed after paying (webhook + recovery email), a paid person coming back (another
+tab -> step 2; another device, same email or number -> "already paid" + the link by email, no second order), a UPI
+app returning in a new tab and a reload on "Confirming your payment", Razorpay's window closed during UPI ("Checking
+your payment…"), a double tap on Pay (one order), time taken after paying, already booked before paying, reschedule limit, Facebook in-app
 browser (redirect mode), unpaid follow-up emails, an unpaid booking straight on Cal.com (alert).
 
 Needs Google Chrome at /Applications/Google Chrome.app (macOS) and Node 22+.

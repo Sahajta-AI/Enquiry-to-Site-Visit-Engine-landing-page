@@ -22,7 +22,7 @@ The flow, end to end:
    counted on our server.
 
 Not paid 15 minutes after step 1: four follow-up emails (+15 min, +8 h, +24 h, +48 h; stop on payment, booking,
-reply or bounce). Paid but no time picked: "Pick your time" emails at +30 min and +24 h. A real payment on Production
+reply or bounce). Paid but no time picked: "Pick your time" emails at +5 min and +24 h. A real payment on Production
 gets a posted GST invoice from Odoo (step 3's GSTIN and state; Karnataka when step 3 is skipped), and a refund gets a
 credit note.
 
@@ -109,9 +109,18 @@ Cal.com: make the Lead Conversion Clarity Call event **hidden**, so only our boo
 
 What the server keeps (90 days): `pay:{lead_event_id}` (the payment and the booking it made), `order:{order_id}`,
 `paidonce:{payment_id}` (whoever sets it sends Purchase, the Odoo note and the recovery email, once),
-`paidemail:` / `paidphone:` (who has an unused payment: stops the unpaid follow-up and flags a second payment by the
-same person; it never lets a new visit book: an unused payment books only from its own browser visit or its link),
+`paidemail:` / `paidphone:` (who has an unused payment: a new step 1 by the same email OR number gets no order, "You've
+already paid", and the "Pick your time" link at once by email to the payer; it never lets the new visit book; it also
+stops the unpaid follow-up),
 `paycode:` (the "Pick your time" link, 30 days), `payorderlock:` (one Razorpay order per visit, even from two tabs).
+
+Coming back after paying (Shubhang, 4 Dec: once someone has paid, every path brings them to step 2, and nobody pays
+twice): the browser keeps the visit id and a "paying" flag in localStorage for 24 hours as well as sessionStorage (a UPI
+app often returns as a reloaded or new tab), and asks /api/pay/status on load, on returning to the tab (visibility,
+pageshow, focus) and whenever the pop-up opens: paid -> step 2 (booked -> /thank-you); a payment still going on ->
+"Confirming your payment". Closing Razorpay's window never says "no money was taken" until Razorpay shows no payment
+or only a failed one on the order (status `attempt`: none / failed / pending); before checkout opens again the order
+is always checked with Razorpay. No bot check before payment. "Pick your time" emails at 5 minutes and 24 hours.
 
 Refunds: only a full refund of the payment the booking was made with marks it refunded (no booking with it, a credit
 note in Odoo). Refunding a double charge, or a part of the fee, changes nothing: an Odoo note and an alert to Shubhang.
