@@ -237,6 +237,8 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     const tab = await newPage(1366, 768, null, t1); // another tab of the same browser
     await tab.go('/'); await tab.ev(`document.querySelector('.js-open-modal').click()`);
     check(S, 'another tab of the same browser opens at step 2 (no Pay button)', await tab.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 8000), await step(tab));
+    await sleep(800);
+    check(S, 'that tab doesn’t fire the browser Purchase again (the mark is kept with the visit)', !(await pixel(tab)).some(e => e.name === 'Purchase'), await pixel(tab));
     const mailBefore = (await get('/__fake/state')).mail.length;
     const t2 = await newPage(1366, 768); // another device, same email
     await t2.go('/'); await fillStep1(t2, 'twotabs.qa@skyline.in', '9876500018'); await pay(t2, 'ok');
