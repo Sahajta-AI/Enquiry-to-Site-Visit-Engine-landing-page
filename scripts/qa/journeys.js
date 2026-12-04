@@ -31,7 +31,11 @@ async function newPage(W, H, ua, sameAs) {
   const ws = new WebSocket(list.find(t => t.id === targetId).webSocketDebuggerUrl);
   await new Promise(r => ws.onopen = r);
   let id = 0; const pend = {}; const errors = [];
-  const send = (method, params) => new Promise(r => { const i = ++id; pend[i] = r; ws.send(JSON.stringify({ id: i, method, params })); });
+  // A Chrome command that never answers (a hung page) gives up after 15 s instead of stopping the whole run
+  const send = (method, params) => new Promise(r => {
+    const i = ++id; pend[i] = r; ws.send(JSON.stringify({ id: i, method, params }));
+    setTimeout(() => { if (pend[i]) { delete pend[i]; r({ result: {} }); } }, 15000);
+  });
   ws.onmessage = (m) => {
     const d = JSON.parse(m.data);
     if (d.id && pend[d.id]) { pend[d.id](d); delete pend[d.id]; }
