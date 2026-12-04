@@ -252,6 +252,35 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     for (const t of [tab, t1, t2, t3]) await t.close();
   }
 
+  // G6. The "Pick your time" link (/?p=) end to end (Shubhang, 4 Dec): paid on one device, starts again on another ->
+  // "already paid" + the link by email -> the link -> pick a time -> step 3 -> the thank-you page. No second charge.
+  {
+    const S = 'G6 /?p= link end to end'; const t1 = await newPage(1366, 768);
+    await t1.go('/'); await fillStep1(t1, 'plink.qa@skyline.in', '9876500068', 'Priya Link'); await pay(t1, 'ok');
+    await t1.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000);
+    await t1.close(); // the tab is closed before picking a time
+    const orders = (await get('/__fake/state')).orders;
+    const t2 = await newPage(390, 844); // another device
+    await t2.go('/'); await fillStep1(t2, 'plink.qa@skyline.in', '9876500068', 'Priya Link'); await pay(t2, 'ok');
+    check(S, 'another device: "You’ve already paid. We’ve just emailed you a link…", no second order', await t2.waitFor(`/You’ve already paid/.test(document.getElementById('pay-error').textContent)`, 8000) && (await get('/__fake/state')).orders === orders);
+    await sleep(800);
+    const mail = (await get('/__fake/state')).mail.filter(m => m.to === 'plink.qa@skyline.in' && /^\/\?p=/.test(m.link || ''));
+    check(S, 'the email to the payer has the /?p= link', mail.length >= 1, mail);
+    await t2.close();
+    const p = await newPage(390, 844); // opened from the email (a fresh browser)
+    await p.go(mail.length ? mail[mail.length - 1].link : '/');
+    check(S, 'the link opens step 2 with "Welcome back, Priya."', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2' && /Welcome back, Priya/.test(document.getElementById('wizard-step-2').innerText)`, 10000), await step(p));
+    await bookFirst(p);
+    check(S, 'pick a time -> step 3 (company form)', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000), await step(p));
+    await p.ev(`(function(){const s=(id,v)=>{const e=document.getElementById(id);e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}))};s('field-company','Link Homes');s('field-role','Owner');s('field-city','Pune');document.querySelector('#choice-leads .choice-chip').click();document.querySelector('#choice-problem .choice-chip').click();})()`);
+    await p.ev(`document.getElementById('btn-company-submit').click()`);
+    check(S, 'step 3 sent -> the thank-you page, booked', await p.waitFor(`location.pathname==='/thank-you' && /You’re booked, Priya/.test(document.body.innerText)`, 10000), await p.ev(`location.pathname`));
+    const bookings = (await get('/__fake/state')).bookings.filter(b => b.email === 'plink.qa@skyline.in');
+    check(S, 'one booking, paid = yes, one payment', bookings.length === 1 && bookings[0].metadata && bookings[0].metadata.paid === 'yes' && (await get('/__fake/state')).orders === orders, bookings.length);
+    check(S, 'no page errors', !p.errors.length, p.errors);
+    await p.close();
+  }
+
   // G2. The UPI app returns as a new tab (empty sessionStorage), and a reload on "Confirming your payment" (how
   // Shubhang paid twice on his phone): both come back to the confirming screen, then step 2; never step 1
   {

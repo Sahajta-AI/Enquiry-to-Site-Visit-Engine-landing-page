@@ -11,8 +11,12 @@ checkout closed, UPI pending, tab closed after paying (webhook + recovery email)
 tab -> step 2; another device, same email or number -> "already paid" + the link by email, no second order), a UPI
 app returning in a new tab and a reload on "Confirming your payment", Razorpay's window closed during UPI ("Checking
 your payment…"), a double tap on Pay (one order), Razorpay's "order already paid" error, back on the page after
-paying (step 2) or booking (/thank-you), the 7-day picker, step 3 closed -> "Complete your details" -> step 3, time taken after paying, already booked before paying, reschedule limit, Facebook in-app
+paying (step 2) or booking (/thank-you), the 7-day picker, step 3 closed -> "Complete your details" -> step 3,
+the "Pick your time" link (/?p=) end to end (another device -> "already paid" + the link by email -> pick a time ->
+step 3 -> thank-you, one payment), time taken after paying, already booked before paying, reschedule limit, Facebook in-app
 browser (redirect mode), unpaid follow-up emails, an unpaid booking straight on Cal.com (alert).
 
 Needs Google Chrome at /Applications/Google Chrome.app (macOS) and Node 22+.
 Real phones, the Facebook/Instagram apps and real UPI apps still need a hand test on the preview.
+
+If a run hangs, stop leftover headless Chrome first: `pkill -f "qa/prof"` (they use the QA profile folder only).

@@ -59,7 +59,10 @@ global.fetch = async (url, opts) => {
     const raw = Buffer.from(JSON.parse(opts.body).raw, 'base64url').toString('utf8');
     const h = (k) => ((raw.match(new RegExp('^' + k + ': (.*)$', 'mi')) || [])[1] || '').trim();
     const subj = h('Subject'); const dec = /=\?UTF-8\?B\?(.*?)\?=/i.exec(subj);
-    const id = 'gm' + (++S.n); S.mail.push({ id, to: h('To'), subject: dec ? Buffer.from(dec[1], 'base64').toString('utf8') : subj });
+    // the body parts are base64: decode them to find a link with a code (/?p= "Pick your time", /?d= "Complete your details")
+    const body = raw + raw.split(/\r?\n\r?\n/).map(part => { try { return Buffer.from(part.replace(/\s+/g, ''), 'base64').toString('utf8'); } catch (e) { return ''; } }).join('\n');
+    const link = (body.match(/\/\?[pd]=[A-Za-z0-9_-]{16,64}/) || [''])[0];
+    const id = 'gm' + (++S.n); S.mail.push({ id, to: h('To'), subject: dec ? Buffer.from(dec[1], 'base64').toString('utf8') : subj, link });
     return J({ id, threadId: JSON.parse(opts.body).threadId || 'th' + id });
   }
   if (url.includes('gmail.googleapis.com') && /\/messages\/[^/]+\?format=metadata/.test(url)) return J({ payload: { headers: [{ name: 'Message-ID', value: '<x@qa>' }] } });
