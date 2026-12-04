@@ -2140,6 +2140,44 @@ test('Fee flow 08 (4 Dec night): a server Purchase that fails is retried with th
   assert.strictEqual(conf.feeValue, 352.82);
 });
 
+test('Fee flow 07 (4 Dec night): the "already paid" email and the 5-minute "Pick your time" email never both go within an hour; a 24-hour reminder that fails alerts Shubhang and is tried once more', async () => {
+  const payments = require(path.join(tmp, 'lib', 'payments.js'));
+  const SUBJ = 'Got your ₹299 + GST. Next: pick a time';
+  // "already paid" first, then the 5-minute job: one email
+  reset();
+  const a = step1({ email: 'once@example.com', whatsapp_number: '9822233384' });
+  await payNow(a);
+  await payOrder(step1({ email: 'once@example.com', whatsapp_number: '9822233384' }));
+  await lafter._idle();
+  assert.strictEqual(sent.filter(e => e.subject === SUBJ).length, 1);
+  assert.strictEqual(await payments.runRecovery(a.lead_event_id, 1), 'sent');
+  assert.strictEqual(sent.filter(e => e.subject === SUBJ).length, 1, 'not twice');
+  assert.ok(sent.some(e => e.subject === 'Paid but didn’t pick a time'), 'Shubhang still gets his alert');
+  // the 5-minute job first, then "already paid": one email, and the screen says "Check your email"
+  reset();
+  const b = step1({ email: 'once2@example.com', whatsapp_number: '9822233385' });
+  await payNow(b);
+  assert.strictEqual(await payments.runRecovery(b.lead_event_id, 1), 'sent');
+  const r = await payOrder(step1({ email: 'once2@example.com', whatsapp_number: '9822233385' }));
+  assert.strictEqual(r.body.error, 'You’ve already paid. Check your email for the link to pick your time.');
+  await lafter._idle();
+  assert.strictEqual(sent.filter(e => e.subject === SUBJ).length, 1);
+  // the 24-hour reminder fails: an alert, one more try queued; that fails too: a second alert, no third try
+  reset();
+  const c = step1({ email: 'remind@example.com', whatsapp_number: '9822233386' });
+  await payNow(c);
+  gmailFailures = 1; gmailFailStatus = 400;
+  const before = published.length;
+  assert.strictEqual(await payments.runRecovery(c.lead_event_id, 2), 'not-sent');
+  assert.strictEqual(published.length, before + 1, 'tried once more');
+  gmailFailures = 1;
+  assert.strictEqual(await payments.runRecovery(c.lead_event_id, 2, 1), 'not-sent');
+  assert.strictEqual(published.length, before + 1, 'no third try');
+  const alerts = sent.filter(e => e.subject === 'The “Pick your time” reminder could not be sent');
+  assert.strictEqual(alerts.length, 2);
+  assert.ok(/wa\.me\//.test(alerts[0].text));
+});
+
 test('Fee flow 10: the same number in another format is the same person: "already paid", no second order', async () => {
   reset();
   const b = step1({ email: 'fmt1@example.com', whatsapp_number: '9822200011' });
