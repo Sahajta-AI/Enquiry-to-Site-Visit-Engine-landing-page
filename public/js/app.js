@@ -4,8 +4,9 @@
  */
 
 document.addEventListener('DOMContentLoaded', () => {
-  // The fee as Meta gets it: ₹299 + 18% GST (Shubhang, 3 Dec). The server uses the same amount (APPLICATION_FEE_PAISE).
-  const FEE_VALUE = 352.82;
+  // The fee as Meta gets it: ₹299 + 18% GST (Shubhang, 3 Dec). Fee flow 08 point 6: the amount comes from the server
+  // (APPLICATION_FEE_PAISE, via /api/config and the order's checkout amount); 352.82 only until it has answered.
+  let FEE_VALUE = 352.82;
   // State. lead_event_id: this visit's id. It ties the lead record, the payment and the booking together, and stays in
   // sessionStorage from the payment until the booking (Fee flow 06 point 9).
   const wizardState = {
@@ -366,7 +367,9 @@ document.addEventListener('DOMContentLoaded', () => {
   const looksLikeBot = () => !!(trapInput && trapInput.value) || formMs() < 3000;
 
   // Lead (content_name "Step 1: details"), with the event ID shared with the server, after /api/lead says ok
+  let leadHeldAsBot = false; // Fee flow 08 point 5: a very fast form's Lead waits until they pay (then it fires, same ID)
   function onLeadAccepted(data) {
+    if (looksLikeBot()) leadHeldAsBot = true;
     if (firedOnce.Lead || looksLikeBot() || !window.SVTrack) return;
     const id = wizardState.lead_event_id;
     window.SVTrack.config().then(cfg => {
@@ -402,6 +405,7 @@ document.addEventListener('DOMContentLoaded', () => {
     wizardState.payTest = !!data.test;
     if (!firedOnce.InitiateCheckout) {
       firedOnce.InitiateCheckout = true;
+      if (data.checkout && Number(data.checkout.amount) > 0) FEE_VALUE = Number(data.checkout.amount) / 100;
       trackPay('InitiateCheckout', { value: FEE_VALUE, currency: 'INR' }, false, wizardState.lead_event_id + '-checkout', data.test);
     }
     openCheckout(data.checkout);
@@ -617,6 +621,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // InitiateCheckout: the order is made and checkout opens (ID shared with the server)
     if (!firedOnce.InitiateCheckout) {
       firedOnce.InitiateCheckout = true;
+      if (data.checkout && Number(data.checkout.amount) > 0) FEE_VALUE = Number(data.checkout.amount) / 100;
       trackPay('InitiateCheckout', { value: FEE_VALUE, currency: 'INR' }, false, wizardState.lead_event_id + '-checkout', data.test);
     }
     openCheckout(data.checkout);
@@ -801,11 +806,13 @@ document.addEventListener('DOMContentLoaded', () => {
     if (pollMode === 'background') {
       if (Date.now() - pollStart > 10 * 60 * 1000) return;
       const { data } = await api('/api/pay/status?lead_event_id=' + encodeURIComponent(wizardState.lead_event_id), undefined, 8000);
+      if (data && typeof data.test === 'boolean') wizardState.payTest = data.test;
       if (data && data.status === 'paid') { if (data.booked) onBookedElsewhere(); else onPaid({}); return; }
       if (pollMode === 'background') pollTimer = setTimeout(poll, 5000);
       return;
     }
     const { data } = await api('/api/pay/status?lead_event_id=' + encodeURIComponent(wizardState.lead_event_id), undefined, 8000);
+    if (data && typeof data.test === 'boolean') wizardState.payTest = data.test;
     if (data && data.status === 'paid') {
       if (data.booked) { onBookedElsewhere(); return; }
       onPaid({});
@@ -826,8 +833,9 @@ document.addEventListener('DOMContentLoaded', () => {
     keep.del('sv_paying');
     wizardState.paid = true;
     const id = wizardState.lead_event_id;
-    if (!opts.carried && id && ss.get('sv_purchase') !== id) {
-      ss.set('sv_purchase', id);
+    if (leadHeldAsBot && !firedOnce.Lead && id) { firedOnce.Lead = true; leadHeldAsBot = false; trackPay('Lead', { content_name: 'Step 1: details' }, false, id, wizardState.payTest); }
+    if (!opts.carried && id && keep.get('sv_purchase') !== id) {
+      keep.set('sv_purchase', id); // Fee flow 08 point 7: kept with the visit (localStorage too), so a new tab doesn't fire it again
       trackPay('Purchase', { value: FEE_VALUE, currency: 'INR', content_name: 'Application fee' }, false, id + '-pay', wizardState.payTest);
     }
     if (!modalBackdrop.classList.contains('active')) { wizardState.step = '2'; return; } // closed meanwhile: step 2 on reopen
@@ -1444,6 +1452,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const { data } = await api('/api/pay/status?lead_event_id=' + encodeURIComponent(id), undefined, 8000);
       if (!data || !data.ok || data.status === 'none') return;
       wizardState.lead_event_id = id;
+      if (typeof data.test === 'boolean') wizardState.payTest = data.test; // Fee flow 08 point 2: after a reload, new tab or redirect
       const modalOpen = modalBackdrop.classList.contains('active');
       const wasPaying = keep.get('sv_paying') === '1';
       if (data.status === 'paid') {
@@ -1553,6 +1562,8 @@ document.addEventListener('DOMContentLoaded', () => {
       goToStep('1');
     });
   }
+
+  if (window.SVTrack && window.SVTrack.config) window.SVTrack.config().then(c => { if (c && Number(c.feeValue) > 0) FEE_VALUE = Number(c.feeValue); }).catch(() => {});
 
   // Booked in this tab already (back on the page after /thank-you): the button goes to the thank-you page, never
   // step 1's Pay button (Fee flow 05 point 11). A link with a code (/?d=, /?p=, /?r=) still opens its own step.

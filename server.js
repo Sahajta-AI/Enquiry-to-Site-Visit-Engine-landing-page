@@ -181,6 +181,7 @@ app.get('/api/config', async (req, res) => {
   res.json({
     metaPixelId: lcfg.pixelId(),
     pixelKind: lcfg.isProduction() ? 'live' : 'sandbox',
+    feeValue: require('./lib/razorpay').feePaise() / 100, // Fee flow 08 point 6: the browser's InitiateCheckout/Purchase value
     clarityId: lcfg.clarityId(),
     newTracking: lcfg.newTracking(),
     whatsappNumber: config.WHATSAPP_NUMBER,
@@ -762,10 +763,13 @@ app.post('/api/submit-lead', async (req, res) => {
   const savedLead = (nudgeRec && nudgeRec.lead) || {};
   // From a nudge's link, each saved ad detail this visit lacks is reused, one by one; this visit's own details win
   // (the same merge as the booking metadata, lib/bookingmeta.js)
-  const attrib = Object.assign({}, lleads.cleanAttrib(savedLead.sv_attrib), lleads.cleanAttrib(req.body.sv_attrib));
-  const fbp = req.body.fbp || lleads.cookieFrom(req, '_fbp') || savedLead.fbp || '';
-  const fbc = lmeta.buildFbc(req.body.fbc || lleads.cookieFrom(req, '_fbc') || savedLead.fbc || '', attrib);
-  const pageUrl = String(req.body.page_url || '').slice(0, 500);
+  // Fee flow 08 point 3: a booking with a payment uses the paying visit's ad source (paid in Instagram's browser, booked
+  // the next day from the email in Chrome): the pay record's keys win, this request only fills what it lacks
+  const payAd = (paid && paid.rec) || {};
+  const attrib = Object.assign({}, lleads.cleanAttrib(savedLead.sv_attrib), lleads.cleanAttrib(req.body.sv_attrib), payAd.attrib ? lleads.cleanAttrib(payAd.attrib) : {});
+  const fbp = payAd.fbp || req.body.fbp || lleads.cookieFrom(req, '_fbp') || savedLead.fbp || '';
+  const fbc = lmeta.buildFbc(payAd.fbc || req.body.fbc || lleads.cookieFrom(req, '_fbc') || savedLead.fbc || '', attrib);
+  const pageUrl = String(payAd.pageUrl || req.body.page_url || '').slice(0, 500);
 
   let calAccepted = false;
   let rescheduleUrl = null;
@@ -854,7 +858,7 @@ app.post('/api/submit-lead', async (req, res) => {
             timeZone: bookingZone,
             language: 'en',
             // Hidden: the source data and flags (never in the notes, which the lead sees)
-            metadata: lbookingmeta.buildBookingMetadata({ body: req.body, req, nudgeRec, test, leadEventId, scheduleId, bookingCode, paid: true }),
+            metadata: lbookingmeta.buildBookingMetadata({ body: req.body, req, nudgeRec, test, leadEventId, scheduleId, bookingCode, paid: true, payRec: paid && paid.rec }),
             responses: { name, email, notes }
           })
         });

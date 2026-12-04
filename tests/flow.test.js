@@ -57,6 +57,7 @@ let searchHangs = false; // Cal.com's booking searches never answer
 let monthSlots = {}; // the month's open times Cal.com gives
 let eventNotice = 960; // Cal.com's minimum booking notice, minutes // the picked time is no longer open on Cal.com
 let gmailFailures = 0;
+let metaDownFor = 0; // the next N Meta sends fail with a 503
 let gmailFailStatus = 500; // the status of a failing Gmail answer (a 4xx is a clear refusal, a 5xx may have sent it)
 let gmailLateReply = false;
 let n = 0;
@@ -118,6 +119,7 @@ global.fetch = async (url, opts) => {
   }
   if (url.startsWith('https://graph.facebook.com/')) {
     const body = JSON.parse(opts.body);
+    if (metaDownFor > 0) { metaDownFor--; return json({ error: { message: 'down' } }, 503); } // Meta failing (Fee flow 08 point 1)
     metaCalls.push({ url, body, event: body.data[0] });
     return json({ events_received: 1, messages: [], fbtrace_id: 'trace1' });
   }
@@ -263,7 +265,7 @@ async function runQueue(until) {
     results.push((await r.json()).result);
   }
 }
-const reset = () => { store._resetMemory(); sent.length = alertsSent.length = published.length = calBookingPosts.length = 0; for (const k of Object.keys(threads)) delete threads[k]; for (const k of Object.keys(calStatus)) delete calStatus[k]; for (const k of Object.keys(calEventType)) delete calEventType[k]; rescheduleCalls.length = 0; takenStarts.length = 0; refuseStarts.length = 0; noNewUid = false; for (const k of Object.keys(calStart)) delete calStart[k]; for (const k of Object.keys(calMeta)) delete calMeta[k]; calNoMeet.clear(); for (const k of Object.keys(calByEmail)) delete calByEmail[k]; gmailFailures = 0; gmailFailStatus = 500; gmailLateReply = false; publishDown = false; metaCalls.length = 0; calMode = 'ok'; slotsMode = 'ok'; calUpcoming.length = 0; calUpcomingDown = false; slotGone = false; phoneSearchDown = false; searchHangs = false; monthSlots = {}; eventNotice = 960; rzpOrders.length = 0; for (const k of Object.keys(rzpPayments)) delete rzpPayments[k]; rzpOrderDown = false; };
+const reset = () => { store._resetMemory(); sent.length = alertsSent.length = published.length = calBookingPosts.length = 0; for (const k of Object.keys(threads)) delete threads[k]; for (const k of Object.keys(calStatus)) delete calStatus[k]; for (const k of Object.keys(calEventType)) delete calEventType[k]; rescheduleCalls.length = 0; takenStarts.length = 0; refuseStarts.length = 0; noNewUid = false; for (const k of Object.keys(calStart)) delete calStart[k]; for (const k of Object.keys(calMeta)) delete calMeta[k]; calNoMeet.clear(); for (const k of Object.keys(calByEmail)) delete calByEmail[k]; gmailFailures = 0; gmailFailStatus = 500; gmailLateReply = false; publishDown = false; metaCalls.length = 0; calMode = 'ok'; slotsMode = 'ok'; calUpcoming.length = 0; calUpcomingDown = false; slotGone = false; phoneSearchDown = false; searchHangs = false; monthSlots = {}; eventNotice = 960; rzpOrders.length = 0; for (const k of Object.keys(rzpPayments)) delete rzpPayments[k]; rzpOrderDown = false; metaDownFor = 0; };
 
 test('8.1: a booking sends the first email at once; the same webhook twice sends one; a wrong secret sends none', async () => {
   reset();
@@ -2084,6 +2086,58 @@ test('Fee flow 06 (4 Dec night) points 4 + 5: a failed try never sets a paid vis
     assert.strictEqual(await payments.checkNoShows(), 'reentitled:1');
   } finally { Object.assign(odoo, keep); delete process.env.ODOO_V2; }
   assert.strictEqual((await store.get('pay:' + d.lead_event_id)).booking, null, 'can book once more');
+});
+
+test('Fee flow 08 (4 Dec night): a server Purchase that fails is retried with the same ID; a paid booking uses the paying visit\'s ad source; a fast-form payer\'s Lead goes once they pay; /api/config gives the fee value', async () => {
+  // 1. Meta down for the first Purchase: queued again, sent later with the same event ID
+  reset();
+  const b = step1({ email: 'metadown@example.com', whatsapp_number: '9822233381' });
+  const o = await payOrder(b);
+  metaDownFor = 1;
+  await verifyPay(b.lead_event_id, capture(o.body.checkout.orderId));
+  await lafter._idle();
+  assert.strictEqual(metaCalls.filter(c => c.event.event_name === 'Purchase').length, 0, 'the first send failed');
+  await runQueue(() => metaCalls.some(c => c.event.event_name === 'Purchase'));
+  const purchases = metaCalls.filter(c => c.event.event_name === 'Purchase');
+  assert.strictEqual(purchases.length, 1);
+  assert.strictEqual(purchases[0].event.event_id, b.lead_event_id + '-pay');
+
+  // 3. paid in one browser (fbp A, an Instagram campaign), booked the next day in another (fbp B, no campaign)
+  reset();
+  const c = step1({ email: 'adsource@example.com', whatsapp_number: '9822233382', fbp: 'fb.1.111.AAA', sv_attrib: { utm_source: 'ig', utm_campaign: 'camp-A', fbclid: 'IwAR-A', first_seen: Date.now() } });
+  const oc = await payOrder(c);
+  await verifyPay(c.lead_event_id, capture(oc.body.checkout.orderId));
+  await lafter._idle();
+  const codeLink = await require(path.join(tmp, 'lib', 'payments.js')).payCodeFor(c.lead_event_id);
+  metaCalls.length = 0;
+  process.env.NEW_TRACKING = 'on';
+  try {
+    const r = await (await rawPost('/api/submit-lead', slotFor({ pay_code: codeLink, fbp: 'fb.1.222.BBB', sv_attrib: {} }))).json();
+    assert.strictEqual(r.success, true);
+    await lafter._idle();
+  } finally { delete process.env.NEW_TRACKING; }
+  const sched = metaCalls.find(x => x.event.event_name === 'Schedule');
+  assert.ok(sched && sched.event.user_data.fbp === 'fb.1.111.AAA', 'Schedule carries the paying visit\'s fbp');
+  const md = calBookingPosts[calBookingPosts.length - 1].metadata;
+  assert.strictEqual(md.fbp, 'fb.1.111.AAA');
+  assert.strictEqual(md.utm_campaign, 'camp-A');
+
+  // 5. a fast form (autofill): no Lead at step 1; once they pay, the server Lead goes (same ID as the visit)
+  reset();
+  const f = lead({ email: 'fastpay@example.com', whatsapp_number: '9822233383', form_ms: 900, _unpaid: true });
+  await post('/api/lead', f);
+  await lafter._idle();
+  assert.strictEqual(metaCalls.filter(x => x.event.event_name === 'Lead').length, 0);
+  const of = await payOrder(step1({ lead_event_id: f.lead_event_id, email: 'fastpay@example.com', whatsapp_number: '9822233383', form_ms: 900 }));
+  await verifyPay(f.lead_event_id, capture(of.body.checkout.orderId));
+  await lafter._idle();
+  const leads = metaCalls.filter(x => x.event.event_name === 'Lead');
+  assert.strictEqual(leads.length, 1);
+  assert.strictEqual(leads[0].event.event_id, f.lead_event_id);
+
+  // 6. the fee value for the browser
+  const conf = await (await realFetch(base + '/api/config')).json();
+  assert.strictEqual(conf.feeValue, 352.82);
 });
 
 test('Fee flow 10: the same number in another format is the same person: "already paid", no second order', async () => {
