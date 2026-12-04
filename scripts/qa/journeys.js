@@ -15,6 +15,7 @@ const get = async (p) => (await fetch(BASE + p)).json();
 // yet captured), silent (paid, but the tab is closed before the page hears back)
 const RZP_STUB = `window.Razorpay=function(o){var h={};this.on=function(e,f){h[e]=f};this.open=function(){window.__rzpOpts=o;var m=window.__qaMode||'ok';
 if(m==='cancel'){setTimeout(function(){o.modal.ondismiss()},300);return}
+if(m==='alreadypaid'){fetch('/__fake/pay?mode=ok&order='+o.order_id).then(function(){h['payment.failed']&&h['payment.failed']({error:{code:'BAD_REQUEST_ERROR',description:'Order has already been paid',metadata:{}}})});return}
 if(m==='away'||m==='dismisspending'){fetch('/__fake/pay?mode=pending&order='+o.order_id).then(function(){if(m==='dismisspending')setTimeout(function(){o.modal.ondismiss()},300)});return}
 fetch('/__fake/pay?mode='+(m==='silent'?'ok':m)+'&order='+o.order_id).then(function(r){return r.json()}).then(function(r){window.__lastPay=r;
 if(m==='fail'){h['payment.failed']&&h['payment.failed']({error:{metadata:{payment_id:r.razorpay_payment_id}}});setTimeout(function(){o.modal.ondismiss()},300)}
@@ -85,12 +86,16 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     const o = await p.ev(`({amount:__rzpOpts.amount,prefill:__rzpOpts.prefill,readonly:__rzpOpts.readonly,redirect:!!__rzpOpts.redirect})`);
     check(S, 'Razorpay gets 35282 paise, email + number filled in and locked, no redirect on desktop', o && o.amount === 35282 && o.prefill.email === 'asha.qa@skyline.in' && o.readonly.email && o.readonly.contact && !o.redirect, o);
     check(S, 'step 2 banner "✓ Payment received. Now pick your time."', await p.ev(`document.getElementById('wizard-step-2').innerText.includes('Payment received. Now pick your time.')`));
+    await p.waitFor(`document.querySelectorAll('#cal-embed-container .week-day').length>0`, 8000);
+    check(S, 'step 2: only the next 7 days (no month calendar, no month arrows)', await p.ev(`document.querySelectorAll('#cal-embed-container .week-day').length===7 && !document.querySelector('#cal-prev-month,#cal-next-month,.calendar-days-grid')`), await p.ev(`document.querySelectorAll('#cal-embed-container .week-day').length`));
+    check(S, 'nothing the lead reads says "Razorpay"; no line under the Pay button', await p.ev(`!/Razorpay/i.test(document.getElementById('intake-modal').innerText + document.getElementById('intake-modal').dataset.msgPayWait) && !document.querySelector('.pay-note')`));
     await p.shot('A2-step2');
     await bookFirst(p);
     check(S, 'booked -> step 3', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000), await step(p));
+    check(S, 'step 3: one button, "Finish booking", no Skip', await p.ev(`!document.getElementById('btn-company-skip') && document.querySelectorAll('#wizard-step-3 .wizard-footer button').length===1 && document.getElementById('btn-company-submit').textContent.trim()==='Finish booking'`));
     await p.ev(`(function(){const s=(id,v)=>{const e=document.getElementById(id);e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}))};s('field-company','Skyline Homes');s('field-role','Director');s('field-city','Pune');s('field-gstin','27AAPFU0939F1ZV');document.querySelector('#choice-leads .choice-chip').click();document.querySelector('#choice-problem .choice-chip').click();})()`);
     await p.ev(`document.getElementById('btn-company-submit').click()`);
-    check(S, 'step 3 sent -> /thank-you with "Payment received"', await p.waitFor(`location.pathname==='/thank-you' && document.getElementById('ty-paid') && !document.getElementById('ty-paid').hidden`, 10000));
+    check(S, 'step 3 sent -> /thank-you: no "Payment received", no line under the video, no "Complete your details"', await p.waitFor(`location.pathname==='/thank-you' && !document.getElementById('ty-paid') && !/Payment received/.test(document.body.innerText) && !document.querySelector('.ty-video-title') && document.getElementById('ty-details').hidden`, 10000));
     await p.shot('A3-thankyou');
     const st = await get('/__fake/state');
     const bk = st.bookings[st.bookings.length - 1] || {};
@@ -134,18 +139,31 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     await p.close();
   }
 
-  // B. Phone: step 3 skipped
+  // B. Phone: step 3 closed with the × (no Skip button): the booking stays; the thank-you page asks to complete it
   {
-    const S = 'B phone, step 3 skipped'; const p = await newPage(390, 844);
+    const S = 'B phone, step 3 closed'; const p = await newPage(390, 844);
     await p.go('/'); await fillStep1(p, 'phone.qa@skyline.in', '9876500003'); await p.shot('B1-step1-phone');
     await pay(p, 'ok');
     check(S, 'paid -> step 2', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000));
     check(S, 'no sideways scroll', !(await p.ev(`document.documentElement.scrollWidth > innerWidth`)));
+    await p.waitFor(`document.querySelectorAll('#cal-embed-container .week-day').length===7`, 8000); await sleep(600);
+    check(S, 'the 7 days fit on a phone (no day cut off)', await p.ev(`[...document.querySelectorAll('.week-day')].every(d=>{const r=d.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.width>=36})`));
+    await p.shot('B1b-step2-phone');
     await bookFirst(p);
     await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000);
-    await p.ev(`document.getElementById('btn-company-skip').click()`);
-    check(S, 'skip -> /thank-you, still booked, "Payment received"', await p.waitFor(`location.pathname==='/thank-you' && !document.getElementById('ty-paid').hidden`, 10000));
+    await p.ev(`document.getElementById('modal-close-btn').click()`);
+    check(S, '× on step 3 -> /thank-you, booked, with "Complete your details"', await p.waitFor(`location.pathname==='/thank-you' && !document.getElementById('ty-details').hidden`, 10000));
     await p.shot('B2-thankyou-phone');
+    // back to the page (a Back from step 3): the button goes to /thank-you, never step 1
+    await p.go('/'); await p.ev(`document.querySelector('.js-open-modal').click()`);
+    check(S, 'back on the page after booking: the button goes to /thank-you, never step 1', await p.waitFor(`location.pathname==='/thank-you'`, 8000), await p.ev(`location.pathname`));
+    await p.waitFor(`!!document.getElementById('ty-details') && !document.getElementById('ty-details').hidden`, 8000);
+    const href = await p.ev(`document.getElementById('ty-details-link').getAttribute('href')`);
+    await p.go(href);
+    check(S, '"Complete your details" opens step 3 for that booking', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3' && document.getElementById('intake-modal').classList.contains('active')`, 8000), await step(p));
+    await p.ev(`(function(){const s=(id,v)=>{const e=document.getElementById(id);e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}))};s('field-company','Phone Homes');s('field-role','Owner');s('field-city','Pune');document.querySelector('#choice-leads .choice-chip').click();document.querySelector('#choice-problem .choice-chip').click();})()`);
+    await p.ev(`document.getElementById('btn-company-submit').click()`);
+    check(S, 'saved -> /thank-you', await p.waitFor(`location.pathname==='/thank-you'`, 10000));
     check(S, 'no page errors', !p.errors.length, p.errors);
     await p.close();
   }
@@ -273,6 +291,21 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     check(S, 'the button is off straight away', await p.ev(`document.getElementById('btn-pay').disabled`));
     await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000);
     check(S, 'one Razorpay order for three taps', (await get('/__fake/state')).orders - before === 1, (await get('/__fake/state')).orders - before);
+    await p.close();
+  }
+
+  // G5. Razorpay says "order already paid" inside its window: the window closes, step 2. Back to the page (reload) and
+  // the button again: step 2, never step 1's Pay button
+  {
+    const S = 'G5 order already paid + back'; const p = await newPage(1366, 768);
+    await p.go('/'); await fillStep1(p, 'alreadypaid.qa@skyline.in', '9876500058');
+    await pay(p, 'alreadypaid');
+    check(S, '"order already paid" error -> step 2', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000), await step(p));
+    await p.ev(`document.getElementById('modal-close-btn').click()`); await sleep(300);
+    await p.ev(`document.querySelector('.js-open-modal').click()`);
+    check(S, 'closed and opened again: step 2', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 6000), await step(p));
+    await p.go('/'); await p.ev(`document.querySelector('.js-open-modal').click()`);
+    check(S, 'back on the page (reload), the button: step 2, never step 1', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 8000), await step(p));
     await p.close();
   }
 

@@ -10,7 +10,8 @@ Journeys: desktop happy path (Pixel + server events, same IDs), phone with step 
 checkout closed, UPI pending, tab closed after paying (webhook + recovery email), a paid person coming back (another
 tab -> step 2; another device, same email or number -> "already paid" + the link by email, no second order), a UPI
 app returning in a new tab and a reload on "Confirming your payment", Razorpay's window closed during UPI ("Checking
-your payment…"), a double tap on Pay (one order), time taken after paying, already booked before paying, reschedule limit, Facebook in-app
+your payment…"), a double tap on Pay (one order), Razorpay's "order already paid" error, back on the page after
+paying (step 2) or booking (/thank-you), the 7-day picker, step 3 closed -> "Complete your details" -> step 3, time taken after paying, already booked before paying, reschedule limit, Facebook in-app
 browser (redirect mode), unpaid follow-up emails, an unpaid booking straight on Cal.com (alert).
 
 Needs Google Chrome at /Applications/Google Chrome.app (macOS) and Node 22+.

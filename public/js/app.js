@@ -198,10 +198,16 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  if (modalCloseBtn) modalCloseBtn.addEventListener('click', closeModal);
-  modalBackdrop.addEventListener('click', (e) => { if (e.target === modalBackdrop) closeModal(); });
+  // Closed by the person. On step 3 (after the booking, Fee flow 05 point 4: no Skip button) the booking stays and the
+  // thank-you page opens, with its "Complete your details" link
+  function userClose() {
+    if (wizardState.step === '3' && ss.get('sv_booked') && !(resume && resume.detailsCode)) { closeModal(); finishToThankYou(); return; }
+    closeModal();
+  }
+  if (modalCloseBtn) modalCloseBtn.addEventListener('click', userClose);
+  modalBackdrop.addEventListener('click', (e) => { if (e.target === modalBackdrop) userClose(); });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && modalBackdrop.classList.contains('active')) closeModal();
+    if (e.key === 'Escape' && modalBackdrop.classList.contains('active')) userClose();
   });
 
   // 2. Steps
@@ -392,6 +398,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (data && data.ok && data.paid) { setPaying(false); onPaid({ carried: !!data.carried }); return; }
     if (data && data.code === 'already-booked') { setPaying(false); showAlreadyBookedOnStep1(data); return; }
     if (data && data.code === 'already-paid') { setPaying(false); showPayError(data.error || msg('msgAlreadyPaid')); return; }
+    if (data && data.code === 'in-progress') { setPaying(false); startPolling('busy'); return; }
     if (!res || !data || !data.ok || !data.checkout) { setPaying(false); showPayError(msg('msgPayError')); return; }
     wizardState.payTest = !!data.test;
     if (!firedOnce.InitiateCheckout) {
@@ -601,6 +608,7 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
     if (data && data.code === 'already-paid') { setPaying(false); showPayError(data.error || msg('msgAlreadyPaid')); return; }
+    if (data && data.code === 'in-progress') { setPaying(false); startPolling('busy'); return; }
     if (!res || !data || !data.ok || !data.checkout) {
       setPaying(false);
       showPayError(res && res.status === 429 ? 'Too many tries. Please wait a few minutes, or WhatsApp us.' : msg('msgPayError'));
@@ -637,7 +645,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const ok = await loadRazorpay();
     if (!ok || !window.Razorpay) {
       setPaying(false);
-      showPayError('We couldn’t open Razorpay. Please check your connection and try again.');
+      showPayError('We couldn’t open the payment page. Please check your connection and try again.');
       return;
     }
     let reportedFailure = false;
@@ -736,9 +744,13 @@ document.addEventListener('DOMContentLoaded', () => {
   // mode 'verify': after Razorpay's success (a payment exists). mode 'check': after Razorpay's window was closed, or the
   // page came back while paying: the answer decides ("none" or "failed" = no money taken; "pending" = keep waiting).
   let pollMode = 'verify';
+  // mode 'busy' (point 8): this person's payment from another visit or device is still going on: no order here; ask
+  // /api/pay/order again (check_only) until it is paid ("already paid") or clear (back to step 1 to pay).
+  // 'check' and 'busy' stop after 2.5 minutes of "pending" (point 9): "We're still checking…" and "Try again".
+  let pollStart = 0;
   function setPayingTitle(mode) {
     const t = document.querySelector('#wizard-step-paying .paying-title');
-    if (t) t.textContent = mode === 'check' ? 'Checking your payment…' : 'Confirming your payment';
+    if (t) t.textContent = mode === 'verify' ? 'Confirming your payment' : 'Checking your payment…';
   }
   function startPolling(mode) {
     pollMode = mode || 'verify';
@@ -746,8 +758,19 @@ document.addEventListener('DOMContentLoaded', () => {
     showSlow(false);
     goToStep('paying');
     clearTimeout(pollTimer);
-    pollUntil = Date.now() + 60000;
+    pollStart = Date.now();
+    pollUntil = pollStart + 60000;
     poll();
+  }
+
+  function stillChecking() {
+    clearTimeout(pollTimer);
+    pollTimer = 0;
+    keep.del('sv_paying');
+    dismissNeedsReport = false;
+    goToStep('1');
+    setPaying(false, msg('msgRetry') || 'Try again');
+    showPayError(msg('msgStillChecking'));
   }
   const isPolling = () => wizardState.step === 'paying';
 
@@ -761,6 +784,16 @@ document.addEventListener('DOMContentLoaded', () => {
 
   async function poll() {
     pollTimer = 0;
+    if (pollMode !== 'verify' && Date.now() - pollStart > 150000) { stillChecking(); return; }
+    if (pollMode === 'busy') {
+      const body = followCode ? Object.assign(step1Body(), { consent: true, follow_code: followCode, check_only: true }) : Object.assign(step1Body(), { consent: true, check_only: true });
+      const { data } = await api('/api/pay/order', body, 10000);
+      if (data && data.code === 'already-paid') { goToStep('1'); showPayError(data.error || msg('msgAlreadyPaid')); return; }
+      if (data && data.ok && data.paid) { onPaid({}); return; }
+      if (data && data.ok && data.clear) { goToStep('1'); setPaying(false); return; } // the other payment didn't go through: pay here
+      pollTimer = setTimeout(poll, 5000);
+      return;
+    }
     const { data } = await api('/api/pay/status?lead_event_id=' + encodeURIComponent(wizardState.lead_event_id), undefined, 8000);
     if (data && data.status === 'paid') {
       if (data.booked) { onBookedElsewhere(); return; }
@@ -867,8 +900,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Time picker state lives outside the render so a failed booking can reload the times
   const picker = {
-    year: new Date().getFullYear(),
-    month: new Date().getMonth(),
     selectedDate: null,
     selectedTimeStr: null,
     bookingError: false,
@@ -897,24 +928,37 @@ document.addEventListener('DOMContentLoaded', () => {
     const pad = (n) => String(n).padStart(2, '0');
     const dateKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
-    async function fetchAndRenderCalendar(focusKey) {
-      const monthStr = `${picker.year}-${pad(picker.month + 1)}`;
+    // Fee flow 05 (Shubhang, 4 Dec): only the next 7 days, as in the mockup: a row of 7 days, then that day's times.
+    // No month calendar. The 7 days may cross into next month: both months' open times are loaded and joined.
+    const DAYS = 7;
+    const dayShort = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const weekDays = () => Array.from({ length: DAYS }, (_, i) => new Date(today.getFullYear(), today.getMonth(), today.getDate() + i));
+    async function weekData() {
       const tz = wizardState.timezone || 'Asia/Kolkata';
-      const cacheKey = `${monthStr}_${tz}`;
-      let monthData = monthSlotsCache[cacheKey];
-      if (monthData && Date.now() - monthData.fetchedAt >= SLOTS_MAX_AGE) monthData = null; // too old: load again
-
-      if (!monthData) {
-        container.innerHTML = `<p class="cal-status">${msg('msgFinding')}</p>`;
-        monthData = await preloadMonthSlots(picker.year, picker.month);
-        if (!monthData) {
-          picker.loadError = true;
-        } else {
-          picker.loadError = false;
-        }
+      const months = [];
+      weekDays().forEach(d => { const k = d.getFullYear() * 12 + d.getMonth(); if (!months.includes(k)) months.push(k); });
+      const out = { availableDates: [], slotsByDate: {} };
+      for (const k of months) {
+        const y = Math.floor(k / 12); const m = k % 12;
+        const key = `${y}-${pad(m + 1)}_${tz}`;
+        let md = monthSlotsCache[key];
+        if (md && Date.now() - md.fetchedAt >= SLOTS_MAX_AGE) md = null; // too old: load again
+        if (!md) md = await preloadMonthSlots(y, m);
+        if (!md) return null;
+        const live = liveSlots(md) || {};
+        (live.availableDates || []).forEach(day => { out.availableDates.push(day); out.slotsByDate[day] = live.slotsByDate[day]; });
       }
+      const inWeek = weekDays().map(dateKey);
+      out.availableDates = out.availableDates.filter(day => inWeek.includes(day));
+      return out;
+    }
 
-      if (picker.loadError && !monthData) {
+    async function fetchAndRenderCalendar(focusKey) {
+      if (!Object.keys(monthSlotsCache).length) container.innerHTML = `<p class="cal-status">${msg('msgFinding')}</p>`;
+      const live = await weekData();
+      picker.loadError = !live;
+
+      if (!live) {
         container.innerHTML = `
           <div class="cal-status">
             <p>${msg('msgLoadError')}</p>
@@ -927,28 +971,13 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
 
-      // First time on this screen: if the current month has no open times, open the next month if it has some.
-      // If both months are empty, no times show in the whole 7 days: say so, and tell the server (once).
+      const availableDates = live.availableDates;
+      const slotsByDate = live.slotsByDate;
+      // No times in the whole 7 days: say so, and tell the server (once)
       if (!picker.monthChecked) {
         picker.monthChecked = true;
-        if (monthData && !(monthData.availableDates || []).length) {
-          const nextYear = picker.month === 11 ? picker.year + 1 : picker.year;
-          const nextMonth = (picker.month + 1) % 12;
-          const nextData = await preloadMonthSlots(nextYear, nextMonth);
-          if (nextData && (nextData.availableDates || []).length) {
-            picker.year = nextYear;
-            picker.month = nextMonth;
-            monthData = nextData;
-          } else if (nextData) {
-            picker.noTimesWeek = true;
-            sendNoTimesSignal();
-          }
-        }
+        if (!availableDates.length) { picker.noTimesWeek = true; sendNoTimesSignal(); }
       }
-
-      const live = liveSlots(monthData);
-      const availableDates = live?.availableDates || [];
-      const slotsByDate = live?.slotsByDate || {};
 
       if (availableDates.length > 0 && !calendarViewTracked) {
         calendarViewTracked = true;
@@ -967,41 +996,12 @@ document.addEventListener('DOMContentLoaded', () => {
         picker.selectedDate = null;
       }
 
-      const firstDayOfMonth = new Date(picker.year, picker.month, 1);
-      const startingDayOfWeek = firstDayOfMonth.getDay();
-      const daysInMonth = new Date(picker.year, picker.month + 1, 0).getDate();
-      const daysInPrevMonth = new Date(picker.year, picker.month, 0).getDate();
-
-      const dayCells = [];
-      for (let i = startingDayOfWeek - 1; i >= 0; i--) {
-        dayCells.push({ dayNum: daysInPrevMonth - i, isCurrentMonth: false });
-      }
-
-      const todayZero = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-      for (let d = 1; d <= daysInMonth; d++) {
-        const cellDate = new Date(picker.year, picker.month, d);
-        const cellDateStr = `${picker.year}-${pad(picker.month + 1)}-${pad(d)}`;
-        const isPast = cellDate < todayZero;
-        const hasSlots = availableDates.includes(cellDateStr); // Cal.com decides the open days (Sundays too)
-
-        dayCells.push({
-          dayNum: d,
-          cellDateStr,
-          isCurrentMonth: true,
-          isDisabled: isPast || !hasSlots,
-          isSelected: !!picker.selectedDate && dateKey(picker.selectedDate) === cellDateStr
-        });
-      }
-
-      const totalCells = dayCells.length > 35 ? 42 : 35;
-      for (let i = 1, remaining = totalCells - dayCells.length; i <= remaining; i++) {
-        dayCells.push({ dayNum: i, isCurrentMonth: false });
-      }
-
-      const daysGridHtml = dayCells.map(cell => {
-        if (!cell.isCurrentMonth) return `<div class="cal-day-cell other-month">${cell.dayNum}</div>`;
-        if (cell.isDisabled) return `<div class="cal-day-cell disabled">${cell.dayNum}</div>`;
-        return `<button type="button" class="cal-day-cell available ${cell.isSelected ? 'selected' : ''}" data-day="${cell.dayNum}" data-date="${cell.cellDateStr}" aria-pressed="${cell.isSelected ? 'true' : 'false'}" aria-label="${monthNames[picker.month]} ${cell.dayNum}">${cell.dayNum}</button>`;
+      const daysGridHtml = weekDays().map(d => {
+        const key = dateKey(d);
+        const label = `<span class="week-day-name">${dayShort[d.getDay()]}</span><span class="week-day-num">${d.getDate()}</span>`;
+        if (!availableDates.includes(key)) return `<div class="week-day disabled" aria-disabled="true">${label}</div>`;
+        const sel = !!picker.selectedDate && dateKey(picker.selectedDate) === key;
+        return `<button type="button" class="week-day available ${sel ? 'selected' : ''}" data-date="${key}" aria-pressed="${sel ? 'true' : 'false'}" aria-label="${dayShort[d.getDay()]} ${d.getDate()} ${monthNames[d.getMonth()]}">${label}</button>`;
       }).join('');
 
       let availableSlots = [];
@@ -1037,8 +1037,7 @@ document.addEventListener('DOMContentLoaded', () => {
             <div class="time-slots-grid">${afternoonSlots.map(renderSlotBtn).join('')}</div>`;
         }
       } else {
-        // Both months empty: the 7-day line. Only one empty month (the other has times): "No open times this month."
-        slotsHtml = `<p class="cal-status">${msg(picker.noTimesWeek ? 'msgNoneWeek' : 'msgNone')}</p>`;
+        slotsHtml = `<p class="cal-status">${msg('msgNoneWeek')}</p>`; // no times in the 7 days
       }
 
 
@@ -1050,25 +1049,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
       container.innerHTML = `
         ${picker.bookingError ? `<p class="cal-error" role="alert">${msg(picker.bookingError === 'taken' ? 'msgTaken' : 'msgBookingError')}</p>` : ''}
-        <div class="month-calendar-wrapper">
-          <div class="cal-layout-row">
-            <div>
-              <div class="month-nav-header">
-                <button type="button" class="month-nav-btn" id="cal-prev-month" aria-label="Previous month">
-                  <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M11 3L5 9l6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                </button>
-                <div class="month-title">${monthNames[picker.month]} ${picker.year}</div>
-                <button type="button" class="month-nav-btn" id="cal-next-month" aria-label="Next month">
-                  <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M7 3l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                </button>
-              </div>
-              <div class="calendar-weekdays-grid">
-                <div>SUN</div><div>MON</div><div>TUE</div><div>WED</div><div>THU</div><div>FRI</div><div>SAT</div>
-              </div>
-              <div class="calendar-days-grid">${daysGridHtml}</div>
-            </div>
-            <div class="time-slots-container">${slotsHtml}</div>
-          </div>
+        <div class="month-calendar-wrapper week-picker">
+          <div class="week-days" role="group" aria-label="The next 7 days">${daysGridHtml}</div>
+          <div class="time-slots-container">${slotsHtml}</div>
 
           <div class="slot-summary-box">
             <div class="selected-slot-badge">${activeFullSlot}</div>
@@ -1077,26 +1060,13 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>
       `;
 
-      const shiftMonth = (delta) => {
-        picker.month += delta;
-        if (picker.month < 0) { picker.month = 11; picker.year--; }
-        if (picker.month > 11) { picker.month = 0; picker.year++; }
-        picker.selectedDate = null;
-        picker.selectedTimeStr = null;
-        picker.bookingError = false;
-        fetchAndRenderCalendar('#cal-' + (delta < 0 ? 'prev' : 'next') + '-month');
-      };
-
-      container.querySelector('#cal-prev-month').addEventListener('click', () => shiftMonth(-1));
-      container.querySelector('#cal-next-month').addEventListener('click', () => shiftMonth(1));
-
-      container.querySelectorAll('.cal-day-cell.available').forEach(cell => {
+      container.querySelectorAll('.week-day.available').forEach(cell => {
         cell.addEventListener('click', () => {
-          const dayNum = parseInt(cell.dataset.day, 10);
-          picker.selectedDate = new Date(picker.year, picker.month, dayNum);
+          const parts = cell.dataset.date.split('-');
+          picker.selectedDate = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
           picker.selectedTimeStr = null;
           picker.bookingError = false;
-          fetchAndRenderCalendar(`.cal-day-cell[data-day="${dayNum}"]`);
+          fetchAndRenderCalendar(`.week-day[data-date="${cell.dataset.date}"]`);
         });
       });
 
@@ -1275,7 +1245,8 @@ document.addEventListener('DOMContentLoaded', () => {
       timezone: payload.timezone,
       rescheduleUrl: (result && result.rescheduleUrl) || '',
       bookingCode: (result && result.bookingCode) || '', // "Ref …" on the WhatsApp confirm message
-      paid: true // the server books only with a confirmed payment, so the thank-you page says "Payment received" 
+      detailsCode: (result && result.detailsCode) || '', // Fee flow 05 point 5: "Complete your details" (/?d=)
+      needsDetails: !!(result && result.detailsCode)
     };
     ss.set('sv_booked', JSON.stringify(booked));
     wizardState.booked = true;
@@ -1356,13 +1327,15 @@ document.addEventListener('DOMContentLoaded', () => {
       company, role: roleInput.value.trim(), city: cityInput.value.trim(),
       gstin, leads: companyChoice.leads, problem: companyChoice.problem
     };
-    if (resume && resume.payCode) body.pay_code = resume.payCode; else body.lead_event_id = wizardState.lead_event_id;
+    if (resume && resume.detailsCode) body.details_code = resume.detailsCode;
+    else if (resume && resume.payCode) body.pay_code = resume.payCode; else body.lead_event_id = wizardState.lead_event_id;
     const { data } = await api('/api/company-details', body, 10000);
     if (data && data.ok && data.eventId) trackPay('CompanyFormDone', {}, true, data.eventId, data.test || bookingTest);
+    if (data && data.ok) { // step 3 is done: the thank-you page no longer asks for it
+      try { const bk = JSON.parse(ss.get('sv_booked') || 'null'); if (bk) { bk.needsDetails = false; ss.set('sv_booked', JSON.stringify(bk)); } } catch (err) {}
+    }
     finishToThankYou(); // the booking is made either way
   });
-  const skipBtn = document.getElementById('btn-company-skip');
-  if (skipBtn) skipBtn.addEventListener('click', finishToThankYou);
 
   // Back from /thank-you can restore this page from the browser's cache: the pop-up goes to the thank-you page again
   window.addEventListener('pageshow', (e) => {
@@ -1388,6 +1361,7 @@ document.addEventListener('DOMContentLoaded', () => {
     resume = null;
     ss.del('sv_resume');
     ss.del('sv_paycode');
+    ss.del('sv_details');
     showResumeParts(false);
   }
 
@@ -1490,6 +1464,21 @@ document.addEventListener('DOMContentLoaded', () => {
     await checkPayment();
   }
 
+  // "Complete your details" (/?d=, Fee flow 05 point 5): step 3 for that booking, from the thank-you page or the email
+  async function tryDetails() {
+    const code = ss.get('sv_details');
+    if (!code) return false;
+    const { res, data } = await api('/api/details/resume', { code }, 8000);
+    if (!res) return false;
+    if (!data || !data.ok || data.done) { ss.del('sv_details'); return false; }
+    resume = { detailsCode: code, firstName: String(data.firstName || '') };
+    wizardState.paid = true;
+    wizardState.step = '3';
+    openModal(null);
+    goToStep('3');
+    return true;
+  }
+
   // An unpaid follow-up's link (/?u=): the pop-up opens at step 1
   // An unpaid follow-up's link (/?u=): step 1 with the saved details (only the first name shows) and the tick box
   async function tryFollowUp() {
@@ -1534,7 +1523,12 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  // Booked in this tab already (back on the page after /thank-you): the button goes to the thank-you page, never
+  // step 1's Pay button (Fee flow 05 point 11). A link with a code (/?d=, /?p=, /?r=) still opens its own step.
+  if (ss.get('sv_booked')) { wizardState.paid = true; wizardState.booked = true; }
+
   (async () => {
+    if (await tryDetails()) return;
     if (await tryPayCode()) return;
     if (await tryResume()) return;
     await tryPayReturn();

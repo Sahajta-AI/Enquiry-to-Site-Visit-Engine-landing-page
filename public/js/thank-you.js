@@ -88,8 +88,11 @@
       // The date shows once, in the card ("Scheduled for" and the time in bold); no grey line under the heading
 
       show($('ty-tick'), true);
-      // Fee flow 13: a paid booking says so near the top
-      show($('ty-paid'), !!booking.paid);
+      // Fee flow 05 point 5: step 3 not filled -> "Complete your details" (opens step 3 for this booking)
+      if (booking.needsDetails && /^[A-Za-z0-9_-]{16,64}$/.test(booking.detailsCode || '')) {
+        $('ty-details-link').href = '/?d=' + booking.detailsCode;
+        show($('ty-details'), true);
+      }
       show($('ty-card-label'), true);
       setText('ty-card-time', when);
       show($('ty-card-time'), true);

@@ -121,6 +121,16 @@ pageshow, focus) and whenever the pop-up opens: paid -> step 2 (booked -> /thank
 "Confirming your payment". Closing Razorpay's window never says "no money was taken" until Razorpay shows no payment
 or only a failed one on the order (status `attempt`: none / failed / pending); before checkout opens again the order
 is always checked with Razorpay. No bot check before payment. "Pick your time" emails at 5 minutes and 24 hours.
+While this person's payment from another visit or device is still going on (UPI created/authorised, order from the
+last 10 minutes), no second order: the page shows "Checking your payment…" and asks again (`check_only`). After 2.5
+minutes still pending: "We're still checking. We'll email you as soon as it's confirmed" with "Try again". The "already
+paid" email goes at most once an hour per person; a TEST_EMAILS payment never blocks a real try. /api/lead keeps every
+lead (a trap or a very fast form is marked "possible bot" in Odoo, with no Meta Lead and no unpaid follow-up).
+
+Step 2 shows only the next 7 days. Step 3 has one button, "Finish booking"; closing the pop-up there keeps the booking
+and opens the thank-you page, which shows "Complete your details" (/?d=code, step 3 for that booking) until it is
+filled. The "Complete your details" email (30 minutes after booking) and its reminder before the call are queued
+(`details-email` jobs) but send nothing until Shubhang's copy is filled in (`DETAILS_COPY` in lib/emails.js).
 
 Refunds: only a full refund of the payment the booking was made with marks it refunded (no booking with it, a credit
 note in Odoo). Refunding a double charge, or a part of the fee, changes nothing: an Odoo note and an alert to Shubhang.

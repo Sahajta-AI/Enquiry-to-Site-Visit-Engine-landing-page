@@ -212,7 +212,8 @@ app.post('/api/lead', async (req, res) => {
   res.status(out.status).json(out.body);
   if (out.leadEvent) lafter.after(() => lmeta.send(out.leadEvent));
   // Fee flow 12: no payment 15 minutes after step 1 -> the unpaid follow-up (checked again at every send)
-  if (out.odooLead) lafter.after(() => require('./lib/unpaid').arm(out.odooLead.leadEventId, { name: out.odooLead.name, email: out.odooLead.email, whatsapp_number: out.odooLead.phone })
+  // A possible bot (Fee flow 05 point 11) is saved, but gets no unpaid follow-up emails (a bot fills in strangers' emails)
+  if (out.odooLead && !out.odooLead.possibleBot) lafter.after(() => require('./lib/unpaid').arm(out.odooLead.leadEventId, { name: out.odooLead.name, email: out.odooLead.email, whatsapp_number: out.odooLead.phone })
     .catch(err => console.error('⚠️ [Unpaid follow-up not armed]:', logsafe.safe(err.message))));
   if (out.odooLead) {
     lafter.after(() => lodooleads.onLead(out.odooLead));
@@ -614,6 +615,17 @@ app.post('/api/pay/resume', async (req, res) => {
   }
 });
 
+// "Complete your details" (/?d=code, Fee flow 05 point 5): the first name and whether step 3 is done; nothing else
+app.post('/api/details/resume', async (req, res) => {
+  if (!lleads.originAllowed(req)) return res.status(403).json({ ok: false });
+  try {
+    const r = await lpayments.lookupDetailsCode(req.body && req.body.code);
+    res.json(r ? { ok: true, firstName: r.firstName, done: r.done } : { ok: false });
+  } catch (err) {
+    res.json({ ok: false });
+  }
+});
+
 // An unpaid follow-up's link (/?u=code): the first name and the visit to pay for; nothing else
 app.post('/api/pay/followup', async (req, res) => {
   if (!lleads.originAllowed(req)) return res.status(403).json({ ok: false });
@@ -698,7 +710,7 @@ app.post('/api/submit-lead', async (req, res) => {
     const b = paid.rec.booking || {};
     // A retry for the same time gets that booking back; any other time: one call per payment
     if (b.slotDate === req.body.slotDate && b.slotTime === req.body.slotTime) {
-      return res.status(200).json({ success: true, ok: true, test: !!paid.rec.test, whatsappNumber: config.WHATSAPP_NUMBER, rescheduleUrl: b.rescheduleUrl || null, bookingCode: b.bookingCode || '', lead: { name: paid.rec.name } });
+      return res.status(200).json({ success: true, ok: true, test: !!paid.rec.test, whatsappNumber: config.WHATSAPP_NUMBER, rescheduleUrl: b.rescheduleUrl || null, bookingCode: b.bookingCode || '', detailsCode: paid.rec.company ? '' : (paid.rec.detailsCode || ''), lead: { name: paid.rec.name } });
     }
     return res.status(409).json({ success: false, ok: false, code: 'already-booked', error: 'You already have a call booked. The details are in your email.', existing: null, whatsappNumber: config.WHATSAPP_NUMBER });
   }
@@ -714,6 +726,7 @@ app.post('/api/submit-lead', async (req, res) => {
   // Two tabs booking with one payment at once: one goes ahead. Released when the reply goes, unless the payment was used.
   if (!(await lpayments.claimBooking(payId).catch(() => true))) return fail(409, 'busy', BOOKING_ERROR);
   let payUsed = false;
+  let detailsCode = '';
   res.once('finish', () => { if (!payUsed) lpayments.releaseBooking(payId); });
 
   const {
@@ -900,7 +913,8 @@ app.post('/api/submit-lead', async (req, res) => {
 
   // The payment is used by this booking (a retry for the same time gets it back; any other booking needs a new payment)
   try {
-    await lpayments.useForBooking(payId, { uid: bookingUid, slotDate, slotTime, rescheduleUrl, bookingCode, start: startDt.toISOString() });
+    const usedRec = await lpayments.useForBooking(payId, { uid: bookingUid, slotDate, slotTime, rescheduleUrl, bookingCode, start: startDt.toISOString() });
+    detailsCode = (usedRec && usedRec.detailsCode) || '';
     payUsed = true;
   } catch (useErr) {
     console.error('⚠️ [Payment not marked used]:', logsafe.safe(useErr.message));
@@ -929,6 +943,7 @@ app.post('/api/submit-lead', async (req, res) => {
     whatsappNumber: config.WHATSAPP_NUMBER,
     rescheduleUrl,
     bookingCode,
+    detailsCode, // Fee flow 05 point 5: the "Complete your details" link on the thank-you page
     lead: { name, company, email, bookedSlot: bookedSlot || 'Pending calendar confirmation' }
   });
 

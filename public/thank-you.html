@@ -23,8 +23,8 @@
 
   <link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/syne-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/css/main.css?v=2.10.6">
-  <link rel="stylesheet" href="/css/thank-you.css?v=1.0.9">
+  <link rel="stylesheet" href="/css/main.css?v=2.16.0">
+  <link rel="stylesheet" href="/css/thank-you.css?v=1.1.0">
 
   <!-- Meta Pixel at once (Notion URGENT, 27 Nov: landing page views were lost while the Pixel waited for sv-core.js and
        /api/config). The live Pixel only on warmchain.sahajta.com, the Sandbox Pixel anywhere else (previews, local).
@@ -59,7 +59,6 @@
           <span class="ty-tick-ring"><span class="ty-tick-pulse"></span><span class="ty-tick-pulse ty-tick-pulse--2"></span><span class="ty-tick-disc"><svg viewBox="0 0 24 24" width="28" height="28"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span></span>
         </div>
 
-        <p class="ty-paid" id="ty-paid" hidden><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Payment received</span></p>
         <h1 class="ty-h1" id="ty-h1">Your Lead Conversion Clarity Call: before we meet</h1>
         <p class="ty-sub" id="ty-sub" hidden></p>
 
@@ -85,6 +84,7 @@
             <span>The invite with the Google Meet link is in your email.</span>
           </p>
           <p class="ty-resched" id="ty-resched" hidden>Need a different time? <a id="ty-resched-link" href="#">Reschedule</a></p>
+          <p class="ty-details" id="ty-details" hidden><a id="ty-details-link" href="#">Complete your details</a></p>
         </div>
 
         <a class="ty-watch" id="ty-watch" href="#before" hidden>
@@ -133,7 +133,6 @@
                 <span class="ty-video-badge"><svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></span>
               </button>
             </div>
-            <p class="ty-video-title">Before your Lead Conversion Clarity Call</p>
           </div>
         </div>
 
@@ -245,6 +244,6 @@
     </div>
   </div>
 
-  <script src="/js/thank-you.js?v=1.1.4" defer></script>
+  <script src="/js/thank-you.js?v=1.1.5" defer></script>
 </body>
 </html>

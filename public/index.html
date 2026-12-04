@@ -27,16 +27,16 @@
 
   <link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/syne-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/css/main.css?v=2.15.0">
+  <link rel="stylesheet" href="/css/main.css?v=2.16.0">
 
-  <!-- Links with a code (/?r= a nudge, /?p= "Pick your time", /?u= an unpaid follow-up, /?pay_s= back from Razorpay's
+  <!-- Links with a code (/?r= a nudge, /?p= "Pick your time", /?u= an unpaid follow-up, /?d= "Complete your details", /?pay_s= back from Razorpay's
        redirect): keep the code in session memory and take it out of the address BEFORE the Meta Pixel and Clarity load,
        so neither records it. -->
   <script>
     (function () {
       try {
         var u = new URL(window.location.href);
-        var keys = { r: 'sv_resume', p: 'sv_paycode', u: 'sv_followup', pay_s: 'sv_pay_s' };
+        var keys = { r: 'sv_resume', p: 'sv_paycode', u: 'sv_followup', pay_s: 'sv_pay_s', d: 'sv_details' };
         var changed = false;
         Object.keys(keys).forEach(function (k) {
           var v = u.searchParams.get(k);
@@ -460,6 +460,7 @@
        data-msg-none="No open times this month."
        data-msg-none-week="No open times in the next 7 days. We’ll WhatsApp you a time."
        data-msg-welcome="Welcome back, {name}."
+       data-msg-still-checking="We’re still checking. We’ll email you as soon as it’s confirmed."
        data-msg-already-paid="You’ve already paid. We’ve just emailed you a link to pick your time."
        data-msg-load-error="We couldn’t load open times. Please check your connection and try again."
        data-msg-retry="Try again"
@@ -472,7 +473,7 @@
        data-label-afternoon="Afternoon and evening"
        data-msg-pay-error="We couldn’t start the payment. Please try again, or WhatsApp us."
        data-msg-pay="Pay ₹299 + GST and pick a time"
-       data-msg-pay-wait="Opening Razorpay…"
+       data-msg-pay-wait="Opening secure payment…"
        data-err-phone-intl="Please enter your number with the country code, like +971 50 123 4567.">
     <div class="modal-container">
 
@@ -548,7 +549,6 @@
 
             <div class="pay-footer">
               <button type="submit" class="btn-primary btn-pay" id="btn-pay" disabled>Pay ₹299 + GST and pick a time</button>
-              <p class="pay-note">Razorpay opens to pay · GST invoice</p>
             </div>
           </form>
         </div>
@@ -625,7 +625,6 @@
               <span class="error-msg">Please pick one.</span>
             </fieldset>
             <div class="wizard-footer">
-              <button type="button" class="btn-back" id="btn-company-skip">Skip</button>
               <button type="submit" class="btn-primary" id="btn-company-submit">Finish booking</button>
             </div>
           </form>
@@ -636,6 +635,6 @@
   </div>
 
   <script src="/js/sv-core.js?v=1.0.4" defer></script>
-  <script src="/js/app.js?v=2.15.0" defer></script>
+  <script src="/js/app.js?v=2.16.0" defer></script>
 </body>
 </html>

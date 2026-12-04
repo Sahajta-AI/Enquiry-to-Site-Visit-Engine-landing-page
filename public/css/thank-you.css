@@ -73,23 +73,6 @@ body.ty {
 
 .ty-tick[hidden] { display: none; }
 
-/* Fee flow 13: "Payment received", a small green pill above the heading (paid bookings only) */
-.ty-paid {
-  display: flex;
-  width: fit-content;
-  align-items: center;
-  gap: 6px;
-  margin: 18px auto 0;          /* clear of the tick's outer ring, which is drawn outside its box on a phone */
-  padding: 5px 12px 5px 10px;
-  border-radius: 999px;
-  background: var(--ty-green-pale);
-  color: var(--ty-green);
-  font-size: 0.875rem;
-  font-weight: 600;
-  line-height: 1.2;
-}
-.ty-paid[hidden] { display: none; }
-.ty-paid svg { flex: none; }
 
 /* Outer ring is about twice the disc; on a phone it is drawn outside the box so it never pushes the h1 down */
 .ty-tick-ring {
@@ -503,13 +486,6 @@ body.ty {
 }
 .ty-video-wrap.bar-up .sales-bar { opacity: 1; pointer-events: auto; }
 
-.ty-video-title {
-  margin-top: 10px;
-  text-align: center;
-  font-size: 0.8125rem;
-  color: var(--ty-grey-text);
-}
-
 /* Homework box */
 .ty-hw {
   background: var(--ty-white);
@@ -714,7 +690,6 @@ body.ty {
 @media (max-width: 767px) {
   .ty-top { padding-bottom: 32px; }
   .ty-tick { margin: 22px 0 14px; }
-  .ty-paid { margin-top: 32px; }  /* the tick's ring overflows its box here */
   .ty-tick-ring::before { inset: -20px; }
   .ty-h1 { margin-top: 8px; }
 }
@@ -733,3 +708,8 @@ body.ty {
 .rs-done-title { font-family: var(--font-heading); font-size: 1.35rem; font-weight: 700; margin-bottom: 0.5rem; }
 .rs-done p { color: var(--ink-soft); margin-bottom: 1.25rem; }
 .rs-fallback { display: inline-block; margin-top: 0.75rem; color: var(--green); font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
+
+/* Fee flow 05 point 5: "Complete your details" (step 3 not filled yet) */
+.ty-details { margin: 14px 0 0; text-align: center; font-size: 0.9375rem; font-weight: 600; }
+.ty-details[hidden] { display: none; }
+.ty-details a { color: var(--ty-green); text-decoration: underline; text-underline-offset: 3px; }

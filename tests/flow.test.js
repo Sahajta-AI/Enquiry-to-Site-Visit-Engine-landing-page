@@ -612,7 +612,7 @@ const lead = (over) => Object.assign({
 // tomorrow (India time), so the booking time is always in the future and inside the 8 days
 const day = (plus) => new Date(Date.now() + 5.5 * 3600 * 1000 + 86400000 * (plus || 1)).toISOString().slice(0, 10);
 
-test('part 7: bots (trap filled, sent too fast, made-up id) send nothing', async () => {
+test('part 7: possible bots (trap filled, sent too fast) and a made-up id send no email', async () => {
   reset();
   const trapped = lead({ hp_note: 'http://spam', _unpaid: true });
   const fast = lead({ form_ms: 300, _unpaid: true });
@@ -622,7 +622,6 @@ test('part 7: bots (trap filled, sent too fast, made-up id) send nothing', async
     assert.ok(['no-record', 'skipped:unpaid'].includes(r.result), r.result);
   }
   assert.strictEqual(sent.length, 0);
-  assert.strictEqual(published.length, 0);
 });
 
 test('part 7: ad-source keys are not saved while NEW_TRACKING is off, and are saved when it is on', async () => {
@@ -756,15 +755,15 @@ test('7.1 /api/lead: the server checks every input, not only the form', async ()
   assert.strictEqual(metaCalls.length <= 3, true, 'a Lead for each accepted one only');
 });
 
-test('7.2 spam: a trap or a form sent in under 3 seconds gets an "all fine" reply and nothing happens', async () => {
+test('7.2 (Fee flow 05 point 11, 4 Dec): a trap or a form sent in under 3 seconds (autofill) is still saved, marked "possible bot"; no Meta Lead for it', async () => {
   reset();
   for (const over of [{ hp_note: 'x' }, { form_ms: 2999 }, { form_ms: 0 }]) {
     const b = lead(over);
-    assert.deepStrictEqual(await (await post('/api/lead', b)).json(), { ok: true, test: false });
-    assert.strictEqual(await store.get('lead:' + b.lead_event_id), null, 'nothing kept');
+    assert.strictEqual((await (await post('/api/lead', b)).json()).ok, true);
+    assert.ok(await store.get('lead:' + b.lead_event_id), 'the lead is kept');
   }
   await new Promise(r => setTimeout(r, 100));
-  assert.strictEqual(metaCalls.length, 0, 'nothing sent to Meta');
+  assert.strictEqual(metaCalls.filter(c => c.event.event_name === 'Lead').length, 0, 'no Meta Lead');
 });
 
 test('5.3 store refuses the write: an error reply so the browser retries, and Shubhang gets the person\'s details', async () => {
@@ -1824,6 +1823,118 @@ test('Fee flow 05.4 + 05.5 + 05.9 (Shubhang, 4 Dec): status says whether the ord
   const due = published.map(p => p.notBefore * 1000).filter(x => x > t0 + 4 * 60000 && x < t0 + 6 * 60000 + 5000);
   assert.ok(due.length >= 1, 'a job about 5 minutes after paying');
   assert.ok(!published.some(p => Math.abs(p.notBefore * 1000 - (t0 + 30 * 60000)) < 60000), 'nothing at 30 minutes');
+});
+
+test('Fee flow 05 point 8 (4 Dec): while this person\'s payment from another device is still going on (UPI created/authorised), no second order: "in-progress"; asking again (check_only) says "already paid" once it goes through, or "clear" if it didn\'t', async () => {
+  reset();
+  const a = step1({ email: 'twodev@example.com', whatsapp_number: '9822233371' });
+  const oa = await payOrder(a);
+  const pa = capture(oa.body.checkout.orderId, { status: 'created' }); // the UPI app is open on device A
+  const b = step1({ email: 'twodev@example.com', whatsapp_number: '9822233371' }); // device B (Chrome, no saved visit)
+  const rb = await payOrder(b);
+  assert.deepStrictEqual([rb.status, rb.body.code], [409, 'in-progress']);
+  assert.strictEqual(rzpOrders.length, 1, 'no second order');
+  // the same number with another email: blocked too
+  assert.strictEqual((await payOrder(step1({ email: 'x2@example.com', whatsapp_number: '9822233371' }))).body.code, 'in-progress');
+  // it goes through: "already paid" (and the link by email)
+  pa.status = 'captured';
+  const again = await payOrder(Object.assign({}, b, { check_only: true }));
+  assert.strictEqual(again.body.code, 'already-paid');
+  assert.strictEqual(rzpOrders.length, 1);
+  // didn't go through: clear, then a normal order
+  reset();
+  const c = step1({ email: 'twodev2@example.com', whatsapp_number: '9822233372' });
+  const oc = await payOrder(c);
+  const pc = capture(oc.body.checkout.orderId, { status: 'created' });
+  const d = step1({ email: 'twodev2@example.com', whatsapp_number: '9822233372' });
+  assert.strictEqual((await payOrder(d)).body.code, 'in-progress');
+  pc.status = 'failed';
+  assert.deepStrictEqual((await payOrder(Object.assign({}, d, { check_only: true }))).body, { ok: true, clear: true });
+  assert.strictEqual(rzpOrders.length, 1, 'check_only never makes an order');
+  assert.ok((await payOrder(d)).body.checkout, 'now a normal order');
+});
+
+test('Fee flow 05 points 10 + 13 (4 Dec): the "already paid" email goes at most once an hour per person (by email or by number); a TEST_EMAILS payment never blocks a real try from the same number', async () => {
+  reset();
+  const a = step1({ email: 'hour@example.com', whatsapp_number: '9822233373' });
+  await payNow(a);
+  await lafter._idle();
+  sent.length = 0;
+  for (const over of [{ email: 'hour@example.com' }, { email: 'other-hour@example.com' }, { email: 'hour@example.com', whatsapp_number: '9822299998' }]) {
+    assert.strictEqual((await payOrder(step1(Object.assign({ whatsapp_number: '9822233373' }, over)))).body.code, 'already-paid');
+  }
+  await lafter._idle();
+  assert.strictEqual(sent.filter(e => e.subject === 'Got your ₹299 + GST. Next: pick a time').length, 1, 'one email in the hour');
+  // a test payment (TEST_EMAILS) by this number: a real email from the same number pays as normal
+  reset();
+  const cfgLib = require(path.join(tmp, 'lib', 'config.js'));
+  const realIsTest = cfgLib.isTest;
+  cfgLib.isTest = (e) => String(e || '').toLowerCase() === 'tester@example.com'; // as on production
+  try {
+    await payNow(step1({ email: 'tester@example.com', whatsapp_number: '9822233374' }));
+    const real = await payOrder(step1({ email: 'real-person@example.com', whatsapp_number: '9822233374' }));
+    assert.ok(real.body.checkout, 'not blocked by the test payment');
+    // and a test try from that number is still told "already paid"
+    assert.strictEqual((await payOrder(step1({ email: 'tester@example.com', whatsapp_number: '9822233374' }))).body.code, 'already-paid');
+  } finally { cfgLib.isTest = realIsTest; }
+});
+
+test('Fee flow 06 card (4 Dec): two payments on one visit at the same moment: one counts, the other alerts "Charged twice"; an old carry-over record (ref) can\'t book or see the payment', async () => {
+  reset();
+  const b = step1({ email: 'race@example.com', whatsapp_number: '9822233375' });
+  const o = await payOrder(b);
+  const p1 = capture(o.body.checkout.orderId);
+  const p2 = capture(o.body.checkout.orderId);
+  await Promise.all([
+    rzpHook({ event: 'payment.captured', payload: { payment: { entity: p1 } } }),
+    rzpHook({ event: 'payment.captured', payload: { payment: { entity: p2 } } })
+  ]);
+  await lafter._idle();
+  const rec = await store.get('pay:' + b.lead_event_id);
+  assert.ok([p1.id, p2.id].includes(rec.paymentId));
+  assert.strictEqual(sent.filter(e => e.subject === 'Charged twice: please refund one payment').length, 1);
+  assert.strictEqual(metaCalls.filter(c => c.event.event_name === 'Purchase').length, 1, 'one Purchase');
+  // an old ref record
+  const old = crypto.randomUUID();
+  await store.set('pay:' + old, { leadEventId: old, ref: b.lead_event_id, status: 'paid' }, { ttl: 600 });
+  assert.strictEqual((await rawPost('/api/submit-lead', slotFor({ lead_event_id: old }))).status, 402);
+  assert.strictEqual((await payStatus('lead_event_id=' + old)).status, 'none');
+});
+
+test('Fee flow 05 point 5 (4 Dec): a paid booking without step 3 gets a "Complete your details" code (/?d=): it opens step 3 for that booking and saves it; the emails are queued but held until Shubhang\'s copy is in; nothing once step 3 is done', async () => {
+  reset();
+  const b = step1({ email: 'details@example.com', name: 'Dia Shah', whatsapp_number: '9822233376' });
+  await payNow(b);
+  const booked = await (await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id }))).json();
+  assert.strictEqual(booked.success, true);
+  assert.match(booked.detailsCode, /^[A-Za-z0-9_-]{22}$/);
+  const r = await (await rawPost('/api/details/resume', { code: booked.detailsCode })).json();
+  assert.deepStrictEqual(r, { ok: true, firstName: 'Dia', done: false });
+  assert.deepStrictEqual(await (await rawPost('/api/details/resume', { code: 'nope-nope-nope-nope-1' })).json(), { ok: false });
+  // the emails: queued, held (no copy yet)
+  await lafter._idle();
+  const payments = require(path.join(tmp, 'lib', 'payments.js'));
+  assert.strictEqual(await payments.runDetailsEmail(b.lead_event_id, 1), 'skipped:no-copy');
+  // step 3 through the link
+  const saved = await (await rawPost('/api/company-details', { details_code: booked.detailsCode, company: 'Shah Homes', role: 'Owner', city: 'Pune', gstin: '', leads: '3,000+', problem: 'No-shows' })).json();
+  assert.strictEqual(saved.ok, true);
+  assert.strictEqual((await store.get('pay:' + b.lead_event_id)).company.company, 'Shah Homes');
+  assert.strictEqual((await (await rawPost('/api/details/resume', { code: booked.detailsCode })).json()).done, true);
+  assert.strictEqual(await payments.runDetailsEmail(b.lead_event_id, 1), 'skipped:done');
+  // with copy in place (test only): the email goes, once
+  const emails = require(path.join(tmp, 'lib', 'emails.js'));
+  const c = step1({ email: 'details2@example.com', name: 'Om Rao', whatsapp_number: '9822233377' });
+  await payNow(c);
+  await rawPost('/api/submit-lead', slotFor({ lead_event_id: c.lead_event_id, slotTime: '12:00 PM' }));
+  const realDetails = emails.detailsEmail;
+  emails.detailsEmail = (n, x) => ({ subject: 'S' + n, text: 'Hi ' + x.first + ' ' + x.link, boldLines: [] });
+  try {
+    assert.strictEqual(await payments.runDetailsEmail(c.lead_event_id, 1), 'sent');
+    assert.strictEqual(await payments.runDetailsEmail(c.lead_event_id, 1), 'duplicate');
+  } finally { emails.detailsEmail = realDetails; }
+  const mail = sent.find(e => e.subject === 'S1');
+  assert.strictEqual(mail.to, 'details2@example.com');
+  assert.match(mail.text, /\/\?d=[A-Za-z0-9_-]{22}/);
 });
 
 test('Fee flow 10: the same number in another format is the same person: "already paid", no second order', async () => {
