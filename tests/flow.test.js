@@ -2178,6 +2178,36 @@ test('Fee flow 07 (4 Dec night): the "already paid" email and the 5-minute "Pick
   assert.ok(/wa\.me\//.test(alerts[0].text));
 });
 
+test('Fee flow 12 (4 Dec night): the daily limit defaults to 200; a lead the limit stopped still gets Shubhang\'s "Payment pending" reminder at +24 h; a returning person with no upcoming call and no unused payment gets the follow-up again', async () => {
+  const cfgLib = require(path.join(tmp, 'lib', 'config.js'));
+  const unpaid = require(path.join(tmp, 'lib', 'unpaid.js'));
+  const keepLimit = process.env.NUDGE_DAILY_LIMIT;
+  delete process.env.NUDGE_DAILY_LIMIT;
+  assert.strictEqual(cfgLib.nudgeDailyLimit(), 200);
+  process.env.NUDGE_DAILY_LIMIT = '1';
+  try {
+    reset();
+    const a = lead({ email: 'lim1@example.com', whatsapp_number: '9811100401', _unpaid: true });
+    const b = lead({ email: 'lim2@example.com', whatsapp_number: '9811100402', _unpaid: true });
+    await post('/api/lead', a); await post('/api/lead', b);
+    await lafter._idle();
+    assert.strictEqual(await unpaid.run(a.lead_event_id, 1), 'sent');
+    const before = published.length;
+    assert.strictEqual(await unpaid.run(b.lead_event_id, 1), 'skipped:daily-limit');
+    assert.strictEqual(published.length, before + 1, 'the reminder job is queued');
+    assert.strictEqual(await unpaid.runReminderOnly(b.lead_event_id), 'reminder');
+  } finally { if (keepLimit === undefined) delete process.env.NUDGE_DAILY_LIMIT; else process.env.NUDGE_DAILY_LIMIT = keepLimit; }
+  // back after an old payment and booking (the marks are still there), but no upcoming call and no unused payment
+  reset();
+  await store.set('payused:back@example.com', { id: 'old' }, { ttl: 600 });
+  await store.set('booked:back@example.com', { at: Date.now() }, { ttl: 600 });
+  const rec = { leadEventId: crypto.randomUUID(), lead: { name: 'Back Again', email: 'back@example.com', phone: '9811100403' }, sent: {} };
+  assert.strictEqual(await unpaid.stopReason(rec), null, 'gets the follow-up');
+  // with a real upcoming call: stopped
+  calByEmail['back@example.com'] = [{ uid: 'up-back', createdAt: new Date().toISOString(), start: new Date(Date.now() + 86400000).toISOString(), status: 'accepted' }];
+  assert.strictEqual(await unpaid.stopReason(rec), 'booked');
+});
+
 test('Fee flow 10: the same number in another format is the same person: "already paid", no second order', async () => {
   reset();
   const b = step1({ email: 'fmt1@example.com', whatsapp_number: '9822200011' });
@@ -2282,7 +2312,8 @@ test('Fee flow 12: not paid after 15 min -> 4 emails (+15 min, +8 h, +24 h, +48 
     await lafter._idle();
     const job = published.find(p => !p.ran);
     const started = Date.now();
-    assert.ok(Math.abs(job.notBefore * 1000 - (started + 15 * 60 * 1000)) < 5000, 'first one 15 minutes after step 1');
+    const unpaidLib = require(path.join(tmp, 'lib', 'unpaid.js'));
+    assert.ok(Math.abs(job.notBefore * 1000 - unpaidLib.dueAt(1, started)) < 5000, 'first one 15 minutes after step 1 (8 am IST if that falls at night)');
     await runQueue();
     const mails = sent.filter(e => e.to === 'seq12@example.com');
     assert.deepStrictEqual(mails.map(m => m.subject), ['One step left: book your call', 'Re: One step left: book your call', 'Re: One step left: book your call', 'Re: One step left: book your call']);
@@ -2403,7 +2434,7 @@ test('Fee flow 15 resume: a "Pick your time" link stops working once the payment
   assert.strictEqual(calBookingPosts.length, 0);
 });
 
-test('Fee flow 15 unpaid: a bounced address stops the sequence (one bounce step, no more emails); emails 2-4 never go at night (held to 8 am IST)', async () => {
+test('Fee flow 15 unpaid: a bounced address stops the sequence (one bounce step, no more emails); no email goes at night (held to 8 am IST, email 1 too)', async () => {
   reset();
   const b = lead({ email: 'bounce12@example.com', whatsapp_number: '9811112209', _unpaid: true });
   await post('/api/lead', b);
@@ -2417,7 +2448,10 @@ test('Fee flow 15 unpaid: a bounced address stops the sequence (one bounce step,
   const lateNight = Date.parse('2026-12-03T17:00:00Z'); // 10:30 pm IST
   const due2 = new Date(unpaid.dueAt(2, lateNight)); // +8 h 15 min = 6:45 am IST -> 8:00 am IST
   assert.strictEqual(due2.toISOString(), '2026-12-04T02:30:00.000Z');
-  assert.strictEqual(unpaid.dueAt(1, lateNight), lateNight + 15 * 60 * 1000, 'email 1 goes 15 minutes after, even at night');
+  // Fee flow 12 (4 Dec night): email 1 is held too
+  assert.strictEqual(new Date(unpaid.dueAt(1, lateNight)).toISOString(), '2026-12-04T02:30:00.000Z', 'email 1 at night waits until 8 am IST');
+  const midday = Date.parse('2026-12-03T06:30:00Z'); // 12 noon IST
+  assert.strictEqual(unpaid.dueAt(1, midday), midday + 15 * 60 * 1000, 'in the day: 15 minutes after');
   const noon = Date.parse('2026-12-03T06:30:00Z'); // 12 pm IST: +24 h 15 min is 12:15 pm, no hold
   assert.strictEqual(unpaid.dueAt(3, noon), noon + (24 * 60 + 15) * 60 * 1000);
 });

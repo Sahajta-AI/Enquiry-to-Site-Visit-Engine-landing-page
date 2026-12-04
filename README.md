@@ -162,6 +162,24 @@ Shubhang is alerted.
 
 ---
 
+## ✅ Go-live checklist (fee flow)
+
+Before `fee-flow` is merged to `main` (only after the row 17 QA passes, Shubhang says go and the new VSL is up):
+
+1. **Razorpay**: live `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` on Production only (previews keep the test keys);
+   the live webhook with `payment.captured`, `payment.failed`, `payment.authorized`, `order.paid`, `refund.processed`
+   and the live `RAZORPAY_WEBHOOK_SECRET`; payment capture automatic.
+2. **Cal.com**: point the test event's webhook back at Production; the live event stays hidden.
+3. **Odoo**: `ODOO_V2` on; one real ₹352.82 payment end to end with Shubhang (invoice → email → refund → credit
+   note), checking `res.users` `context_get` and the send wizard fields on the real Odoo.
+4. **Emails**: `NUDGES_ENABLED=1`. `NUDGE_DAILY_LIMIT` can stay unset: the default is 200 a day (a bot guard only; ad
+   traffic stays well under it, and Gmail sends up to 2,000 a day). Raise it only if the "daily limit reached" alert
+   comes on a day with real traffic.
+5. **Tracking**: `NEW_TRACKING=on` once the updated policy pages are live.
+6. Tag the commit that goes live (rollback: `free-call-v1`, below).
+
+---
+
 ## ↩️ Switching back to the free call (no ₹299 fee)
 
 The fee flow is built on the `fee-flow` branch. The last free-call version (no fee) is the git tag **`free-call-v1`**
