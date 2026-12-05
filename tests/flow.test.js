@@ -30,7 +30,11 @@ const rzpOrders = [];
 const rzpPayments = {};
 let rzpN = 0;
 let rzpOrderDown = false;
-let rzpMissingStatus = 400; // what the fake Razorpay answers for a payment it doesn't have (503 = can't be asked)
+let rzpMissingStatus = 400;
+let rescheduleTimesOut = false;
+const calWho = {}; // uid -> { moved, cancelled }: who Cal.com's own record says did it
+const calDown = new Set(); // uids whose Cal.com lookup fails
+const calWhoPinned = new Set(); // uids whose record a test set itself (a forged webhook field doesn't change it) // what the fake Razorpay answers for a payment it doesn't have (503 = can't be asked)
 delete process.env.UPSTASH_REDIS_REST_URL;
 
 const realFetch = global.fetch;
@@ -98,12 +102,16 @@ global.fetch = async (url, opts) => {
   }
   if (/api\.cal\.com\/v2\/bookings\/[^?]+$/.test(url) && (opts.method || 'GET') === 'GET') {
     const uid = decodeURIComponent(url.split('/').pop());
-    return json({ data: { status: calStatus[uid] || 'accepted', start: calStart[uid] || '2027-11-10T10:35:00.000Z', meetingUrl: calNoMeet.has(uid) ? '' : 'https://meet.google.com/live-link', eventTypeId: calEventType[uid] || 7785231, ...(calMeta[uid] ? { metadata: calMeta[uid] } : {}), ...(uid === 'bk-move' ? { attendees: [{ email: 'move@example.com' }] } : {}) } });
+    if (calDown.has(uid)) return json({ error: 'down' }, 503);
+    return json({ data: { status: calStatus[uid] || 'accepted', start: calStart[uid] || '2027-11-10T10:35:00.000Z', meetingUrl: calNoMeet.has(uid) ? '' : 'https://meet.google.com/live-link', eventTypeId: calEventType[uid] || 7785231, ...(calMeta[uid] ? { metadata: calMeta[uid] } : {}), ...(uid === 'bk-move' ? { attendees: [{ email: 'move@example.com' }] } : {}),
+      // Fee flow 13 (6 Dec): who moved or cancelled it, as Cal.com's own record says (calWho), and the host
+      rescheduledByEmail: (calWho[uid] || {}).moved || '', cancelledByEmail: (calWho[uid] || {}).cancelled || '', hosts: [{ email: 'shubhang@sahajta.com' }] } });
   }
   if (/api\.cal\.com\/v2\/bookings\/[^/?]+\/reschedule$/.test(url) && opts.method === 'POST') {
     const uid = decodeURIComponent(url.split('/').slice(-2)[0]);
     const body = JSON.parse(opts.body);
     rescheduleCalls.push({ uid, start: body.start });
+    if (rescheduleTimesOut) { const e = new Error('The operation was aborted due to timeout'); e.name = 'TimeoutError'; throw e; }
     if (takenStarts.includes(body.start) || refuseStarts.includes(body.start)) return json({ error: 'refused' }, 400);
     return json({ status: 'success', data: { uid: noNewUid ? '' : uid + '-moved', start: body.start } });
   }
@@ -260,7 +268,15 @@ async function seedWebhookPaid(raw) {
   p.metadata = Object.assign({}, p.metadata, { lead_event_id: id });
   return JSON.stringify(b);
 }
-const sendWebhook = async (raw, secret) => { raw = await seedWebhookPaid(raw); const r = await post('/api/cal-webhook', raw, { 'x-cal-signature-256': sign(raw, secret) }); await lafter._idle(); return r; };
+function recordWho(raw) {
+  try {
+    const b = JSON.parse(raw); const p = (b && b.payload) || {};
+    if (!p.uid || calWhoPinned.has(p.uid)) return;
+    if (b.triggerEvent === 'BOOKING_RESCHEDULED' && p.rescheduledBy) calWho[p.uid] = { moved: p.rescheduledBy };
+    if (b.triggerEvent === 'BOOKING_CANCELLED' && p.cancelledBy) calWho[p.uid] = { cancelled: p.cancelledBy };
+  } catch (e) {}
+}
+const sendWebhook = async (raw, secret) => { recordWho(raw); raw = await seedWebhookPaid(raw); const r = await post('/api/cal-webhook', raw, { 'x-cal-signature-256': sign(raw, secret) }); await lafter._idle(); return r; };
 
 function qstashSig(raw) {
   const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
@@ -284,7 +300,7 @@ async function runQueue(until) {
     results.push((await r.json()).result);
   }
 }
-const reset = () => { store._resetMemory(); sent.length = alertsSent.length = published.length = calBookingPosts.length = 0; for (const k of Object.keys(threads)) delete threads[k]; for (const k of Object.keys(calStatus)) delete calStatus[k]; for (const k of Object.keys(calEventType)) delete calEventType[k]; rescheduleCalls.length = 0; takenStarts.length = 0; refuseStarts.length = 0; noNewUid = false; for (const k of Object.keys(calStart)) delete calStart[k]; for (const k of Object.keys(calMeta)) delete calMeta[k]; calNoMeet.clear(); for (const k of Object.keys(calByEmail)) delete calByEmail[k]; gmailFailures = 0; gmailFailStatus = 500; gmailLateReply = false; publishDown = false; metaCalls.length = 0; calMode = 'ok'; slotsMode = 'ok'; calUpcoming.length = 0; calUpcomingDown = false; slotGone = false; phoneSearchDown = false; searchHangs = false; monthSlots = {}; eventNotice = 960; rzpOrders.length = 0; for (const k of Object.keys(rzpPayments)) delete rzpPayments[k]; rzpOrderDown = false; rzpMissingStatus = 400; metaDownFor = 0; metaDownStatus = 503; metaLeadDelay = 0; };
+const reset = () => { store._resetMemory(); sent.length = alertsSent.length = published.length = calBookingPosts.length = 0; for (const k of Object.keys(threads)) delete threads[k]; for (const k of Object.keys(calStatus)) delete calStatus[k]; for (const k of Object.keys(calEventType)) delete calEventType[k]; rescheduleCalls.length = 0; takenStarts.length = 0; refuseStarts.length = 0; noNewUid = false; for (const k of Object.keys(calStart)) delete calStart[k]; for (const k of Object.keys(calMeta)) delete calMeta[k]; for (const k of Object.keys(calWho)) delete calWho[k]; calDown.clear(); calWhoPinned.clear(); rescheduleTimesOut = false; calNoMeet.clear(); for (const k of Object.keys(calByEmail)) delete calByEmail[k]; gmailFailures = 0; gmailFailStatus = 500; gmailLateReply = false; publishDown = false; metaCalls.length = 0; calMode = 'ok'; slotsMode = 'ok'; calUpcoming.length = 0; calUpcomingDown = false; slotGone = false; phoneSearchDown = false; searchHangs = false; monthSlots = {}; eventNotice = 960; rzpOrders.length = 0; for (const k of Object.keys(rzpPayments)) delete rzpPayments[k]; rzpOrderDown = false; rzpMissingStatus = 400; metaDownFor = 0; metaDownStatus = 503; metaLeadDelay = 0; };
 
 test('8.1: a booking sends the first email at once; the same webhook twice sends one; a wrong secret sends none', async () => {
   reset();
@@ -1942,7 +1958,8 @@ test('Fee flow 13: a paid booking can be moved twice (counted on our server from
   assert.deepStrictEqual((await go('bk-mv2')).d, { ok: false, code: 'limit', limit: 2 });
   assert.strictEqual(rescheduleCalls.length, calls, 'Cal.com is never asked for the third move');
   assert.strictEqual(sent.filter(e => e.subject === 'A call was moved more times than allowed').length, 0);
-  // a third move through Cal.com's own link can't be blocked: Shubhang is told, once
+  // a third move through Cal.com's own link can't be blocked: Shubhang is told, once (Cal.com's record says the lead moved it)
+  calWho['bk-mv3'] = { moved: 'mover@example.com' };
   await sendWebhook(moved('bk-mv3', 'bk-mv2'));
   await sendWebhook(moved('bk-mv3', 'bk-mv2'));
   assert.strictEqual(sent.filter(e => e.subject === 'A call was moved more times than allowed').length, 1);
@@ -3191,4 +3208,107 @@ test('Fee flow 12 (6 Dec) point 5 + small: no unpaid email to someone who paid i
   const [r1, r2] = await Promise.all([unpaid.run(d.lead_event_id, 1), unpaid.run(d.lead_event_id, 1)]);
   assert.deepStrictEqual([r1, r2].sort(), ['duplicate', 'sent']);
   assert.strictEqual(sent.filter(e => e.to === 'dbl12@example.com').length, 1);
+});
+
+// ---------------------------------------------------------------------------
+// Fee flow 13 (Shubhang's reviews of 301ef0b + 43b3576, 6 Dec)
+// ---------------------------------------------------------------------------
+async function bookedVisit(email, phone) {
+  const b = step1({ email, whatsapp_number: phone });
+  await payNow(b);
+  await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id }));
+  return { b, md: { paid: 'yes', lead_event_id: b.lead_event_id } };
+}
+const movedHook = (uid, from, email, md, by) => JSON.stringify({ triggerEvent: 'BOOKING_RESCHEDULED', payload: Object.assign({
+  uid, rescheduleUid: from, eventTypeId: 7785231, startTime: new Date(Date.now() + 3 * 86400000).toISOString(),
+  organizer: { email: 'shubhang@sahajta.com' }, attendees: [{ name: 'Mo Ver', email, timeZone: 'Asia/Kolkata' }], metadata: md
+}, by ? { rescheduledBy: by } : {}) });
+
+test('Fee flow 13 (6 Dec) points 1 + 2: Cal.com\'s own record decides who moved it: the visitor -> counted; the host -> not; can\'t be told -> not counted; the webhook\'s rescheduledBy alone never decides; the new reschedule link is saved', async () => {
+  reset();
+  const { b, md } = await bookedVisit('who13@example.com', '9822233340');
+  const moves = async () => (await store.get('pay:' + b.lead_event_id)).moves || 0;
+  // Cal.com doesn't say who moved it: not counted (an Odoo note)
+  await sendWebhook(movedHook('bk-w1', 'bk-w0', 'who13@example.com', md));
+  assert.strictEqual(await moves(), 0, 'unknown mover: not counted');
+  const rec = await store.get('pay:' + b.lead_event_id);
+  assert.deepStrictEqual([rec.booking.uid, rec.booking.rescheduleUrl], ['bk-w1', 'https://cal.com/reschedule/bk-w1'], 'the new reschedule link');
+  // forged: the lead types the host's email into the link, but Cal.com's record says the lead -> counted
+  calWho['bk-w2'] = { moved: 'who13@example.com' }; calWhoPinned.add('bk-w2');
+  await sendWebhook(movedHook('bk-w2', 'bk-w1', 'who13@example.com', md, 'shubhang@sahajta.com'));
+  assert.strictEqual(await moves(), 1, 'the record wins over the webhook field');
+  // the host really moved it (record and field agree): not counted
+  await sendWebhook(movedHook('bk-w3', 'bk-w2', 'who13@example.com', md, 'shubhang@sahajta.com'));
+  assert.strictEqual(await moves(), 1);
+  // Cal.com can't be asked: not counted
+  calDown.add('bk-w4');
+  await sendWebhook(movedHook('bk-w4', 'bk-w3', 'who13@example.com', md, 'who13@example.com'));
+  assert.strictEqual(await moves(), 1, 'can\'t be told: not counted');
+});
+
+test('Fee flow 13 (6 Dec) point 2: a cancel is decided by Cal.com\'s record, never the webhook\'s cancelledBy alone; Cal.com down -> checked again later', async () => {
+  reset();
+  const { b, md } = await bookedVisit('cx13@example.com', '9822233341');
+  const uid = (await store.get('pay:' + b.lead_event_id)).booking.uid;
+  const cancel = (by) => JSON.stringify({ triggerEvent: 'BOOKING_CANCELLED', payload: {
+    uid, eventTypeId: 7785231, startTime: new Date(Date.now() + 86400000).toISOString(), cancelledBy: by,
+    organizer: { email: 'shubhang@sahajta.com' }, attendees: [{ name: 'Cx', email: 'cx13@example.com', timeZone: 'Asia/Kolkata' }], metadata: md
+  } });
+  // forged: the lead put the host's email in cancelledBy; Cal.com's record says the lead cancelled
+  calWho[uid] = { cancelled: 'cx13@example.com' }; calWhoPinned.add(uid);
+  await sendWebhook(cancel('shubhang@sahajta.com'));
+  assert.ok(!(await store.get('pay:' + b.lead_event_id)).reentitled, 'no free re-book');
+  // Cal.com can't be asked: a check is queued; when it answers "the host", the payment can book again
+  const c = await bookedVisit('cx13b@example.com', '9822233342');
+  const uid2 = (await store.get('pay:' + c.b.lead_event_id)).booking.uid;
+  calDown.add(uid2);
+  published.length = 0;
+  await sendWebhook(JSON.stringify({ triggerEvent: 'BOOKING_CANCELLED', payload: {
+    uid: uid2, eventTypeId: 7785231, cancelledBy: 'shubhang@sahajta.com', organizer: { email: 'shubhang@sahajta.com' },
+    attendees: [{ name: 'Cx', email: 'cx13b@example.com', timeZone: 'Asia/Kolkata' }], metadata: c.md
+  } }));
+  assert.ok(!(await store.get('pay:' + c.b.lead_event_id)).reentitled, 'not decided yet');
+  const job = (await jobsOf('cancel-check'))[0];
+  assert.ok(job && job.payload.uid === uid2, 'checked again later');
+  const payments = require(path.join(tmp, 'lib', 'payments.js'));
+  await assert.rejects(payments.checkCancel(c.b.lead_event_id, uid2), 'still down: the queue tries again');
+  calDown.delete(uid2);
+  calWho[uid2] = { cancelled: 'shubhang@sahajta.com' };
+  assert.strictEqual(await payments.checkCancel(c.b.lead_event_id, uid2), 'reentitled');
+});
+
+test('Fee flow 13 (6 Dec) point 3: a refused move gives the slot and the "our move" mark back (a later Cal.com-link move counts); a timeout keeps the slot and checks Cal.com again', async () => {
+  reset();
+  const { b, md } = await bookedVisit('slot13@example.com', '9822233343');
+  const payments = require(path.join(tmp, 'lib', 'payments.js'));
+  const day = new Date(Date.now() + 2 * 86400000 + 5.5 * 3600000).toISOString().slice(0, 10);
+  const go = async (uid, time) => { const r = await post('/api/reschedule', { uid, slotDate: day, slotTime: time || '11:30 AM', timezone: 'Asia/Kolkata' }); return { status: r.status, d: await r.json() }; };
+  const soon = new Date(Date.now() + 86400000).toISOString();
+  for (const u of ['bk-slot0', 'bk-slot1', 'bk-slot2']) { calStart[u] = soon; calMeta[u] = md; }
+  // refused by Cal.com (not "taken"): slot back, mark gone
+  const startIso = require(path.join(tmp, 'lib', 'time.js')).zonedTimeToUtc(day, 11, 30, 'Asia/Kolkata').toISOString();
+  refuseStarts.push(startIso);
+  const refused = await go('bk-slot0');
+  assert.strictEqual(refused.status, 502, JSON.stringify(refused.d));
+  refuseStarts.length = 0;
+  assert.strictEqual((await store.get('pay:' + b.lead_event_id)).moves || 0, 0);
+  assert.strictEqual(await store.get('ourmove:bk-slot0'), null, 'the mark is gone');
+  // they then move it through Cal.com's own link: counted
+  await sendWebhook(movedHook('bk-slot1', 'bk-slot0', 'slot13@example.com', md, 'slot13@example.com'));
+  assert.strictEqual((await store.get('pay:' + b.lead_event_id)).moves, 1, 'the Cal.com-link move counts');
+  // a timeout: the slot is kept, Cal.com is asked again in 5 minutes
+  published.length = 0;
+  rescheduleTimesOut = true;
+  assert.strictEqual((await go('bk-slot1')).status, 502);
+  rescheduleTimesOut = false;
+  assert.strictEqual((await store.get('pay:' + b.lead_event_id)).moves, 2, 'kept (it may have moved)');
+  const job = (await jobsOf('move-check'))[0];
+  assert.ok(job && job.payload.oldUid === 'bk-slot1');
+  // Cal.com: the old booking is still on -> it didn't move: slot and mark back
+  assert.strictEqual(await payments.checkMove(b.lead_event_id, job.payload.slot, 'bk-slot1'), 'released:not-moved');
+  assert.strictEqual((await store.get('pay:' + b.lead_event_id)).moves, 1);
+  assert.strictEqual(await store.get('ourmove:bk-slot1'), null);
+  // and when it did move (old booking cancelled by the move): kept
+  calStatus['bk-slot2'] = 'cancelled';
+  assert.strictEqual(await payments.checkMove(b.lead_event_id, 2, 'bk-slot2'), 'kept:moved');
 });

@@ -281,7 +281,15 @@ app.post('/api/reschedule', async (req, res) => {
     // The move is reserved before Cal.com is asked: two quick moves can never both pass the limit (Fee flow 13)
     const allowed = await lpayments.reserveMove(cur.metadata, uid);
     if (!allowed.ok) return res.status(409).json({ ok: false, code: 'limit', limit: allowed.limit });
-    const out = await lcal.rescheduleBooking(uid, start.toISOString()).catch(err => { lpayments.releaseMove(allowed); throw err; });
+    // Fee flow 13 (6 Dec, point 3): Cal.com didn't answer (it may have moved it): the slot is kept and checked again in
+    // 5 minutes, never given back on the spot (a move that went through would be free). Awaited.
+    let out;
+    try {
+      out = await lcal.rescheduleBooking(uid, start.toISOString());
+    } catch (err) {
+      await lpayments.unsureMove(allowed).catch(() => {});
+      throw err;
+    }
     if (!out.ok) {
       await lpayments.releaseMove(allowed);
       // "Taken" only when the time really is no longer open; any other refusal gets the Cal.com link
