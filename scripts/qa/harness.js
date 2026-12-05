@@ -73,6 +73,10 @@ global.fetch = async (url, opts) => {
 const app = require(path.join(tmp, 'server.js'));
 const store = require(path.join(tmp, 'lib', 'store.js'));
 const tasks = require(path.join(tmp, 'lib', 'tasks.js'));
+// Every QA page comes from 127.0.0.1: the per-address order limit (20 in 10 minutes, unit-tested) would stop the later
+// journeys, so it is not counted here
+const realIncr = store.incr;
+store.incr = (k, ...rest) => String(k).startsWith('payorder-ip:') ? Promise.resolve(1) : realIncr.call(store, k, ...rest);
 app.get('/__fake/pay', (req, res) => {
   const o = S.orders[req.query.order]; if (!o) return res.status(404).json({});
   const id = 'pay_Q' + (++S.n) + 'abcdef';

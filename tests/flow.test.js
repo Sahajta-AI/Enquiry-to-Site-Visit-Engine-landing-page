@@ -58,6 +58,8 @@ let monthSlots = {}; // the month's open times Cal.com gives
 let eventNotice = 960; // Cal.com's minimum booking notice, minutes // the picked time is no longer open on Cal.com
 let gmailFailures = 0;
 let metaDownFor = 0; // the next N Meta sends fail with a 503
+let metaDownStatus = 503; // the status those failures answer with (429 = Meta's rate limit)
+let metaLeadDelay = 0; // ms a Lead send takes (a slow Meta)
 let gmailFailStatus = 500; // the status of a failing Gmail answer (a 4xx is a clear refusal, a 5xx may have sent it)
 let gmailLateReply = false;
 let n = 0;
@@ -119,8 +121,9 @@ global.fetch = async (url, opts) => {
   }
   if (url.startsWith('https://graph.facebook.com/')) {
     const body = JSON.parse(opts.body);
-    if (metaDownFor > 0) { metaDownFor--; return json({ error: { message: 'down' } }, 503); } // Meta failing (Fee flow 08 point 1)
-    metaCalls.push({ url, body, event: body.data[0] });
+    if (metaDownFor > 0) { metaDownFor--; return json({ error: { message: 'down' } }, metaDownStatus); } // Meta failing (Fee flow 08 point 1)
+    if (metaLeadDelay && body.data[0].event_name === 'Lead') await new Promise(r => setTimeout(r, metaLeadDelay));
+    metaCalls.push({ url, body, event: body.data[0], at: Date.now() });
     return json({ events_received: 1, messages: [], fbtrace_id: 'trace1' });
   }
   if (url.startsWith('https://api.cal.com/v2/slots/available') && /startTime=[^&]*T\d\d:\d\d:00\.000Z&endTime=[^&]*&eventTypeId=\d+$/.test(url) && !(refuseStarts.length + takenStarts.length)) {
@@ -265,7 +268,7 @@ async function runQueue(until) {
     results.push((await r.json()).result);
   }
 }
-const reset = () => { store._resetMemory(); sent.length = alertsSent.length = published.length = calBookingPosts.length = 0; for (const k of Object.keys(threads)) delete threads[k]; for (const k of Object.keys(calStatus)) delete calStatus[k]; for (const k of Object.keys(calEventType)) delete calEventType[k]; rescheduleCalls.length = 0; takenStarts.length = 0; refuseStarts.length = 0; noNewUid = false; for (const k of Object.keys(calStart)) delete calStart[k]; for (const k of Object.keys(calMeta)) delete calMeta[k]; calNoMeet.clear(); for (const k of Object.keys(calByEmail)) delete calByEmail[k]; gmailFailures = 0; gmailFailStatus = 500; gmailLateReply = false; publishDown = false; metaCalls.length = 0; calMode = 'ok'; slotsMode = 'ok'; calUpcoming.length = 0; calUpcomingDown = false; slotGone = false; phoneSearchDown = false; searchHangs = false; monthSlots = {}; eventNotice = 960; rzpOrders.length = 0; for (const k of Object.keys(rzpPayments)) delete rzpPayments[k]; rzpOrderDown = false; metaDownFor = 0; };
+const reset = () => { store._resetMemory(); sent.length = alertsSent.length = published.length = calBookingPosts.length = 0; for (const k of Object.keys(threads)) delete threads[k]; for (const k of Object.keys(calStatus)) delete calStatus[k]; for (const k of Object.keys(calEventType)) delete calEventType[k]; rescheduleCalls.length = 0; takenStarts.length = 0; refuseStarts.length = 0; noNewUid = false; for (const k of Object.keys(calStart)) delete calStart[k]; for (const k of Object.keys(calMeta)) delete calMeta[k]; calNoMeet.clear(); for (const k of Object.keys(calByEmail)) delete calByEmail[k]; gmailFailures = 0; gmailFailStatus = 500; gmailLateReply = false; publishDown = false; metaCalls.length = 0; calMode = 'ok'; slotsMode = 'ok'; calUpcoming.length = 0; calUpcomingDown = false; slotGone = false; phoneSearchDown = false; searchHangs = false; monthSlots = {}; eventNotice = 960; rzpOrders.length = 0; for (const k of Object.keys(rzpPayments)) delete rzpPayments[k]; rzpOrderDown = false; metaDownFor = 0; metaDownStatus = 503; metaLeadDelay = 0; };
 
 test('8.1: a booking sends the first email at once; the same webhook twice sends one; a wrong secret sends none', async () => {
   reset();
@@ -2629,4 +2632,59 @@ test('Fee flow 06 (5 Dec) point 6: a store failure before the order and the IP l
 test('Fee flow 06 (5 Dec) point 7: .env.example lists payment.authorized among the Razorpay webhook events', () => {
   const env = fs.readFileSync(path.join(__dirname, '..', '.env.example'), 'utf8');
   assert.match(env, /events: payment\.captured, payment\.authorized, payment\.failed, order\.paid, refund\.processed/);
+});
+
+// ---------------------------------------------------------------------------
+// Fee flow 08 (Shubhang's review of bd223db, 5 Dec): three small ones
+// ---------------------------------------------------------------------------
+test('Fee flow 08 (5 Dec) point 2: a Meta 429 is retried like a timeout (same ID); after the last failed try Shubhang is told once', async () => {
+  reset();
+  const b = step1({ email: 'meta429@example.com', whatsapp_number: '9822233311' });
+  const o = await payOrder(b);
+  metaDownStatus = 429;
+  metaDownFor = 1;
+  await verifyPay(b.lead_event_id, capture(o.body.checkout.orderId));
+  await lafter._idle();
+  assert.strictEqual(metaCalls.filter(c => c.event.event_name === 'Purchase').length, 0);
+  await runQueue(() => metaCalls.some(c => c.event.event_name === 'Purchase'));
+  assert.deepStrictEqual(metaCalls.filter(c => c.event.event_name === 'Purchase').map(c => c.event.event_id), [b.lead_event_id + '-pay']);
+  assert.ok(!sent.some(e => e.subject === 'A Purchase could not be sent to Meta'));
+  // every try fails (the first + 3 more): one alert, after the last
+  const payments = require(path.join(tmp, 'lib', 'payments.js'));
+  metaDownFor = 100;
+  assert.strictEqual(await payments.retryPurchase(b.lead_event_id, 1), 'retry-queued');
+  assert.strictEqual(await payments.retryPurchase(b.lead_event_id, 2), 'retry-queued');
+  assert.ok(!sent.some(e => e.subject === 'A Purchase could not be sent to Meta'));
+  assert.strictEqual(await payments.retryPurchase(b.lead_event_id, 3), 'failed');
+  assert.strictEqual(await payments.retryPurchase(b.lead_event_id, 3), 'failed');
+  const a = sent.filter(e => e.subject === 'A Purchase could not be sent to Meta');
+  assert.strictEqual(a.length, 1);
+  assert.ok(a[0].text.includes(b.lead_event_id + '-pay') && a[0].text.includes('(429)') && a[0].text.includes('after 4 tries'));
+});
+
+test('Fee flow 08 (5 Dec) point 3: the held Lead at payment never delays Purchase (a slow Meta on the Lead)', async () => {
+  reset();
+  const f = lead({ email: 'slowlead@example.com', whatsapp_number: '9822233312', form_ms: 900, _unpaid: true });
+  await post('/api/lead', f);
+  await lafter._idle();
+  const of = await payOrder(step1({ lead_event_id: f.lead_event_id, email: 'slowlead@example.com', whatsapp_number: '9822233312', form_ms: 900 }));
+  metaLeadDelay = 1500;
+  const t0 = Date.now();
+  await verifyPay(f.lead_event_id, capture(of.body.checkout.orderId));
+  await lafter._idle();
+  const purchase = metaCalls.find(c => c.event.event_name === 'Purchase');
+  const leadEv = metaCalls.find(c => c.event.event_name === 'Lead');
+  assert.ok(purchase && leadEv);
+  assert.ok(purchase.at < leadEv.at, 'Purchase first');
+  assert.ok(purchase.at - t0 < 1200, 'Purchase did not wait for the Lead');
+  assert.strictEqual(leadEv.event.event_id, f.lead_event_id);
+});
+
+test('Fee flow 08 (5 Dec) point 1: the browser keeps "Lead owed at payment" with the visit (sv_lead_owed via keep), fired after Purchase and cleared', () => {
+  const app = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'app.js'), 'utf8');
+  assert.match(app, /if \(looksLikeBot\(\)\) \{ leadHeldAsBot = true; keep\.set\('sv_lead_owed', wizardState\.lead_event_id\); \}/);
+  const paid = app.slice(app.indexOf('function onPaid('), app.indexOf('function onBookedElsewhere('));
+  assert.ok(paid.indexOf("trackPay('Purchase'") < paid.indexOf("trackPay('Lead'"), 'Purchase before Lead');
+  assert.match(paid, /keep\.get\('sv_lead_owed'\) === id/);
+  assert.match(paid, /keep\.del\('sv_lead_owed'\)/);
 });

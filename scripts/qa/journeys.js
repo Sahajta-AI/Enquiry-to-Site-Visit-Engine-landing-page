@@ -322,6 +322,32 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     await back.close(); await p.close();
   }
 
+  // G7. Fee flow 08 (5 Dec, point 1): a very fast form (autofill) holds its browser Lead until payment. The UPI app
+  // returns as a new tab: the "Lead owed" flag is kept with the visit, so the Lead still fires there, after Purchase
+  {
+    const S = 'G7 fast form, UPI return: the held Lead still fires'; const p = await newPage(390, 844);
+    await p.go('/');
+    await p.ev(`document.querySelector('.js-open-modal').click()`); await sleep(700);
+    await p.ev(`(function(){const s=(id,v)=>{const e=document.getElementById(id);e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}))};s('field-name','Fast Fill');s('field-email','fastfill.qa@skyline.in');s('field-whatsapp','9876500041');document.getElementById('field-consent').click();})()`);
+    await pay(p, 'away'); await sleep(1500); // paid under 3 s after the form showed
+    check(S, 'no browser Lead at step 1 (held)', !(await pixel(p)).some(e => e.name === 'Lead'), await pixel(p));
+    const order = await p.ev(`__rzpOpts.order_id`);
+    const back = await newPage(390, 844, null, p);
+    await back.go('/');
+    await back.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-paying'`, 8000);
+    await get('/__fake/capture?order=' + order);
+    await back.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 20000);
+    await sleep(800);
+    const px = await pixel(back);
+    const names = px.map(e => e.name);
+    const leadEv = px.find(e => e.name === 'Lead') || {}, pu = px.find(e => e.name === 'Purchase') || {};
+    check(S, 'in the new tab: Purchase, then the held Lead (once, same ID as the visit)', names.filter(n => n === 'Lead').length === 1 && names.indexOf('Purchase') > -1 && names.indexOf('Purchase') < names.indexOf('Lead') && pu.id === leadEv.id + '-pay', px);
+    const st = await get('/__fake/state');
+    check(S, 'the server sent the same Lead ID', st.meta.some(m => m.name === 'Lead' && m.id === leadEv.id), st.meta.filter(m => m.name === 'Lead'));
+    check(S, 'the flag is cleared once fired', !(await back.ev(`localStorage.getItem('sv_lead_owed')`)), null);
+    await back.close(); await p.close();
+  }
+
   // G3. Razorpay's window closed while a UPI payment is still going: "Checking your payment…", never "no money was
   // taken" straight away; captured -> step 2
   {

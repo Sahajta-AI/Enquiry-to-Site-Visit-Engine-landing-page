@@ -370,8 +370,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Lead (content_name "Step 1: details"), with the event ID shared with the server, after /api/lead says ok
   let leadHeldAsBot = false; // Fee flow 08 point 5: a very fast form's Lead waits until they pay (then it fires, same ID)
+  // Fee flow 08 (5 Dec, point 1): the "Lead owed at payment" flag is kept with the visit (sessionStorage + 24 h
+  // localStorage, like the visit id), so a reload or a UPI app's return still fires it once they pay
   function onLeadAccepted(data) {
-    if (looksLikeBot()) leadHeldAsBot = true;
+    if (looksLikeBot()) { leadHeldAsBot = true; keep.set('sv_lead_owed', wizardState.lead_event_id); }
     if (firedOnce.Lead || looksLikeBot() || !window.SVTrack) return;
     const id = wizardState.lead_event_id;
     window.SVTrack.config().then(cfg => {
@@ -835,10 +837,14 @@ document.addEventListener('DOMContentLoaded', () => {
     keep.del('sv_paying');
     wizardState.paid = true;
     const id = wizardState.lead_event_id;
-    if (leadHeldAsBot && !firedOnce.Lead && id) { firedOnce.Lead = true; leadHeldAsBot = false; trackPay('Lead', { content_name: 'Step 1: details' }, false, id, wizardState.payTest); }
     if (!opts.carried && id && keep.get('sv_purchase') !== id) {
       keep.set('sv_purchase', id); // Fee flow 08 point 7: kept with the visit (localStorage too), so a new tab doesn't fire it again
       trackPay('Purchase', { value: FEE_VALUE, currency: 'INR', content_name: 'Application fee' }, false, id + '-pay', wizardState.payTest);
+    }
+    // The held Lead (a very fast form) after Purchase, same ID as the server's; also after a reload or a UPI return
+    if (id && (leadHeldAsBot || keep.get('sv_lead_owed') === id) && !firedOnce.Lead) {
+      firedOnce.Lead = true; leadHeldAsBot = false; keep.del('sv_lead_owed');
+      trackPay('Lead', { content_name: 'Step 1: details' }, false, id, wizardState.payTest);
     }
     if (!modalBackdrop.classList.contains('active')) { wizardState.step = '2'; return; } // closed meanwhile: step 2 on reopen
     goToStep('2');
