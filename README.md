@@ -91,7 +91,7 @@ credit note.
 ## 💳 The ₹299 fee: setup (Fee flow 06 and 07)
 
 Environment variables (Vercel, per environment; test keys on Preview and local, live keys on Production only, never a
-live fallback: a `rzp_live_` key on a preview is refused). Keys come from Shubhang through 1Password, never chat or email.
+live fallback: a `rzp_live_` key on a preview is refused, and a `rzp_test_` key on Production is refused too: nobody can pay there until the live key is set). Keys come from Shubhang through 1Password, never chat or email.
 
 - `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`
 - `APPLICATION_FEE_PAISE` (optional, default `35282` = ₹299 + 18% GST = ₹352.82; leave it unset, or set it to 35282)

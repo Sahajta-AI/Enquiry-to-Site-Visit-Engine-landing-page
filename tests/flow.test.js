@@ -244,7 +244,22 @@ function webhookBody(over) {
 const sign = (raw, secret) => crypto.createHmac('sha256', secret || 'whsec').update(raw).digest('hex');
 // The webhook replies first and does its work after the reply: wait for that work
 const lafter = require(path.join(tmp, 'lib', 'after.js'));
-const sendWebhook = async (raw, secret) => { const r = await post('/api/cal-webhook', raw, { 'x-cal-signature-256': sign(raw, secret) }); await lafter._idle(); return r; };
+// Fee flow 06 (6 Dec, point 3): the paid mark counts only with a paid record. A booking body that carries the mark gets
+// our record for it (already linked to that booking, as our server does right after Cal.com accepts), unless a test
+// set up its own record or wants none
+const WEBHOOK_PAY_ID = '00000000-0000-4000-8000-0000000000aa';
+async function seedWebhookPaid(raw) {
+  let b; try { b = JSON.parse(raw); } catch (e) { return raw; }
+  const p = b && b.payload;
+  if (!b || b.triggerEvent !== 'BOOKING_CREATED' || !p || !p.metadata || p.metadata.paid !== 'yes' || p.metadata.lead_event_id) return raw;
+  const id = WEBHOOK_PAY_ID.slice(0, 24) + crypto.createHash('sha256').update(String(p.uid)).digest('hex').slice(0, 12);
+  const a = (p.attendees || [])[0] || {};
+  await seedPaid(id, { name: a.name, email: a.email, whatsapp_number: '+919800000000' });
+  await store.update('pay:' + id, { booking: { uid: p.uid, start: p.startTime, at: Date.now() } });
+  p.metadata = Object.assign({}, p.metadata, { lead_event_id: id });
+  return JSON.stringify(b);
+}
+const sendWebhook = async (raw, secret) => { raw = await seedWebhookPaid(raw); const r = await post('/api/cal-webhook', raw, { 'x-cal-signature-256': sign(raw, secret) }); await lafter._idle(); return r; };
 
 function qstashSig(raw) {
   const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
@@ -1662,6 +1677,104 @@ test('Fee flow 06.7 + 06.6: a booking without paid = yes is flagged (alert); a p
   assert.match(alert.text, /\/\?p=[A-Za-z0-9_-]{22}/);
   assert.strictEqual((await (await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id, slotTime: '12:00 PM' }))).json()).success, true);
   assert.strictEqual(calBookingPosts.length, 2);
+});
+
+test('Fee flow 06 (6 Dec, 1): a Razorpay test key on the live site is refused: no order, Shubhang is told why', async () => {
+  reset();
+  const rzp = require(path.join(tmp, 'lib', 'razorpay.js'));
+  process.env.VERCEL_ENV = 'production';
+  try {
+    assert.strictEqual(rzp.configured(), false);
+    assert.match(rzp.problem(), /test key \(rzp_test_\) is set on the live site/);
+    process.env.RAZORPAY_KEY_ID = 'rzp_live_real';
+    assert.strictEqual(rzp.configured(), true, 'a live key on the live site is fine');
+    assert.strictEqual(rzp.problem(), '');
+    process.env.RAZORPAY_KEY_ID = 'rzp_test_abc123';
+    const r = await payOrder(step1({ email: 'prodtest@example.com', whatsapp_number: '9822233301' }));
+    assert.strictEqual(r.status, 503);
+    assert.strictEqual(r.body.code, 'unavailable');
+    assert.ok(await waitFor(() => sent.some(e => e.subject === 'A payment could not start' && /test key \(rzp_test_\) is set on the live site/.test(e.text) && /prodtest@example\.com/.test(e.text))));
+  } finally { delete process.env.VERCEL_ENV; process.env.RAZORPAY_KEY_ID = 'rzp_test_abc123'; }
+  assert.strictEqual(rzpOrders.length, 0);
+});
+
+test('Fee flow 06 (6 Dec, 2 + 3): the paid mark needs a paid record; Cal.com made the booking after our timeout: the webhook links the payment', async () => {
+  reset();
+  // 3: paid = yes with no record (or a visit that never paid) is a booking without paying
+  await sendWebhook(JSON.stringify({ triggerEvent: 'BOOKING_CREATED', payload: {
+    uid: 'bk-forged', eventTypeId: 7785231, startTime: '2027-11-10T10:35:00.000Z',
+    attendees: [{ name: 'Forged', email: 'forged@example.com', timeZone: 'Asia/Kolkata' }],
+    metadata: { paid: 'yes', lead_event_id: '11111111-2222-4333-8444-555555555555' }
+  } }));
+  assert.ok(sent.some(e => e.subject === 'A call was booked without paying' && /bk-forged/.test(e.text) && /no payment of ours matches it/.test(e.text)));
+  const unpaidVisit = step1({ email: 'notpaid@example.com', whatsapp_number: '9822233302' });
+  await payOrder(unpaidVisit); // an order, never paid
+  await sendWebhook(JSON.stringify({ triggerEvent: 'BOOKING_CREATED', payload: {
+    uid: 'bk-orderonly', eventTypeId: 7785231, startTime: '2027-11-10T10:35:00.000Z',
+    attendees: [{ name: 'Not Paid', email: 'notpaid@example.com', timeZone: 'Asia/Kolkata' }],
+    metadata: { paid: 'yes', lead_event_id: unpaidVisit.lead_event_id }
+  } }));
+  assert.ok(sent.some(e => e.subject === 'A call was booked without paying' && /bk-orderonly/.test(e.text)));
+
+  // 2: paid, Cal.com timed out on our side but made the booking; the person then tries another time: already booked
+  reset();
+  const b = step1({ email: 'late@example.com', whatsapp_number: '9822233303' });
+  await payNow(b);
+  const created = (uid) => JSON.stringify({ triggerEvent: 'BOOKING_CREATED', payload: {
+    uid, eventTypeId: 7785231, startTime: '2027-11-10T10:35:00.000Z',
+    attendees: [{ name: 'Late Person', email: 'late@example.com', timeZone: 'Asia/Kolkata' }],
+    videoCallData: { url: 'https://meet.google.com/abc-defg-hij' },
+    metadata: { paid: 'yes', lead_event_id: b.lead_event_id }
+  } });
+  await sendWebhook(created('bk-late'));
+  const rec = await store.get('pay:' + b.lead_event_id);
+  assert.strictEqual(rec.booking.uid, 'bk-late', 'the payment is used by the booking Cal.com made');
+  assert.ok(rec.detailsCode, 'the details link is made as for any booking');
+  assert.ok(sent.some(e => e.subject === 'A paid booking was made after all' && /bk-late/.test(e.text) && /late@example\.com/.test(e.text)));
+  assert.strictEqual(await store.get('paidemail:late@example.com'), null, 'no longer an unused payment');
+  const again = await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id }));
+  assert.strictEqual(again.status, 409, 'one call per payment');
+  // the same webhook again: nothing new
+  const n = sent.length;
+  await sendWebhook(created('bk-late'));
+  assert.strictEqual(sent.filter(e => e.subject === 'A paid booking was made after all').length, 1);
+  // a second booking with the same paid mark: never silent
+  await sendWebhook(created('bk-late-2'));
+  assert.ok(sent.slice(n).some(e => e.subject === 'One payment has two bookings' && /bk-late-2/.test(e.text) && /bk-late\b/.test(e.text)));
+  assert.strictEqual((await store.get('pay:' + b.lead_event_id)).booking.uid, 'bk-late', 'the first booking keeps the payment');
+});
+
+test('Fee flow 06 (6 Dec, small): "Try again" never leaves a paid record as "created"', async () => {
+  reset();
+  const b = step1({ email: 'retry@example.com', whatsapp_number: '9822233304' });
+  const o = await payOrder(b);
+  const p = capture(o.body.checkout.orderId);
+  // the moment of the race: the payment claimed the visit, then "Try again"'s whole-record write put "created" back
+  await store.set('paidvisit:' + b.lead_event_id, { paymentId: p.id }, { ttl: 3600 });
+  const pay = require(path.join(tmp, 'lib', 'payments.js'));
+  const store2 = require(path.join(tmp, 'lib', 'store.js'));
+  const realUpdate = store2.update;
+  let once = true;
+  store2.update = async (key, patch) => {
+    const out = await realUpdate(key, patch);
+    if (once && key === 'pay:' + b.lead_event_id && !patch.status) { once = false; await realUpdate(key, { status: 'created' }); return Object.assign({}, out, { status: 'created' }); }
+    return out;
+  };
+  // Razorpay's order list misses it this once (so syncOrder doesn't find it first)
+  const saved = rzpPayments[p.id]; delete rzpPayments[p.id];
+  const realFetch = require(path.join(tmp, 'lib', 'razorpay.js')).fetchPayment;
+  require(path.join(tmp, 'lib', 'razorpay.js')).fetchPayment = async (id) => (id === p.id ? saved : realFetch(id));
+  try {
+    const r = await payOrder(b);
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(r.body.paid, true, 'goes on to step 2');
+    assert.strictEqual((await store.get('pay:' + b.lead_event_id)).status, 'paid');
+  } finally {
+    store2.update = realUpdate;
+    require(path.join(tmp, 'lib', 'razorpay.js')).fetchPayment = realFetch;
+    rzpPayments[p.id] = saved;
+  }
+  assert.ok(pay);
 });
 
 test('Fee flow 05 step 3: company details only after a booking; a bad GSTIN or band is refused; CompanyFormDone goes once with {id}-company', async () => {
