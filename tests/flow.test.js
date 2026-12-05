@@ -2943,10 +2943,10 @@ test('Fee flow 12 (5 Dec) point 2: Cal.com gives no answer -> the "booked" mark 
   await store.set('booked:down12@example.com', { at: Date.now() }, { ttl: 600 });
   const rec = { leadEventId: crypto.randomUUID(), lead: { name: 'Down Cal', email: 'down12@example.com', phone: '9811100412' }, sent: {} };
   calUpcomingDown = true;
-  assert.strictEqual(await unpaid.stopReason(rec), 'booked', 'Cal.com down: the mark is used');
+  assert.strictEqual(await unpaid.stopReason(rec), 'booked-unsure', 'Cal.com down: the mark holds this send (6 Dec: tried again later, never "stopped")');
   calUpcomingDown = false;
   phoneSearchDown = true; // only the phone search failed: still no full answer
-  assert.strictEqual(await unpaid.stopReason(rec), 'booked');
+  assert.strictEqual(await unpaid.stopReason(rec), 'booked-unsure');
   phoneSearchDown = false;
   assert.strictEqual(await unpaid.stopReason(rec), null, 'Cal.com answered "no upcoming call": the old mark doesn\'t stop it');
   // Cal.com down and no mark: emails go on
@@ -3058,4 +3058,137 @@ test('Fee flow 07 (6 Dec) small: a replayed hand-booking webhook is never "booke
   assert.ok(sent.some(e => e.subject === 'A payment was used for a booking made in Cal.com'));
   await sendWebhook(hook); // Cal.com sends it again
   assert.ok(!sent.some(e => e.subject === 'A call was booked without paying'), sent.map(e => e.subject).join(' | '));
+});
+
+// ---------------------------------------------------------------------------
+// Fee flow 12 (Shubhang's review of 43b3576, 6 Dec)
+// ---------------------------------------------------------------------------
+const jobsOf = async (kind) => (await Promise.all(published.map(async p => Object.assign({ notBefore: p.notBefore, ran: p.ran, jobId: p.jobId }, await store.get('job:' + p.jobId))))).filter(j => j.kind === kind);
+
+test('Fee flow 12 (6 Dec) point 1: /api/lead has an IP limit (20 new visits in 10 minutes from one address); the same visit again doesn\'t count', async () => {
+  reset();
+  const ip = { 'X-Forwarded-For': '10.7.7.7' };
+  let last;
+  for (let i = 0; i < 20; i++) {
+    last = await post('/api/lead', lead({ email: `ipl${i}@example.com`, whatsapp_number: '98111' + String(10000 + i), _unpaid: true }), ip);
+    assert.strictEqual(last.status, 200, 'visit ' + (i + 1));
+  }
+  const same = lead({ email: 'ipl0@example.com', whatsapp_number: '9811110000', _unpaid: true });
+  const r21 = await post('/api/lead', lead({ email: 'ipl21@example.com', whatsapp_number: '9811110021', _unpaid: true }), ip);
+  assert.strictEqual(r21.status, 429);
+  assert.strictEqual((await r21.json()).code, 'too-many');
+  // another address is not limited
+  assert.strictEqual((await post('/api/lead', lead({ email: 'other@example.com', whatsapp_number: '9811110099', _unpaid: true }), { 'X-Forwarded-For': '10.7.7.8' })).status, 200);
+  assert.ok(same);
+});
+
+test('Fee flow 12 (6 Dec) points 2 + 4: details emails are per booking: a move queues the reminder again for the new time; a re-booked call gets its own; never at night', async () => {
+  reset();
+  const payments = require(path.join(tmp, 'lib', 'payments.js'));
+  const b = step1({ email: 'det12@example.com', whatsapp_number: '9822233330' });
+  await payNow(b);
+  await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id }));
+  await lafter._idle();
+  const rec = await store.get('pay:' + b.lead_event_id);
+  const uid1 = rec.booking.uid;
+  let jobs = await jobsOf('details-email');
+  assert.ok(jobs.length >= 1 && jobs.every(j => j.payload.uid === uid1), 'queued for this booking');
+  // moved (Cal.com's Rescheduled webhook): the reminder again, for the new booking and time
+  const newStart = new Date(Date.now() + 5 * 86400000).toISOString();
+  await sendWebhook(JSON.stringify({ triggerEvent: 'BOOKING_RESCHEDULED', payload: {
+    uid: 'bk-moved-12', rescheduleUid: uid1, eventTypeId: 7785231, startTime: newStart, rescheduledBy: 'det12@example.com',
+    organizer: { email: 'shubhang@sahajta.com' }, attendees: [{ name: 'Pay Person', email: 'det12@example.com', timeZone: 'Asia/Kolkata' }],
+    metadata: { paid: 'yes', lead_event_id: b.lead_event_id }
+  } }));
+  await lafter._idle();
+  jobs = await jobsOf('details-email');
+  const moved = jobs.filter(j => j.payload.uid === 'bk-moved-12');
+  assert.deepStrictEqual(moved.map(j => j.payload.n), [2], 'the reminder for the new booking');
+  assert.ok(Math.abs(moved[0].runAt - (Date.parse(newStart) - 24 * 3600000)) < 12 * 3600000, 'about 24 h before the new time (held to the morning if at night)');
+  // a job for the old booking does nothing now
+  assert.strictEqual(await payments.runDetailsEmail(b.lead_event_id, 2, uid1), 'skipped:other-booking');
+  // the moved booking's reminder sends; a second delivery doesn't
+  assert.strictEqual(await payments.runDetailsEmail(b.lead_event_id, 2, 'bk-moved-12'), 'sent');
+  assert.strictEqual(await payments.runDetailsEmail(b.lead_event_id, 2, 'bk-moved-12'), 'duplicate');
+  // re-booked (after a host cancel): email 1 for the new booking is not blocked by the first booking's
+  await store.update('pay:' + b.lead_event_id, { booking: Object.assign({}, (await store.get('pay:' + b.lead_event_id)).booking, { uid: 'bk-first-x' }) });
+  assert.strictEqual(await payments.runDetailsEmail(b.lead_event_id, 1, 'bk-first-x'), 'sent');
+  await store.update('pay:' + b.lead_event_id, { booking: Object.assign({}, (await store.get('pay:' + b.lead_event_id)).booking, { uid: 'bk-rebook-y' }) });
+  assert.strictEqual(await payments.runDetailsEmail(b.lead_event_id, 1, 'bk-rebook-y'), 'sent', 'the re-booked call gets its own');
+
+  // point 4: booked at 11:30 pm IST -> email 1 at 8 am IST, not at midnight
+  reset();
+  const c = step1({ email: 'night12@example.com', whatsapp_number: '9822233331' });
+  await payNow(c);
+  published.length = 0;
+  await atTime('2026-12-06T18:00:00.000Z', async () => { // 11:30 pm IST
+    await payments.useForBooking(c.lead_event_id, { uid: 'bk-night', start: '2026-12-09T06:30:00.000Z' });
+    await lafter._idle();
+  });
+  const nj = await jobsOf('details-email');
+  const e1 = nj.find(j => j.payload.n === 1);
+  assert.strictEqual(new Date(e1.runAt).toISOString(), '2026-12-07T02:30:00.000Z', '8:00 am IST');
+  const e2 = nj.find(j => j.payload.n === 2);
+  const h = (new Date(e2.runAt).getUTCHours() + 5.5) % 24;
+  assert.ok(h >= 8 && h < 21, 'the reminder in the day');
+});
+
+test('Fee flow 12 (6 Dec) point 4: the 24-hour "Pick your time" reminder is held to the morning', async () => {
+  reset();
+  const payments = require(path.join(tmp, 'lib', 'payments.js'));
+  const b = step1({ email: 'pyt12@example.com', whatsapp_number: '9822233332' });
+  await payNow(b);
+  published.length = 0;
+  await atTime('2026-12-06T17:00:00.000Z', () => payments.runRecovery(b.lead_event_id, 1, 0)); // 10:30 pm IST
+  const j = (await jobsOf('pay-recovery')).find(x => x.payload.n === 2);
+  assert.strictEqual(new Date(j.runAt).toISOString(), '2026-12-08T02:30:00.000Z', 'next day 10:30 pm -> the morning after, 8 am IST');
+});
+
+test('Fee flow 12 (6 Dec) point 3: Cal.com gives no answer and an old "booked" mark exists: this email waits and is tried again, never "stopped"', async () => {
+  reset();
+  const unpaid = require(path.join(tmp, 'lib', 'unpaid.js'));
+  const a = lead({ email: 'unsure12@example.com', whatsapp_number: '9811100412', _unpaid: true });
+  await post('/api/lead', a);
+  await lafter._idle();
+  await store.set('booked:unsure12@example.com', { at: Date.now() }, { ttl: 600 });
+  calUpcomingDown = true;
+  const before = published.length;
+  try { assert.strictEqual(await unpaid.run(a.lead_event_id, 1), 'later:cal-no-answer'); } finally { calUpcomingDown = false; }
+  const rec = await store.get('unpaidseq:' + a.lead_event_id);
+  assert.ok(rec && !rec.stopped, 'not stopped');
+  assert.strictEqual(published.length, before + 1, 'tried again later');
+  // Cal.com answers next time ("no upcoming call"): it goes
+  assert.strictEqual(await unpaid.run(a.lead_event_id, 1), 'sent');
+});
+
+test('Fee flow 12 (6 Dec) point 5 + small: no unpaid email to someone who paid in another visit (call on) or was refunded; a double delivery sends once', async () => {
+  reset();
+  const unpaid = require(path.join(tmp, 'lib', 'unpaid.js'));
+  // paid and booked in another visit
+  const paidVisit = step1({ email: 'other12@example.com', whatsapp_number: '9822233333' });
+  await payNow(paidVisit);
+  await rawPost('/api/submit-lead', slotFor({ lead_event_id: paidVisit.lead_event_id }));
+  const rec = { leadEventId: crypto.randomUUID(), lead: { name: 'Other', email: 'other12@example.com', phone: '9822233333' }, sent: {} };
+  assert.strictEqual(await unpaid.stopReason(rec), 'paid');
+  // refunded there
+  await store.update('pay:' + paidVisit.lead_event_id, { status: 'refunded' });
+  assert.strictEqual(await unpaid.stopReason(rec), 'refunded');
+  // refunded on this very visit
+  const own = step1({ email: 'own12@example.com', whatsapp_number: '9822233334' });
+  await payNow(own);
+  await store.update('pay:' + own.lead_event_id, { status: 'refunded' });
+  assert.strictEqual(await unpaid.stopReason({ leadEventId: own.lead_event_id, lead: { name: 'Own', email: 'own12@example.com', phone: '9822233334' }, sent: {} }), 'refunded');
+  // the call is over (another visit): the follow-up may go again (4 Dec night rule)
+  await store.update('pay:' + paidVisit.lead_event_id, { status: 'paid', booking: Object.assign({}, (await store.get('pay:' + paidVisit.lead_event_id)).booking, { start: new Date(Date.now() - 2 * 3600000).toISOString() }) });
+  calUpcoming.length = 0;
+  assert.strictEqual(await unpaid.stopReason(rec), null);
+
+  // a double delivery of the same job: one email
+  reset();
+  const d = lead({ email: 'dbl12@example.com', whatsapp_number: '9811100413', _unpaid: true });
+  await post('/api/lead', d);
+  await lafter._idle();
+  const [r1, r2] = await Promise.all([unpaid.run(d.lead_event_id, 1), unpaid.run(d.lead_event_id, 1)]);
+  assert.deepStrictEqual([r1, r2].sort(), ['duplicate', 'sent']);
+  assert.strictEqual(sent.filter(e => e.to === 'dbl12@example.com').length, 1);
 });

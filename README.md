@@ -17,7 +17,8 @@ The flow, end to end:
 2. **Payment** checked on the server (signature + Razorpay's own record: captured, ₹352.82, INR, our order), counted
    once whether the page, the redirect or the webhook reports it first.
 3. **Step 2**: pick a time (7 days) → the server books Cal.com with `paid = yes` in the booking's metadata.
-4. **Step 3** (optional): company, role, city, leads band, problem, GSTIN → Odoo lead details and the GST invoice.
+4. **Step 3** (required; GSTIN is the only optional field): company, role, city, leads band, problem, GSTIN → Odoo lead
+   details (and the two Studio fields) and the GST invoice.
 5. **/thank-you**: "Payment received", confirm on WhatsApp, the briefing video; moving the call is limited to 2 moves,
    counted on our server.
 
@@ -33,7 +34,8 @@ credit note.
 - **3-Step Booking Pop-up with the ₹299 Application Fee (Fee flow 05 to 08)**:
   - Step 1: name, work email, WhatsApp, the tick box, then Razorpay (test keys on previews and local copies, live keys on Production only)
   - Step 2: pick a time (7 days); only with a payment the server has checked with Razorpay
-  - Step 3: company details (optional; skipping keeps the booking), then `/thank-you`
+  - Step 3: company details (required to finish: it can't be closed; if the save fails twice they go on to `/thank-you`,
+    whose top box asks again, and the details emails remind them), then `/thank-you`
 - **Emails (Shubhang's words, in `lib/emails.js`)**: booking email (with "We’ve received your ₹299 + GST application fee"
   and "not a free consultation"), unpaid follow-up #1–#4 (`NUDGES_ENABLED`), paid-but-no-time #1–#2 (the second as a
   reply), the GST invoice email (sent by Odoo with the PDF)
@@ -179,7 +181,19 @@ Before `fee-flow` is merged to `main` (only after the row 17 QA passes, Shubhang
    traffic stays well under it, and Gmail sends up to 2,000 a day). Raise it only if the "daily limit reached" alert
    comes on a day with real traffic.
 5. **Tracking**: `NEW_TRACKING=on` once the updated policy pages are live.
-6. Tag the commit that goes live (rollback: `free-call-v1`, below).
+6. **Every Production variable set** in Vercel (Production scope), checked one by one:
+   - `SITE_URL=https://warmchain.sahajta.com`
+   - `CRON_SECRET` (Vercel Cron: the 15-minute Odoo signals and the 8 am daily job, which also runs the GST invoice check)
+   - QStash (the delayed emails and jobs): `QSTASH_TOKEN`, `QSTASH_CURRENT_SIGNING_KEY`, `QSTASH_NEXT_SIGNING_KEY`
+   - Upstash Redis (the store): `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`
+   - Gmail (every email to leads): `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`, `GMAIL_SENDER`
+   - Cal.com: `CAL_API_KEY`, `CAL_EVENT_TYPE_ID` (the live event), `CAL_WEBHOOK_SECRET` (the same secret as the live
+     event's webhook)
+   - Meta: `META_PIXEL_ID`, `META_CAPI_TOKEN` (and `META_GRAPH_VERSION` only to change the default); `META_TEST_EVENT_CODE`
+     is used only by the test page's live check (real events never carry it)
+   - Odoo: `ODOO_URL`, `ODOO_DB`, `ODOO_API_KEY`, `ODOO_V2`
+   - Alerts: `RESEND_API_KEY`, `ALERT_EMAIL_TO`; `TEST_EMAILS` for test bookings on the live site
+7. Tag the commit that goes live (rollback: `free-call-v1`, below).
 
 ---
 

@@ -385,6 +385,9 @@ document.addEventListener('DOMContentLoaded', () => {
       if (data.test && cfg.pixelKind === 'live') return; // on production a test never reaches the live Pixel
       if (firedOnce.Lead) return;
       firedOnce.Lead = true;
+      // Fee flow 12 (6 Dec, small): a normal Lead went: nothing is owed any more (no second Lead after paying)
+      leadHeldAsBot = false;
+      keep.del('sv_lead_owed');
       track.standard('Lead', { content_name: 'Step 1: details' }, id);
     });
   }
