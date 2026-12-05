@@ -30,6 +30,7 @@ const rzpOrders = [];
 const rzpPayments = {};
 let rzpN = 0;
 let rzpOrderDown = false;
+let rzpMissingStatus = 400; // what the fake Razorpay answers for a payment it doesn't have (503 = can't be asked)
 delete process.env.UPSTASH_REDIS_REST_URL;
 
 const realFetch = global.fetch;
@@ -172,7 +173,7 @@ global.fetch = async (url, opts) => {
       return json(o);
     }
     let m = path1.match(/^\/payments\/([^/]+)$/);
-    if (m) return rzpPayments[m[1]] ? json(rzpPayments[m[1]]) : json({ error: { description: 'not found' } }, 400);
+    if (m) return rzpPayments[m[1]] ? json(rzpPayments[m[1]]) : json({ error: { description: 'not found' } }, rzpMissingStatus);
     m = path1.match(/^\/orders\/([^/]+)\/payments$/);
     if (m) return json({ items: Object.values(rzpPayments).filter(p => p.order_id === m[1]) });
   }
@@ -283,7 +284,7 @@ async function runQueue(until) {
     results.push((await r.json()).result);
   }
 }
-const reset = () => { store._resetMemory(); sent.length = alertsSent.length = published.length = calBookingPosts.length = 0; for (const k of Object.keys(threads)) delete threads[k]; for (const k of Object.keys(calStatus)) delete calStatus[k]; for (const k of Object.keys(calEventType)) delete calEventType[k]; rescheduleCalls.length = 0; takenStarts.length = 0; refuseStarts.length = 0; noNewUid = false; for (const k of Object.keys(calStart)) delete calStart[k]; for (const k of Object.keys(calMeta)) delete calMeta[k]; calNoMeet.clear(); for (const k of Object.keys(calByEmail)) delete calByEmail[k]; gmailFailures = 0; gmailFailStatus = 500; gmailLateReply = false; publishDown = false; metaCalls.length = 0; calMode = 'ok'; slotsMode = 'ok'; calUpcoming.length = 0; calUpcomingDown = false; slotGone = false; phoneSearchDown = false; searchHangs = false; monthSlots = {}; eventNotice = 960; rzpOrders.length = 0; for (const k of Object.keys(rzpPayments)) delete rzpPayments[k]; rzpOrderDown = false; metaDownFor = 0; metaDownStatus = 503; metaLeadDelay = 0; };
+const reset = () => { store._resetMemory(); sent.length = alertsSent.length = published.length = calBookingPosts.length = 0; for (const k of Object.keys(threads)) delete threads[k]; for (const k of Object.keys(calStatus)) delete calStatus[k]; for (const k of Object.keys(calEventType)) delete calEventType[k]; rescheduleCalls.length = 0; takenStarts.length = 0; refuseStarts.length = 0; noNewUid = false; for (const k of Object.keys(calStart)) delete calStart[k]; for (const k of Object.keys(calMeta)) delete calMeta[k]; calNoMeet.clear(); for (const k of Object.keys(calByEmail)) delete calByEmail[k]; gmailFailures = 0; gmailFailStatus = 500; gmailLateReply = false; publishDown = false; metaCalls.length = 0; calMode = 'ok'; slotsMode = 'ok'; calUpcoming.length = 0; calUpcomingDown = false; slotGone = false; phoneSearchDown = false; searchHangs = false; monthSlots = {}; eventNotice = 960; rzpOrders.length = 0; for (const k of Object.keys(rzpPayments)) delete rzpPayments[k]; rzpOrderDown = false; rzpMissingStatus = 400; metaDownFor = 0; metaDownStatus = 503; metaLeadDelay = 0; };
 
 test('8.1: a booking sends the first email at once; the same webhook twice sends one; a wrong secret sends none', async () => {
   reset();
@@ -2782,8 +2783,10 @@ test('Fee flow 06 (5 Dec) points 3 + 4: a refund webhook whose payment Razorpay 
   // no payment entity, and Razorpay can't be asked
   const keep = rzpPayments[p.id];
   delete rzpPayments[p.id];
+  rzpMissingStatus = 503; // Razorpay can't be asked (a 4xx is final: Fee flow 07, 6 Dec)
   let res = await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_f1', payment_id: p.id, amount: 35282 } } } });
   assert.strictEqual(res.status, 500);
+  rzpMissingStatus = 400;
   assert.strictEqual((await store.get('pay:' + b.lead_event_id)).status, 'paid');
   // Razorpay's retry, once it can answer: counted
   rzpPayments[p.id] = keep;
@@ -2951,4 +2954,108 @@ test('Fee flow 12 (5 Dec) point 2: Cal.com gives no answer -> the "booked" mark 
   calUpcomingDown = true;
   assert.strictEqual(await unpaid.stopReason(rec), null);
   calUpcomingDown = false;
+});
+
+// ---------------------------------------------------------------------------
+// Fee flow 07 (Shubhang's review of 43b3576, 6 Dec): no payer is ever missed
+// ---------------------------------------------------------------------------
+test('Fee flow 07 (6 Dec) point 1: the webhook never came: the 10-minute check counts a capture, and the unpaid emails ask Razorpay first', async () => {
+  reset();
+  const payments = require(path.join(tmp, 'lib', 'payments.js'));
+  const unpaid = require(path.join(tmp, 'lib', 'unpaid.js'));
+  const b = step1({ email: 'nohook@example.com', whatsapp_number: '9822233320' });
+  const o = await payOrder(b);
+  // authorised first (the webhook said so), captured later; no captured webhook, no browser report
+  const p = capture(o.body.checkout.orderId, { status: 'captured' });
+  metaCalls.length = 0;
+  assert.strictEqual(await payments.checkAuthorized(b.lead_event_id, p.id), 'paid:counted');
+  const rec = await store.get('pay:' + b.lead_event_id);
+  assert.deepStrictEqual([rec.status, rec.paymentId], ['paid', p.id]);
+  await lafter._idle();
+  assert.strictEqual(metaCalls.filter(m => m.event.event_name === 'Purchase').length, 1, 'Purchase once');
+  assert.strictEqual(await payments.checkAuthorized(b.lead_event_id, p.id), 'ok:captured', 'nothing twice');
+
+  // the unpaid sequence: before any email, Razorpay is asked
+  reset();
+  const c = step1({ email: 'nohook2@example.com', whatsapp_number: '9822233321' });
+  const oc = await payOrder(c);
+  capture(oc.body.checkout.orderId);
+  const urec = { leadEventId: c.lead_event_id, lead: { name: 'No Hook', email: 'nohook2@example.com', phone: '9822233321' }, sent: {} };
+  assert.strictEqual(await unpaid.stopReason(urec), 'paid');
+  assert.strictEqual((await store.get('pay:' + c.lead_event_id)).status, 'paid', 'counted, not only skipped');
+});
+
+test('Fee flow 07 (6 Dec) point 2: the webhook mark is set only after the work: a crash mid-way is done again on the retry; a copy while one runs gets 503', async () => {
+  reset();
+  const b = step1({ email: 'crash@example.com', whatsapp_number: '9822233322' });
+  const o = await payOrder(b);
+  const p = capture(o.body.checkout.orderId);
+  const body = { event: 'payment.captured', payload: { payment: { entity: p } } };
+  // the first try dies in the middle (the store write fails)
+  const store2 = require(path.join(tmp, 'lib', 'store.js'));
+  const realUpdate = store2.update;
+  store2.update = async () => { throw new Error('killed'); };
+  let res;
+  try { res = await rzpHook(body, 'evt_crash_1'); } finally { store2.update = realUpdate; }
+  assert.strictEqual(res.status, 500);
+  assert.strictEqual(await store.get('rzpevent:evt_crash_1'), null, 'no "done" mark');
+  // a copy while one is running: busy, Razorpay sends it again
+  await store.set('rzpeventlock:evt_crash_1', 1, { ttl: 60 });
+  assert.strictEqual((await rzpHook(body, 'evt_crash_1')).status, 503);
+  await store.del('rzpeventlock:evt_crash_1');
+  // the retry: done this time
+  res = await rzpHook(body, 'evt_crash_1');
+  assert.deepStrictEqual([res.status, (await res.json()).result], [200, 'paid']);
+  assert.strictEqual((await store.get('pay:' + b.lead_event_id)).status, 'paid');
+  assert.strictEqual((await (await rzpHook(body, 'evt_crash_1')).json()).result, 'duplicate', 'after the work: a duplicate');
+  // a function killed with no reply at all (no finally): the lock ends by itself (60 s), the mark was never set
+  assert.strictEqual(await store.get('rzpeventlock:evt_crash_1'), null);
+});
+
+test('Fee flow 07 (6 Dec) point 3: the recovery or invoice job can\'t be queued -> Shubhang is alerted (not only logged)', async () => {
+  reset();
+  const b = step1({ email: 'noqueue@example.com', whatsapp_number: '9822233323' });
+  const o = await payOrder(b);
+  const p = capture(o.body.checkout.orderId);
+  const scheduler = require(path.join(tmp, 'lib', 'scheduler.js'));
+  const real = scheduler.schedule;
+  scheduler.schedule = async (kind, ...rest) => { if (kind === 'pay-recovery') throw new Error('queue down'); return real(kind, ...rest); };
+  try {
+    await verifyPay(b.lead_event_id, p);
+    await lafter._idle();
+  } finally { scheduler.schedule = real; }
+  const a = sent.find(e => e.subject === 'A follow-up could not be queued');
+  assert.ok(a, sent.map(e => e.subject).join(' | '));
+  assert.match(a.text, /Pick your time/);
+  assert.match(a.text, /noqueue@example\.com/);
+  assert.match(a.text, /queue down/);
+});
+
+test('Fee flow 07 (6 Dec) point 4: a refund whose payment fetch gets a 4xx is final (200, alert); 429 and 5xx still retry', async () => {
+  reset();
+  const ev = (id) => ({ event: 'refund.processed', payload: { refund: { entity: { id, payment_id: 'pay_gone123', amount: 35282 } } } });
+  rzpMissingStatus = 400;
+  let res = await rzpHook(ev('rfnd_4xx'));
+  assert.deepStrictEqual([res.status, (await res.json()).result], [200, 'ignored:payment-fetch-400']);
+  await lafter._idle();
+  assert.ok(sent.some(e => e.subject === 'A refund could not be matched' && /rfnd_4xx/.test(e.text) && /pay_gone123/.test(e.text)));
+  rzpMissingStatus = 429;
+  assert.strictEqual((await rzpHook(ev('rfnd_429'))).status, 500, '429: Razorpay tries again');
+  rzpMissingStatus = 502;
+  assert.strictEqual((await rzpHook(ev('rfnd_5xx'))).status, 500, '5xx: Razorpay tries again');
+});
+
+test('Fee flow 07 (6 Dec) small: a replayed hand-booking webhook is never "booked without paying"', async () => {
+  reset();
+  const b = step1({ email: 'hand@example.com', whatsapp_number: '9822233324' });
+  await payNow(b);
+  const hook = JSON.stringify({ triggerEvent: 'BOOKING_CREATED', payload: {
+    uid: 'bk-hand-1', eventTypeId: 7785231, startTime: new Date(Date.now() + 2 * 86400000).toISOString(),
+    attendees: [{ name: 'Hand Person', email: 'hand@example.com', timeZone: 'Asia/Kolkata' }], metadata: {}
+  } });
+  await sendWebhook(hook);
+  assert.strictEqual((await store.get('pay:' + b.lead_event_id)).booking.uid, 'bk-hand-1');
+  assert.ok(sent.some(e => e.subject === 'A payment was used for a booking made in Cal.com'));
+  await sendWebhook(hook); // Cal.com sends it again
+  assert.ok(!sent.some(e => e.subject === 'A call was booked without paying'), sent.map(e => e.subject).join(' | '));
 });
