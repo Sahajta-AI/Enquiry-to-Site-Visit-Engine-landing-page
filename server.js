@@ -360,7 +360,9 @@ app.get('/api/cron/odoo-daily', async (req, res) => {
     const out = await lodoosignals.dailySafetyNet({ tests: false });
     // Fee flow 06: missed calls marked "No-show" in Odoo can book once more with their payment
     const noShows = await lpayments.checkNoShows().catch(err => { console.error('⚠️ [No-show check]:', logsafe.safe(err.message)); return 'failed'; });
-    return res.status(200).json({ ok: out.ok, result: out.result, noShows });
+    // Fee flow 11 (6 Dec, point 2): paid records still without a GST invoice are issued now (alerts on any hold or failure)
+    const invoices = await require('./lib/odooinvoice').sweep().catch(err => { console.error('⚠️ [Invoice check]:', logsafe.safe(err.message)); return 'failed'; });
+    return res.status(200).json({ ok: out.ok, result: out.result, noShows, invoices });
   } catch (err) {
     console.error('❌ [/api/cron/odoo-daily]:', logsafe.safe(err.message));
     return res.status(500).json({ ok: false });

@@ -99,7 +99,7 @@ function fakeOdoo(model, method, a) {
     if (method === 'search_read') return moves.filter(m => a.domain.every(d => match(m, d))).map(m => Object.assign({}, m));
     if (method === 'create') { const now = new Date().toISOString().slice(0, 19).replace('T', ' '); const m = Object.assign({ id: ++seq, state: 'draft', payment_state: 'not_paid', name: '/', amount_total: moveTotal, posted_before: false, is_move_sent: false, create_date: now, write_date: now }, a.vals_list[0]); moves.push(m); return [m.id]; }
     if (method === 'unlink') { moves = moves.filter(m => !a.ids.includes(m.id)); return true; }
-    if (method === 'action_post') { a.ids.forEach(id => { const m = moves.find(x => x.id === id); m.state = 'posted'; m.posted_before = true; m.write_uid = [ourUid || 2, 'Website']; m.name = (m.move_type === 'out_refund' ? 'RINV/' : 'INV/') + id; }); return true; }
+    if (method === 'action_post') { a.ids.forEach(id => { const m = moves.find(x => x.id === id); m.state = 'posted'; m.posted_before = true; m.write_date = new Date().toISOString().slice(0, 19).replace('T', ' '); m.write_uid = [ourUid || 2, 'Website']; m.name = (m.move_type === 'out_refund' ? 'RINV/' : 'INV/') + id; }); return true; }
   }
   if (['account.payment.register', 'account.move.send.wizard', 'account.move.reversal'].includes(model)) {
     if (method === 'create') { wizards.push({ id: ++seq, model, vals: a.vals_list[0], ctx: a.context }); return [seq]; }
@@ -1818,7 +1818,8 @@ test('Fee flow 11: the GST invoice on production (live key, ODOO_V2): one per pa
     assert.strictEqual(moves.length, 1); assert.strictEqual(payments.length, 1); assert.strictEqual(invoiceEmails.length, 1);
     // a refund: one credit note, posted, the refund registered
     assert.strictEqual(await inv.creditNote(id, { id: 'rfnd_1', amount: 35282 }), 'credited');
-    assert.strictEqual(await inv.creditNote(id, { id: 'rfnd_1', amount: 35282 }), 'claimed');
+    assert.strictEqual(await inv.creditNote(id, { id: 'rfnd_1', amount: 35282 }), 'credited', 'done once: nothing again');
+    assert.strictEqual(moves.filter(x => x.move_type === 'out_refund').length, 1);
     const cn = moves.find(x => x.move_type === 'out_refund');
     assert.ok(!('journal_id' in wizards.find(w => w.model === 'account.move.reversal').vals), 'no journal_id: false (Odoo picks it)');
     assert.deepStrictEqual([cn.state, cn.payment_state, cn.reversed_entry_id], ['posted', 'paid', m.id]);
@@ -1848,16 +1849,21 @@ test('Fee flow 15 invoice: the 1-hour job issues it (and finds it on a second ru
     assert.strictEqual(moves.filter(x => x.ref === 'pay_SKIP3').length, 1);
     assert.strictEqual(invoiceEmails.filter(x => x === m.id).length, 1);
 
-    // a city we don't know: Karnataka, and the Odoo note asks to check the place of supply
+    // Fee flow 11 (6 Dec, point 3): a city we don't know: no state guessed, held as a draft, Shubhang is told
     const b = crypto.randomUUID();
     await seed(b, 'pay_TOWN', { company: { company: 'Small Town Homes', role: 'Owner', city: 'Hosapete Village', gstin: '', leads: 'Under 300', problem: 'No-shows' } });
-    assert.strictEqual(await inv.issue(b, 'step 3'), 'issued');
+    assert.strictEqual(await inv.issue(b, 'step 3'), 'held:state');
     const m2 = moves.find(x => x.ref === 'pay_TOWN');
     const buyer2 = partners.find(x => x.id === m2.partner_id);
-    assert.deepStrictEqual([buyer2.name, buyer2.l10n_in_gst_treatment, buyer2.state_id], ['Small Town Homes', 'unregistered', 593]);
-    // the invoice note then asks to check the place of supply (state not known from the city)
+    assert.deepStrictEqual([m2.state, buyer2.name, buyer2.l10n_in_gst_treatment, buyer2.state_id], ['draft', 'Small Town Homes', 'unregistered', undefined]);
+    assert.strictEqual(invoiceEmails.filter(x => x === m2.id).length, 0);
+    assert.ok(sent.some(e => e.subject === 'A GST invoice was left in draft'));
     const bt = await inv.billTo(await store.get('pay:' + b));
-    assert.deepStrictEqual([bt.state, bt.stateKnown], ['Karnataka', false]);
+    assert.deepStrictEqual([bt.state, bt.stateKnown], ['', false]);
+    // Shubhang sets the customer's state in Odoo: the next run posts, pays and sends it
+    buyer2.state_id = 600;
+    assert.strictEqual(await inv.issue(b, 'daily check'), 'issued');
+    assert.strictEqual(moves.find(x => x.ref === 'pay_TOWN').state, 'posted');
     // step 3 skipped: Karnataka by rule, nothing to check
     const bt2 = await inv.billTo(await store.get('pay:' + a));
     assert.deepStrictEqual([bt2.state, bt2.stateKnown], ['Karnataka', true]);
@@ -2161,7 +2167,7 @@ test('Fee flow 11 (4 Dec night): our own post whose reply was lost is ours (paym
       return r;
     };
     try { await inv.issue(c, '1 hour after paying'); } finally { odooLib.call = realCall; }
-    moves.find(x => x.ref === 'pay_UNSURE3').write_uid = false; // Odoo doesn't say who changed it last
+    moves.find(x => x.ref === 'pay_UNSURE3').write_date = '2099-01-01 00:00:00'; // changed long after our post (6 Dec: the time decides)
     const p2 = payments.length;
     assert.strictEqual(await inv.issue(c, '1 hour after paying'), 'held:unsure');
     assert.strictEqual(payments.length, p2);
@@ -2179,7 +2185,7 @@ test('Fee flow 11 (4 Dec night): our own post whose reply was lost is ours (paym
     };
     try { await inv.issue(d, '1 hour after paying'); } finally { odooLib.call = realCall; }
     const md = moves.find(x => x.ref === 'pay_OTHER4');
-    md.write_uid = [1, 'OdooBot']; // a cron touched it after our post
+    md.write_date = new Date(Date.now() + 10 * 60000).toISOString().slice(0, 19).replace('T', ' '); // a cron touched it 10 minutes after our post
     const p3 = payments.length;
     sent.length = 0;
     assert.strictEqual(await inv.issue(d, '1 hour after paying'), 'held:unsure');
@@ -2187,7 +2193,7 @@ test('Fee flow 11 (4 Dec night): our own post whose reply was lost is ours (paym
     assert.strictEqual(invoiceEmails.filter(x => x === md.id).length, 0, 'no email from us');
     const al = sent.find(e => e.subject === 'A GST invoice needs a check');
     const alText = Buffer.from((al.mime.split('base64\r\n\r\n')[1] || '').split('\r\n--')[0].replace(/\r\n/g, ''), 'base64').toString('utf8');
-    assert.ok(/another user or an Odoo job/.test(alText) && alText.includes('register the Razorpay payment and send it to lostreply@example.in'), alText);
+    assert.ok(/more than 2 minutes after that/.test(alText) && alText.includes('register the Razorpay payment and send it to lostreply@example.in'), alText);
   } finally { odooLib.call = realCall; delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }
 });
 
@@ -2233,4 +2239,164 @@ test('Fee flow 11 (4 Dec night): a payer with no lead in Odoo gets one made from
   assert.strictEqual(await pay.retryOdooPaid(id2, 3), 'failed');
   odooDown = false;
   assert.ok(sent.some(e => e.subject === 'A payment could not be noted in Odoo'));
+});
+
+// ---------------------------------------------------------------------------
+// Fee flow 11 (Shubhang's review of b273787 + 43b3576, 6 Dec)
+// ---------------------------------------------------------------------------
+const seedLive = (id, pid, over) => store.set('pay:' + id, Object.assign({ leadEventId: id, status: 'paid', paymentId: pid, orderId: 'o', paidAt: Date.now(),
+  name: 'Mira Shah', email: 'mira@example.in', phone: '9876500777', test: false }, over || {}), { ttl: 3600 });
+
+test('Fee flow 11 (6 Dec) point 1: "Register payment", "Send" and "Credit note" are never tried twice: Odoo saved them but the reply was late -> the invoice is read again and the run goes on', async () => {
+  v2on();
+  const inv = require(path.join(tmp, 'lib', 'odooinvoice.js'));
+  inv._setRereadWaitMs(5);
+  process.env.RAZORPAY_KEY_ID = 'rzp_live_x'; process.env.VERCEL_ENV = 'production';
+  odoo._setTimeoutMs(100);
+  try {
+    const id = crypto.randomUUID();
+    await seedLive(id, 'pay_SLOW1');
+    slowOnce = ['account.payment.register/action_create_payments', 'account.move.send.wizard/action_send_and_print'];
+    assert.strictEqual(await inv.issue(id, '1 hour after paying'), 'issued');
+    const m = moves.find(x => x.ref === 'pay_SLOW1');
+    assert.strictEqual(payments.length, 1, 'one payment, not two');
+    assert.strictEqual(invoiceEmails.filter(x => x === m.id).length, 1, 'one email, not two');
+    // the credit note: made, but the reply was late -> one credit note, and its refund registered once
+    await store.update('pay:' + id, { status: 'refunded', refundId: 'rfnd_S1', refundPaise: 35282 });
+    slowOnce = ['account.move.reversal/refund_moves', 'account.payment.register/action_create_payments'];
+    assert.strictEqual(await inv.creditNote(id), 'credited');
+    assert.strictEqual(moves.filter(x => x.move_type === 'out_refund').length, 1);
+    assert.strictEqual(payments.length, 2, 'the refund registered once');
+    // a payment that really failed (Odoo didn't make it): no retry inside the run; the run fails and the next run makes it once
+    const id2 = crypto.randomUUID();
+    await seedLive(id2, 'pay_FAIL2', { email: 'fail2@example.in', name: 'Fail Two' });
+    odooFail = (model, method) => model === 'account.payment.register' && method === 'action_create_payments';
+    try { assert.strictEqual(await inv.issue(id2, '1 hour after paying'), 'failed'); } finally { odooFail = null; }
+    assert.strictEqual(payments.length, 2);
+    assert.strictEqual(await inv.issue(id2, '1 hour after paying'), 'issued');
+    assert.strictEqual(payments.length, 3);
+  } finally { odoo._setTimeoutMs(8000); slowOnce = []; delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }
+});
+
+test('Fee flow 11 (6 Dec) guard: our posted invoice is adopted only if Odoo changed it within 2 minutes of our "we are posting" time', async () => {
+  v2on();
+  const inv = require(path.join(tmp, 'lib', 'odooinvoice.js'));
+  const odooLib = require(path.join(tmp, 'lib', 'odoo.js'));
+  const realCall = odooLib.call;
+  process.env.RAZORPAY_KEY_ID = 'rzp_live_x'; process.env.VERCEL_ENV = 'production';
+  try {
+    const id = crypto.randomUUID();
+    await seedLive(id, 'pay_WIN1');
+    let once = true;
+    odooLib.call = async (model, method, args, o) => {
+      const r = await realCall(model, method, args, o);
+      if (model === 'account.move' && method === 'action_post' && once) { once = false; throw new Error('Odoo did not answer in time'); }
+      return r;
+    };
+    try { await inv.issue(id, '1 hour after paying'); } finally { odooLib.call = realCall; }
+    const made = await store.get('invmade:pay_WIN1');
+    assert.ok(made.postingAt && made.posting, 'the mark keeps its time');
+    const m = moves.find(x => x.ref === 'pay_WIN1');
+    // posted 90 s after our mark (Odoo was slow): still ours
+    m.write_date = new Date(made.postingAt + 90000).toISOString().slice(0, 19).replace('T', ' ');
+    m.write_uid = [7, 'Shubhang Sethi']; // the user no longer decides (the key is his own login)
+    assert.strictEqual(await inv.issue(id, '1 hour after paying'), 'issued');
+    assert.strictEqual(invoiceEmails.filter(x => x === m.id).length, 1);
+  } finally { odooLib.call = realCall; delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }
+});
+
+test('Fee flow 11 (6 Dec) point 2: a daily check issues any paid invoice that was missed (queue failed, Odoo down past the retries)', async () => {
+  v2on();
+  const inv = require(path.join(tmp, 'lib', 'odooinvoice.js'));
+  process.env.RAZORPAY_KEY_ID = 'rzp_live_x'; process.env.VERCEL_ENV = 'production';
+  try {
+    const id = crypto.randomUUID();
+    const paidAt = Date.now() - 3 * 3600 * 1000;
+    await seedLive(id, 'pay_MISS1', { paidAt });
+    await inv.listPending(id, await store.get('pay:' + id));
+    const fresh = crypto.randomUUID();
+    await seedLive(fresh, 'pay_NEW1', { paidAt: Date.now(), email: 'new1@example.in' });
+    await inv.listPending(fresh, await store.get('pay:' + fresh));
+    const r = await inv.sweep();
+    assert.deepStrictEqual([r.checked, r.issued], [1, 1], 'only the one paid over 2 hours ago');
+    assert.strictEqual(moves.filter(x => x.ref === 'pay_MISS1' && x.state === 'posted').length, 1);
+    assert.ok(!moves.some(x => x.ref === 'pay_NEW1'), 'the 1-hour job still has the new one');
+    assert.deepStrictEqual(await store.zdueBefore('invpending', Date.now() - 2 * 3600 * 1000), [], 'done: off the list');
+    // Odoo down during the check: it stays on the list (and issue() alerts)
+    const down = crypto.randomUUID();
+    await seedLive(down, 'pay_DOWN1', { paidAt, email: 'down1@example.in' });
+    await inv.listPending(down, await store.get('pay:' + down));
+    odooDown = true;
+    try { assert.strictEqual((await inv.sweep()).failed, 1); } finally { odooDown = false; }
+    assert.deepStrictEqual(await store.zdueBefore('invpending', Date.now() - 2 * 3600 * 1000), [down]);
+    assert.ok(sent.some(e => e.subject === 'A GST invoice could not be made'));
+    // a test payment is never listed
+    const t = crypto.randomUUID();
+    await seedLive(t, 'pay_T1', { paidAt, test: true });
+    await inv.listPending(t, await store.get('pay:' + t));
+    assert.ok(!(await store.zdueBefore('invpending', Date.now())).includes(t));
+  } finally { delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }
+});
+
+test('Fee flow 11 (6 Dec) point 4: a refund before the invoice exists, or a credit note that fails: Shubhang is told once and pay-credit is queued again', async () => {
+  v2on();
+  const inv = require(path.join(tmp, 'lib', 'odooinvoice.js'));
+  process.env.RAZORPAY_KEY_ID = 'rzp_live_x'; process.env.VERCEL_ENV = 'production';
+  try {
+    const id = crypto.randomUUID();
+    await seedLive(id, 'pay_EARLY1', { status: 'refunded', refundId: 'rfnd_E1', refundPaise: 35282 });
+    const q = queued.length;
+    assert.strictEqual(await inv.creditNote(id), 'skipped:no-invoice');
+    assert.strictEqual(await inv.creditNote(id), 'skipped:no-invoice');
+    assert.strictEqual(sent.filter(e => e.subject === 'A refund came before its GST invoice').length, 1, 'told once');
+    assert.ok(queued.length >= q + 2, 'pay-credit queued again');
+    // a credit note that fails
+    const id2 = crypto.randomUUID();
+    await seedLive(id2, 'pay_CNF1', { email: 'cnf@example.in' });
+    assert.strictEqual(await inv.issue(id2, '1 hour after paying'), 'issued');
+    await store.update('pay:' + id2, { status: 'refunded', refundId: 'rfnd_C1', refundPaise: 35282 });
+    odooFail = (model, method) => model === 'account.move.reversal';
+    const q2 = queued.length;
+    try {
+      assert.strictEqual(await inv.creditNote(id2), 'failed');
+      assert.strictEqual(await inv.creditNote(id2), 'failed');
+    } finally { odooFail = null; }
+    assert.strictEqual(sent.filter(e => e.subject === 'A credit note could not be made').length, 1, 'told once');
+    assert.ok(queued.length >= q2 + 2);
+    assert.strictEqual(await inv.creditNote(id2), 'credited', 'the queued try makes it');
+  } finally { delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }
+});
+
+test('Fee flow 11 (6 Dec) small: the invoice reuses the lead\'s own contact (no duplicate); the Studio fields get step 3\'s answers', async () => {
+  v2on();
+  const inv = require(path.join(tmp, 'lib', 'odooinvoice.js'));
+  // the lead and its person contact, as the site makes them
+  const b = leadBody({ whatsapp_number: '9811100088', company: '', email: 'reuse@example.in', name: 'Reuse Person' });
+  await sendLead(b);
+  const l = leads.find(x => x.email_from === 'reuse@example.in');
+  let person = partners.find(x => x.id === l.partner_id);
+  if (!person) { person = { id: ++seq, active: true, name: 'Reuse  Person', email: 'reuse@example.in', is_company: false }; partners.push(person); l.partner_id = person.id; }
+  const before = partners.length;
+  // invoices are for real (non-test) leads only; this test's lead is a [TEST] one, so the lookup is pointed at it
+  const realLeadOf = ol.leadOfPerson;
+  ol.leadOfPerson = async () => ({ id: l.id });
+  let bt;
+  try { bt = await inv.billTo({ name: 'Reuse Person', email: 'reuse@example.in', phone: '9811100088' }); } finally { ol.leadOfPerson = realLeadOf; }
+  assert.strictEqual(bt.id, person.id, 'the lead\'s contact');
+  assert.strictEqual(partners.length, before, 'no new contact');
+  // Studio fields: Odoo's stored values; an unknown value leaves the field out
+  assert.deepStrictEqual(ol.step3Fields({ leads: '300–1,000', problem: 'Leads lost at handover' }), { x_mcp_paid_leads_a_month: '3001_000', x_mcp_biggest_problem: 'leads_lost_at_handover' });
+  assert.deepStrictEqual(ol.step3Fields({ leads: '1,000–3,000', problem: 'Few site visits' }), { x_mcp_paid_leads_a_month: '1_0003_000', x_mcp_biggest_problem: 'few_site_visits' });
+  assert.deepStrictEqual(ol.step3Fields({ leads: 'Under 300', problem: 'Slow replies' }), { x_mcp_paid_leads_a_month: 'under_300', x_mcp_biggest_problem: 'slow_replies' });
+  assert.deepStrictEqual(ol.step3Fields({ leads: '3,000+', problem: 'No-shows' }), { x_mcp_paid_leads_a_month: '3_000', x_mcp_biggest_problem: 'no_shows' });
+  assert.deepStrictEqual(ol.step3Fields({ leads: '5', problem: 'other' }), {});
+  const person2 = { email: b.email, phone: b.whatsapp_number, name: b.name, test: true };
+  assert.strictEqual(await ol.onCompany(person2, { company: 'Reuse Homes', role: 'Owner', city: 'Pune', gstin: '', leads: '3,000+', problem: 'No-shows' }, 'Maharashtra'), 'done');
+  assert.deepStrictEqual([l.x_mcp_paid_leads_a_month, l.x_mcp_biggest_problem], ['3_000', 'no_shows']);
+  assert.ok(notes.some(n => n.id === l.id && /Paid leads a month: 3,000\+/.test(n.body)), 'still in the note');
+  // a write of the fields that fails never fails the save
+  odooFail = (model, method) => false;
+  const realWrite = odoo.write;
+  odoo.write = async (model, ids, vals) => { if ('x_mcp_biggest_problem' in vals) throw new Error('Invalid field'); return realWrite(model, ids, vals); };
+  try { assert.strictEqual(await ol.onCompany(person2, { company: 'Reuse Homes', role: 'Owner', city: 'Pune', gstin: '', leads: 'Under 300', problem: 'Slow replies' }, 'Maharashtra'), 'done'); } finally { odoo.write = realWrite; odooFail = null; }
 });
