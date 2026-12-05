@@ -103,22 +103,27 @@
       btn.textContent = 'Saving…';
       errorBox.hidden = true;
       var body = Object.assign({ details_code: opts.code }, a);
-      fetch('/api/company-details', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      // Fee flow 05 (Shubhang, 6 Dec, point 8): at most 10 seconds, so "Saving…" can never hang
+      var ctrl = window.AbortController ? new AbortController() : null;
+      var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 10000) : 0;
+      fetch('/api/company-details', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ctrl ? ctrl.signal : undefined })
         .then(function (r) { return r.json().catch(function () { return null; }); })
         .catch(function () { return null; })
         .then(function (data) {
+          clearTimeout(timer);
           saving = false;
           if (data && data.ok) { opts.onSaved(data); return; }
           failures++;
           btn.disabled = false;
           btn.textContent = 'Finish booking';
+          errorBox.hidden = false;
           if (failures >= 2) {
-            // Never trap them (5 Dec): Shubhang gets the answers, and the page carries on
-            fetch('/api/step3-failed', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ details_code: opts.code, answers: a }) }).catch(function () {});
+            // Never trap them (5 Dec): Shubhang gets the answers. Point 8 (6 Dec): the form and the answers stay, with a message
+            if (failures === 2) fetch('/api/step3-failed', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ details_code: opts.code, answers: a }) }).catch(function () {});
+            errorBox.textContent = 'We still couldn’t save this. We’ve sent your answers to our team, so nothing is lost. You can try again.';
             if (opts.onGiveUp) opts.onGiveUp();
             return;
           }
-          errorBox.hidden = false;
           errorBox.textContent = 'We couldn’t save this. Please try again.';
         });
     });

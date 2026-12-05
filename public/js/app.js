@@ -165,8 +165,13 @@ document.addEventListener('DOMContentLoaded', () => {
     return razorpayLoading;
   }
 
+  // The thank-you page after a booking. Fee flow 05 (Shubhang, 6 Dec, point 7): while step 3 isn't saved, with its
+  // details code (/thank-you?d=), so a reload or a closed tab still lands on the page with the slot, the box and the form
+  let bookedDetails = '';
+  const bookedHome = () => (/^[A-Za-z0-9_-]{16,64}$/.test(bookedDetails) ? '/thank-you?d=' + encodeURIComponent(bookedDetails) : '/thank-you');
+
   function openModal(opener) {
-    if (wizardState.booked && !resume) { window.location.assign('/thank-you'); return; }
+    if (wizardState.booked && !resume) { window.location.assign(bookedHome()); return; }
     loadRazorpay();
     lastOpener = opener || document.activeElement;
     modalBackdrop.classList.add('active');
@@ -480,7 +485,24 @@ document.addEventListener('DOMContentLoaded', () => {
     hideEmailHint();
     const domain = typed.split('@').pop();
     if (!r.ok) setEmailError(`Please check your email: we couldn’t find “${domain}”.`);
-    if (!emailHint || !r.suggestion) { focusField('email'); return; }
+    if (!emailHint) { focusField('email'); return; }
+    if (!r.suggestion) {
+      // Point 5 (6 Dec): no suggestion to offer: "Use it anyway" (the check never stops a payer)
+      const anyway = document.createElement('button');
+      anyway.type = 'button';
+      anyway.className = 'email-hint-btn is-quiet';
+      anyway.textContent = 'Use it anyway';
+      anyway.addEventListener('click', () => {
+        emailCheckedFor = typed;
+        setEmailError('');
+        hideEmailHint();
+        submitStep1();
+      });
+      emailHint.appendChild(anyway);
+      emailHint.hidden = false;
+      focusField('email');
+      return;
+    }
     const line = document.createElement('p');
     line.className = 'email-hint-line';
     line.textContent = `Did you mean ${r.suggestion}?`;
@@ -571,6 +593,7 @@ document.addEventListener('DOMContentLoaded', () => {
     try { await submitStep1Now(); } finally { submitBusy = false; updatePayButton(); }
   }
 
+  let usedRetry = false;
   async function submitStep1Now() {
     if (checkingEmail || paying) return;
     if (followCode) { await submitFollowUp(); return; }
@@ -613,6 +636,15 @@ document.addEventListener('DOMContentLoaded', () => {
     if (data && data.code === 'already-booked') {
       setPaying(false);
       showAlreadyBookedOnStep1(data);
+      return;
+    }
+    // Point 3 (6 Dec): this visit's payment went to a call that was cancelled or is over: a new visit, and Pay again
+    if (data && data.code === 'used' && !usedRetry) {
+      usedRetry = true;
+      setPaying(false);
+      startNewVisit();
+      ensureLeadId();
+      await submitStep1Now();
       return;
     }
     if (data && data.code === 'already-paid') { setPaying(false); showAlreadyPaid(data.error); return; }
@@ -786,6 +818,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function stillChecking() {
     keep.del('sv_paying');
+    // Point 1 (6 Dec): shown once for this visit; after that a return to the tab only checks in the background
+    if (wizardState.lead_event_id) keep.set('sv_still', wizardState.lead_event_id);
     dismissNeedsReport = false;
     goToStep('1');
     setPaying(false, msg('msgRetry') || 'Try again');
@@ -795,6 +829,15 @@ document.addEventListener('DOMContentLoaded', () => {
     pollTimer = setTimeout(poll, 5000);
   }
   const isPolling = () => wizardState.step === 'paying';
+  const stillShown = (id) => !!id && keep.get('sv_still') === id;
+  // The background check (every 5 s, up to 10 minutes), started again if it had stopped
+  function backgroundCheck() {
+    if (pollMode === 'background' && pollTimer && Date.now() - pollStart < 10 * 60 * 1000) return;
+    pollMode = 'background';
+    pollStart = Date.now();
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(poll, 5000);
+  }
 
   function noMoneyTaken() {
     clearTimeout(pollTimer);
@@ -811,12 +854,16 @@ document.addEventListener('DOMContentLoaded', () => {
       if (Date.now() - pollStart > 10 * 60 * 1000) return;
       const { data } = await api('/api/pay/status?lead_event_id=' + encodeURIComponent(wizardState.lead_event_id), undefined, 8000);
       if (data && typeof data.test === 'boolean') wizardState.payTest = data.test;
+      if (data && data.used) { startNewVisit(); return; }
+      if (data && data.detailsCode) bookedDetails = data.detailsCode;
       if (data && data.status === 'paid') { if (data.booked) onBookedElsewhere(); else onPaid({}); return; }
       if (pollMode === 'background') pollTimer = setTimeout(poll, 5000);
       return;
     }
     const { data } = await api('/api/pay/status?lead_event_id=' + encodeURIComponent(wizardState.lead_event_id), undefined, 8000);
     if (data && typeof data.test === 'boolean') wizardState.payTest = data.test;
+    if (data && data.used) { startNewVisit(); return; }
+    if (data && data.detailsCode) bookedDetails = data.detailsCode;
     if (data && data.status === 'paid') {
       if (data.booked) { onBookedElsewhere(); return; }
       onPaid({});
@@ -846,7 +893,9 @@ document.addEventListener('DOMContentLoaded', () => {
       firedOnce.Lead = true; leadHeldAsBot = false; keep.del('sv_lead_owed');
       trackPay('Lead', { content_name: 'Step 1: details' }, false, id, wizardState.payTest);
     }
-    if (!modalBackdrop.classList.contains('active')) { wizardState.step = '2'; return; } // closed meanwhile: step 2 on reopen
+    if (!modalBackdrop.classList.contains('active')) { if (wizardState.step !== '3') wizardState.step = '2'; return; } // closed meanwhile: step 2 on reopen
+    // Point 6 (6 Dec): already on step 2 (or 3): nothing redrawn, no scroll to the top, a booking going on is left alone
+    if (wizardState.step === '2' || wizardState.step === '3') return;
     goToStep('2');
   }
 
@@ -855,7 +904,24 @@ document.addEventListener('DOMContentLoaded', () => {
     keep.del('sv_paying');
     wizardState.paid = true;
     wizardState.booked = true;
-    window.location.assign('/thank-you');
+    window.location.assign(bookedHome());
+  }
+
+  // Point 3 (6 Dec): this visit's payment booked a call that was cancelled or is over: a new booking is a new visit
+  // (a new id and a new payment), never "already booked"
+  function startNewVisit() {
+    clearTimeout(pollTimer);
+    pollTimer = 0;
+    keep.del('sv_paying');
+    keep.del('sv_still');
+    ss.del('sv_booked');
+    wizardState.paid = false;
+    wizardState.booked = false;
+    wizardState.lead_event_id = newId();
+    keep.set('sv_lead_event_id', wizardState.lead_event_id);
+    firedOnce.InitiateCheckout = false;
+    if (payBtn) payBtn.textContent = msg('msgPay');
+    if (wizardState.step === '2' || wizardState.step === 'paying') goToStep('1');
   }
 
   // 5. Open times
@@ -1064,7 +1130,8 @@ document.addEventListener('DOMContentLoaded', () => {
             <div class="time-slots-grid">${afternoonSlots.map(renderSlotBtn).join('')}</div>`;
         }
       } else {
-        slotsHtml = `<p class="cal-status">${msg('msgNoneWeek')}</p>`; // no times in the 7 days
+        // no times in the 7 days. Point 2 (6 Dec): never only a message: a WhatsApp button too
+        slotsHtml = `<div class="cal-status"><p>${msg('msgNoneWeek')}</p><a class="btn-primary cal-wa" href="https://wa.me/${waNumber}" target="_blank" rel="noopener">Message us on WhatsApp</a></div>`;
       }
 
 
@@ -1204,6 +1271,8 @@ document.addEventListener('DOMContentLoaded', () => {
   function sendNoTimesSignal() {
     if (noTimesSent) return;
     if (resume && resume.code) { noTimesSent = true; postJson('/api/lead-signal', { kind: 'no_times', resume_code: resume.code }); return; }
+    // Point 2 (6 Dec): a "Pick your time" link (/?p=) sends it too, by its code
+    if (resume && resume.payCode) { noTimesSent = true; postJson('/api/lead-signal', { kind: 'no_times', pay_code: resume.payCode }); return; }
     if (!wizardState.lead_event_id) return;
     noTimesSent = true;
     postJson('/api/lead-signal', { kind: 'no_times', lead_event_id: wizardState.lead_event_id });
@@ -1248,6 +1317,14 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // Anything but a booking stays on step 2 (their payment is safe)
+    // Point 11 (6 Dec): the booking's reply was lost and another time was picked: the server gives back this payment's
+    // own booking (its time and details code), and step 3 opens for it like a booking that just went through
+    if (!succeeded && result && result.code === 'already-booked' && result.booking && result.booking.detailsCode && result.booking.slotDate) {
+      const ob = result.booking;
+      payload = Object.assign({}, payload, { slotDate: ob.slotDate, slotTime: ob.slotTime, timezone: ob.timezone || payload.timezone });
+      result = { success: true, test: !!ob.test, rescheduleUrl: ob.rescheduleUrl || '', bookingCode: ob.bookingCode || '', detailsCode: ob.detailsCode, lead: { name: ob.name || '' } };
+      succeeded = true;
+    }
     if (!succeeded) {
       if (result && result.code === 'already-booked') { showAlreadyBooked(result); return; }
       if (result && result.code === 'taken') { showBookingFailure('taken'); return; }
@@ -1279,6 +1356,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Step 3 is saved by this booking's own code: works for every way in (this visit, a /?p= or a /?r= link; review
     // point 4: a /?r= booking used to send no id at all)
     bookedDetailsCode = booked.detailsCode;
+    bookedDetails = booked.detailsCode;
     wizardState.booked = true;
     leaveArmed = false;
     isSubmittingLead = false;
@@ -1431,6 +1509,38 @@ document.addEventListener('DOMContentLoaded', () => {
     return true;
   }
 
+  // Fee flow 05 (Shubhang, 6 Dec, point 4): a "Pick your time" link that no longer works says why, in one line
+  const LINK_NOTICES = {
+    booked: 'You’ve already booked your call with this link. The details are in your email.',
+    cancelled: 'This link no longer works because your call was cancelled.',
+    past: 'This link no longer works because your call has already taken place.',
+    refunded: 'This link no longer works because the payment was refunded.',
+    invalid: 'This link has expired or isn’t valid.'
+  };
+  function showLinkNotice(reason) {
+    const text = LINK_NOTICES[reason] || LINK_NOTICES.invalid;
+    const bar = document.createElement('div');
+    bar.className = 'link-notice';
+    bar.setAttribute('role', 'status');
+    const p = document.createElement('p');
+    p.textContent = text + ' ';
+    const wa = document.createElement('a');
+    wa.href = 'https://wa.me/' + waNumber;
+    wa.target = '_blank';
+    wa.rel = 'noopener';
+    wa.textContent = 'Need help? WhatsApp us.';
+    p.appendChild(wa);
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'link-notice-close';
+    x.setAttribute('aria-label', 'Close');
+    x.textContent = '×';
+    x.addEventListener('click', () => bar.remove());
+    bar.appendChild(p);
+    bar.appendChild(x);
+    document.body.appendChild(bar);
+  }
+
   // "Pick your time" (/?p=): paid, didn't book (Fee flow 07)
   async function tryPayCode() {
     const code = ss.get('sv_paycode');
@@ -1438,7 +1548,7 @@ document.addEventListener('DOMContentLoaded', () => {
     track.event('FollowUpSlotClick');
     const { res, data } = await api('/api/pay/resume', { code }, 8000);
     if (!res) return false;
-    if (!data || !data.ok) { ss.del('sv_paycode'); return false; }
+    if (!data || !data.ok) { ss.del('sv_paycode'); showLinkNotice((data && data.reason) || 'invalid'); return false; }
     resume = { payCode: code, firstName: String(data.firstName || '') };
     wizardState.paid = true;
     showResumeParts(true);
@@ -1464,7 +1574,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let checkingPayment = false;
   let lastPaymentCheck = 0;
   async function checkPayment() {
-    if (checkingPayment || resume || (wizardState.booked && wizardState.paid)) return;
+    if (checkingPayment || resume || (wizardState.booked && wizardState.paid) || isSubmittingLead) return;
     const id = wizardState.lead_event_id || keep.get('sv_lead_event_id');
     if (!/^[0-9a-f-]{36}$/i.test(id) || isPolling()) return;
     if (Date.now() - lastPaymentCheck < 2000) return;
@@ -1475,13 +1585,17 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!data || !data.ok || data.status === 'none') return;
       wizardState.lead_event_id = id;
       if (typeof data.test === 'boolean') wizardState.payTest = data.test; // Fee flow 08 point 2: after a reload, new tab or redirect
+      if (data.used) { startNewVisit(); return; } // point 3: its call was cancelled or is over
+      if (data.detailsCode) bookedDetails = data.detailsCode; // point 7
+      if (isSubmittingLead) return; // point 6: a booking is going on: its own reply decides
       const modalOpen = modalBackdrop.classList.contains('active');
       const wasPaying = keep.get('sv_paying') === '1';
       if (data.status === 'paid') {
         wizardState.paid = true;
         if (data.booked) {
           wizardState.booked = true;
-          if (modalOpen || wasPaying) onBookedElsewhere();
+          // Point 7 (6 Dec): booked with step 3 not saved (the tab was closed on step 3): straight to /thank-you?d=
+          if (modalOpen || wasPaying || data.detailsCode) onBookedElsewhere();
           return;
         }
         if (!modalOpen && (wasPaying || checkoutOpen)) openModal(null);
@@ -1499,6 +1613,8 @@ document.addEventListener('DOMContentLoaded', () => {
         showPayFailed();
         return;
       }
+      // Point 1 (6 Dec): once "still checking" has shown, never "Checking your payment…" again (Pay stays): background only
+      if (stillShown(id)) { backgroundCheck(); return; }
       if (!modalOpen) openModal(null);
       startPolling('check'); // created / pending (or not known yet): "Confirming", asked again every 2 s
     } finally {
@@ -1599,6 +1715,14 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     wizardState.paid = true;
     wizardState.booked = true;
+    if (bk.needsDetails) bookedDetails = bk.detailsCode || '';
+    // Point 7 (6 Dec): a reload on step 3 (it can't be closed) goes on to the thank-you page with the form open
+    let reloaded = false;
+    try { const nav = performance.getEntriesByType('navigation')[0]; reloaded = !!nav && nav.type === 'reload'; } catch (e) {}
+    if (reloaded && bk.needsDetails && /^[A-Za-z0-9_-]{16,64}$/.test(bookedDetails) && !ss.get('sv_details') && !ss.get('sv_paycode') && !ss.get('sv_resume')) {
+      window.location.replace(bookedHome());
+      return;
+    }
     if (/^[A-Za-z0-9_-]{16,64}$/.test(bk.detailsCode || '')) {
       api('/api/details/resume', { code: bk.detailsCode }, 8000).then(({ res, data }) => {
         if (res && (!data || !data.ok || data.active === false)) clear(); // cancelled or over: a new visit

@@ -19,6 +19,7 @@ const J = (o, s) => new Response(JSON.stringify(o), { status: s || 200, headers:
 const realFetch = global.fetch;
 const slotTimes = () => {
   const out = {};
+  if (S.noTimes) return out; // Fee flow 05 (6 Dec, point 2): the next 7 days full
   for (let d = 1; d <= 6; d++) {
     const k = new Date(Date.now() + d * 86400000).toISOString().slice(0, 10);
     out[k] = ['05:30', '06:30', '09:30'].map(h => ({ time: `${k}T${h}:00.000Z` })).filter(s => !S.taken.has(s.time));
@@ -86,6 +87,7 @@ app.get('/__fake/pay', (req, res) => {
 });
 app.get('/__fake/capture', (req, res) => { Object.values(S.payments).filter(p => p.order_id === req.query.order).forEach(p => { p.status = 'captured'; }); res.json({ ok: true }); });
 app.get('/__fake/take', (req, res) => { S.taken.add(new Date(req.query.start).toISOString()); res.json({ ok: true }); });
+app.get('/__fake/notimes', (req, res) => { S.noTimes = req.query.on === '1'; res.json({ ok: true }); });
 app.get('/__fake/takeNext', (req, res) => { S.takeNext = true; res.json({ ok: true }); });
 app.get('/__fake/upcoming', (req, res) => { S.upcoming[String(req.query.email).toLowerCase()] = new Date(Date.now() + 2 * 86400000).toISOString(); res.json({ ok: true }); });
 // Runs every queued job now, whatever its time (the 30-minute recovery email, the unpaid sequence...)

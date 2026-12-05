@@ -636,6 +636,7 @@
       code: booking.detailsCode,
       onSaved: function (data) {
         booking.needsDetails = false;
+        booking.detailsDone = true; // point 12 (6 Dec): "✓ Details received." stays after a reload
         saveBooking();
         show($('ty-final-ask'), false);
         show($('ty-final-done'), true);
@@ -648,10 +649,7 @@
         }
       },
       onGiveUp: function () {
-        // Twice failed: Shubhang has the answers; the box stays so they can try again later
-        box.innerHTML = '';
-        show(box, false);
-        show($('ty-final-btn'), true);
+        // Twice failed: Shubhang has the answers. Point 8 (6 Dec): the form and the typed answers stay, with the message
       }
     });
     $('ty-final').scrollIntoView({ block: 'start' });
@@ -659,6 +657,12 @@
   function renderFinalStep() {
     var final = $('ty-final');
     if (!final || !booking || !/^[A-Za-z0-9_-]{16,64}$/.test(booking.detailsCode || '')) return;
+    if (!booking.needsDetails && booking.detailsDone) { // point 12 (6 Dec): saved here before a reload
+      show(final, true);
+      show($('ty-final-ask'), false);
+      show($('ty-final-done'), true);
+      return;
+    }
     if (booking.needsDetails) {
       show(final, true);
       $('ty-final-btn').onclick = openDetailsForm;
@@ -676,20 +680,41 @@
     fetch('/api/details/resume', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: detailsCode }) })
       .then(function (r) { return r.json(); })
       .then(function (d) {
-        if (!d || !d.ok || !d.slotDate || d.active === false) return;
+        // Point 4 (6 Dec): a link for a cancelled or past call (or one that isn't valid) says why, in one line.
+        // Point 10: the server sends the slot only while the call is on
+        if (!d || !d.ok || !d.active || !d.slotDate) { finalNote((d && d.state) || 'invalid'); return; }
         var kept = readBooking();
         var b = (kept && kept.detailsCode === detailsCode) ? kept : {
           firstName: d.firstName || '', slotDate: d.slotDate, slotTime: d.slotTime, timezone: d.timezone,
           rescheduleUrl: d.rescheduleUrl || '', bookingCode: d.bookingCode || '', detailsCode: detailsCode
         };
         b.needsDetails = !d.done;
+        if (d.done) b.detailsDone = true; // point 4: already saved: "✓ Details received."
         try {
           sessionStorage.setItem('sv_booked', JSON.stringify(b));
           if (!d.done) sessionStorage.setItem('sv_open_details', '1');
         } catch (e) {}
         window.location.replace('/thank-you');
       })
-      .catch(function () {});
+      .catch(function () { finalNote('offline'); });
+  }
+
+  // Point 4 (6 Dec): why the details link didn't open the form, in the box at the very top
+  function finalNote(state) {
+    var text = {
+      cancelled: 'This link no longer works because your call was cancelled.',
+      past: 'This link no longer works because your call has already taken place.',
+      refunded: 'This link no longer works because the payment was refunded.',
+      offline: 'We couldn’t open this link. Please check your connection and open it again.'
+    }[state] || 'This link has expired or isn’t valid.';
+    var final = $('ty-final');
+    if (!final) return;
+    show($('ty-final-ask'), false);
+    show($('ty-final-done'), false);
+    var p = $('ty-final-note');
+    if (!p) { p = document.createElement('p'); p.id = 'ty-final-note'; p.className = 'ty-final-line'; p.setAttribute('role', 'status'); final.appendChild(p); }
+    p.textContent = text;
+    show(final, true);
   }
 
   // ---------- Go ----------

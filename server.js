@@ -227,7 +227,7 @@ app.post('/api/lead-signal', async (req, res) => {
   if (!lleads.originAllowed(req)) return res.status(403).json({ ok: false });
   const b = req.body || {};
   try {
-    const result = await lleads.handleSignal({ kind: b.kind, leadEventId: b.lead_event_id, resumeCode: b.resume_code });
+    const result = await lleads.handleSignal({ kind: b.kind, leadEventId: b.lead_event_id, resumeCode: b.resume_code, payCode: b.pay_code });
     return res.status(200).json({ ok: true, result });
   } catch (err) {
     console.error('⚠️ [/api/lead-signal]:', logsafe.safe(err.message));
@@ -612,7 +612,9 @@ app.post('/api/pay/resume', async (req, res) => {
   if (!lleads.originAllowed(req)) return res.status(403).json({ ok: false });
   try {
     const r = await lpayments.lookupPayCode(req.body && req.body.code);
-    res.json(r ? Object.assign({ ok: true, firstName: r.firstName }, r.step ? { step: r.step, detailsCode: r.detailsCode } : {}) : { ok: false });
+    // Fee flow 05 (6 Dec, point 4): a link that no longer works says why ('booked' | 'cancelled' | 'past' | 'refunded' | 'invalid')
+    if (!r || r.error) return res.json({ ok: false, reason: (r && r.error) || 'invalid' });
+    res.json(Object.assign({ ok: true, firstName: r.firstName }, r.step ? { step: r.step, detailsCode: r.detailsCode } : {}));
   } catch (err) {
     res.json({ ok: false });
   }
@@ -623,7 +625,8 @@ app.post('/api/details/resume', async (req, res) => {
   if (!lleads.originAllowed(req)) return res.status(403).json({ ok: false });
   try {
     const r = await lpayments.lookupDetailsCode(req.body && req.body.code);
-    res.json(r ? Object.assign({ ok: true, firstName: r.firstName, done: r.done, active: r.active }, r.slot || {}) : { ok: false });
+    // Point 10 (6 Dec): the slot and the reschedule link only while the call is on; point 4: otherwise why (state)
+    res.json(r ? Object.assign({ ok: true, firstName: r.firstName, done: r.done, active: r.active, state: r.state }, r.active ? (r.slot || {}) : {}) : { ok: false, state: 'invalid' });
   } catch (err) {
     res.json({ ok: false });
   }
@@ -632,7 +635,7 @@ app.post('/api/details/resume', async (req, res) => {
 // Step 3 couldn't be saved twice (Fee flow 05, 5 Dec): Shubhang gets the details and the typed answers
 app.post('/api/step3-failed', async (req, res) => {
   if (!lleads.originAllowed(req)) return res.status(403).json({ ok: false });
-  try { res.json({ ok: true, result: await lpayments.step3Failed(req.body || {}) }); } catch (err) { res.json({ ok: false }); }
+  try { res.json({ ok: true, result: await lpayments.step3Failed(req.body || {}, req) }); } catch (err) { res.json({ ok: false }); }
 });
 
 // An unpaid follow-up's link (/?u=code): the first name and the visit to pay for; nothing else
@@ -721,7 +724,15 @@ app.post('/api/submit-lead', async (req, res) => {
     if (b.slotDate === req.body.slotDate && b.slotTime === req.body.slotTime) {
       return res.status(200).json({ success: true, ok: true, test: !!paid.rec.test, whatsappNumber: config.WHATSAPP_NUMBER, rescheduleUrl: b.rescheduleUrl || null, bookingCode: b.bookingCode || '', detailsCode: paid.rec.company ? '' : (paid.rec.detailsCode || ''), lead: { name: paid.rec.name } });
     }
-    return res.status(409).json({ success: false, ok: false, code: 'already-booked', error: 'You already have a call booked. The details are in your email.', existing: null, whatsappNumber: config.WHATSAPP_NUMBER });
+    // Fee flow 05 (6 Dec, point 11): the booking's reply was lost and another time was picked. The asker owns this payment
+    // (its visit id or its link's code): that booking (its own time) and its details code come back, so step 3 opens
+    let own = null;
+    if (lpayments.bookingState(paid.rec) === 'active' && !paid.rec.company && paid.rec.detailsCode) {
+      const d = await lpayments.lookupDetailsCode(paid.rec.detailsCode).catch(() => null);
+      // the booking's own time (from its start, in the payer's zone), also for one linked from Cal.com's webhook
+      if (d && d.active && d.slot) own = Object.assign({}, d.slot, { detailsCode: paid.rec.detailsCode, test: !!paid.rec.test, name: paid.rec.name });
+    }
+    return res.status(409).json(Object.assign({ success: false, ok: false, code: 'already-booked', error: 'You already have a call booked. The details are in your email.', existing: null, whatsappNumber: config.WHATSAPP_NUMBER }, own ? { booking: own } : {}));
   }
   if (paid.error) return fail(402, 'not-paid', 'Please pay the application fee first.');
   const payId = paid.id;

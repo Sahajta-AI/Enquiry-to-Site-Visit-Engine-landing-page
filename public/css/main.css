@@ -1837,6 +1837,20 @@ html.hero-zoomed .cta-box .cta-fee { font-size: 0.875rem; }
   font-size: 1rem;
 }
 
+.cal-status .cal-wa { display: inline-flex; margin-top: 0.85rem; text-decoration: none; }
+
+/* Fee flow 05 (6 Dec, point 4): why a "Pick your time" link no longer works */
+.link-notice {
+  position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 2000;
+  display: flex; align-items: flex-start; gap: 10px;
+  width: min(560px, calc(100% - 24px)); padding: 12px 14px;
+  background: #fff; color: var(--ink-soft, #333); border: 1px solid rgba(0, 0, 0, 0.12); border-left: 4px solid var(--green, #0B422A);
+  border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12); font-size: 0.95rem; line-height: 1.45;
+}
+.link-notice p { margin: 0; flex: 1; }
+.link-notice a { color: var(--green, #0B422A); font-weight: 600; }
+.link-notice-close { border: 0; background: transparent; font-size: 1.4rem; line-height: 1; cursor: pointer; color: inherit; min-width: 32px; min-height: 32px; }
+
 .cal-retry {
   display: inline-flex;
   margin-top: 0.85rem;

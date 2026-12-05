@@ -358,6 +358,12 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     await sleep(4000);
     check(S, 'no "payment didn’t go through" while UPI is pending', (await step(p)) === 'wizard-step-paying' && await p.ev(`document.getElementById('pay-failed').hidden`));
     check(S, 'after 30 s: step 1 with "We’re still checking. We’ll email you as soon as it’s confirmed." and "Try again"', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-1' && /We’re still checking\. We’ll email you as soon as it’s confirmed\./.test(document.getElementById('pay-error').textContent) && /Try again/.test(document.getElementById('btn-pay').textContent) && !document.getElementById('btn-pay').disabled`, 35000), await step(p));
+    // Fee flow 05 (6 Dec, point 1): after "still checking" once, a return to the tab never shows "Checking your payment…" again
+    await p.ev(`document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('focus')); window.dispatchEvent(new Event('pageshow')); true`);
+    await sleep(3000);
+    await p.ev(`window.dispatchEvent(new Event('focus')); true`);
+    await sleep(2500);
+    check(S, 'a return to the tab: still step 1 with Pay (background check only, no "Checking your payment…")', (await step(p)) === 'wizard-step-1' && await p.ev(`!document.getElementById('btn-pay').hidden && !document.getElementById('btn-pay').disabled`), await step(p));
     await get('/__fake/capture?order=' + await p.ev(`__rzpOpts.order_id`));
     check(S, 'still checked in the background: captured -> step 2', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 20000), await step(p));
     await p.close();
@@ -465,6 +471,96 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     await sleep(1500);
     const alert = (await get('/__fake/state')).mail.find(m => m.subject === 'A call was booked without paying');
     check(S2, 'alert "A call was booked without paying"', r.status === 200 && !!alert, (await get('/__fake/state')).mail.map(m => m.subject));
+  }
+
+  // N. Fee flow 05 (Shubhang, 6 Dec): points 2, 4, 5, 6, 7, 8, 11, 12
+  {
+    const S = 'N1 step 2 return + reload on step 3 + thank-you form';
+    const p = await newPage(1366, 768);
+    await p.go('/'); await fillStep1(p, 'n1.qa@skyline.in', '9876500061');
+    await pay(p, 'ok');
+    await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000);
+    await p.waitFor(`!!document.getElementById('btn-confirm-final-slot')`, 10000);
+    // point 6: a return to the tab on step 2 redraws nothing (a marked node stays) and never turns Book back on mid-booking
+    await p.ev(`document.querySelector('#cal-embed-container .week-picker').dataset.qa='kept'; document.getElementById('modal-body') && (document.getElementById('modal-body').scrollTop=40); true`);
+    await p.ev(`window.dispatchEvent(new Event('focus')); document.dispatchEvent(new Event('visibilitychange')); true`);
+    await sleep(3000);
+    check(S, 'point 6: a return to the tab on step 2 redraws nothing', await p.ev(`(document.querySelector('#cal-embed-container .week-picker')||{dataset:{}}).dataset.qa==='kept'`));
+    await bookFirst(p);
+    await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000);
+    // point 7: a reload on step 3 -> /thank-you with the slot and the form open
+    await p.send('Page.reload', {}); await sleep(3500);
+    check(S, 'point 7: reload on step 3 -> /thank-you, the box at the top with the form open', await p.waitFor(`location.pathname==='/thank-you' && !document.getElementById('ty-final').hidden && !document.getElementById('ty-final-form').hidden && !!document.getElementById('td-company')`, 10000), await p.ev('location.href'));
+    // point 8: two failures keep the form and the answers, with a message (and a 10 s timeout)
+    await p.ev(`(function(){window.__realFetch=window.fetch;window.__cdCalls=0;window.fetch=function(u,o){if(String(u).indexOf('/api/company-details')>=0){window.__cdCalls++; if(window.__cdCalls===1) return new Promise(function(r,j){ if(o&&o.signal) o.signal.addEventListener('abort',function(){j(new Error('aborted'))}); }); return Promise.resolve(new Response('{}',{status:503}));} return window.__realFetch(u,o);};})(); true`);
+    await p.ev(`(function(){const s=(id,v)=>{const e=document.getElementById(id);e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}))};s('td-company','N1 Homes');s('td-role','Owner');s('td-city','Pune');document.querySelector('[data-group="leads"]').click();document.querySelector('[data-group="problem"]').click();document.querySelector('.td-submit').click();})()`);
+    check(S, 'point 8: a hung save gives up after 10 s ("Saving…" never hangs)', await p.waitFor(`document.querySelector('.td-submit').textContent==='Finish booking' && !document.querySelector('.td-error').hidden`, 13000), await p.ev(`document.querySelector('.td-submit').textContent`));
+    await p.ev(`document.querySelector('.td-submit').click()`);
+    check(S, 'point 8: second failure: the form and the answers stay, with a message', await p.waitFor(`!!document.getElementById('td-company') && document.getElementById('td-company').value==='N1 Homes' && /We’ve sent your answers to our team/.test(document.querySelector('.td-error').textContent)`, 5000), await p.ev(`(document.querySelector('.td-error')||{}).textContent`));
+    await p.ev(`window.fetch=window.__realFetch; document.querySelector('.td-submit').click(); true`);
+    check(S, 'third try saves: "✓ Details received."', await p.waitFor(`!document.getElementById('ty-final-done').hidden`, 8000));
+    // point 12: it stays after a reload
+    await p.send('Page.reload', {}); await sleep(3000);
+    check(S, 'point 12: "✓ Details received." stays after a reload', await p.waitFor(`!document.getElementById('ty-final').hidden && !document.getElementById('ty-final-done').hidden && document.getElementById('ty-final-ask').hidden`, 6000));
+    check(S, 'no page errors', !p.errors.length, p.errors);
+    await p.close();
+  }
+  {
+    const S = 'N2 tab closed on step 3';
+    const p = await newPage(390, 844);
+    await p.go('/'); await fillStep1(p, 'n2.qa@skyline.in', '9876500062');
+    await pay(p, 'ok');
+    await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000);
+    await bookFirst(p);
+    await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000);
+    const p2 = await newPage(390, 844, null, p); // same browser (localStorage), a new tab (empty sessionStorage)
+    await bsend('Target.closeTarget', { targetId: p.targetId });
+    await p2.go('/'); await sleep(2500);
+    check(S, 'point 7: the site again in a new tab -> /thank-you with the slot, the box and the form', await p2.waitFor(`location.pathname==='/thank-you' && !document.getElementById('ty-final').hidden && !!document.getElementById('td-company') && !document.getElementById('ty-card-time').hidden && !document.getElementById('ty-resched').hidden`, 10000), await p2.ev('location.href'));
+    await p2.close();
+  }
+  {
+    const S = 'N3 reply lost, another time picked';
+    const p = await newPage(1366, 768);
+    await p.go('/'); await fillStep1(p, 'n3.qa@skyline.in', '9876500063');
+    await pay(p, 'ok');
+    await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000);
+    // the first booking goes through on the server, but its reply never reaches the page
+    await p.ev(`(function(){window.__realFetch=window.fetch;var lost=true;window.fetch=function(u,o){if(lost&&String(u).indexOf('/api/submit-lead')>=0){lost=false;return window.__realFetch(u,o).then(function(){throw new TypeError('Failed to fetch')});}return window.__realFetch(u,o);};})(); true`);
+    await bookFirst(p);
+    await p.waitFor(`!!document.querySelector('.cal-error')`, 10000);
+    const firstSlot = (await get('/__fake/state')).bookings.slice(-1)[0];
+    await p.waitFor(`document.querySelectorAll('.js-time-slot').length>1`, 8000);
+    await p.ev(`document.querySelectorAll('.js-time-slot')[1].click(); true`); await sleep(400);
+    await bookFirst(p);
+    check(S, 'point 11: "already booked" for its own booking -> step 3 opens, with that booking\'s time', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3' && document.getElementById('slot-saved-when').textContent.length>5`, 10000), await step(p));
+    check(S, 'no second booking', (await get('/__fake/state')).bookings.filter(b => b.email === 'n3.qa@skyline.in').length === 1, firstSlot);
+    await p.close();
+  }
+  {
+    const S = 'N4 links and messages';
+    const p = await newPage(390, 844);
+    await p.go('/?p=' + 'Z'.repeat(22)); await sleep(1500);
+    check(S, 'point 4: an old /?p= link says why in one line', await p.waitFor(`!!document.querySelector('.link-notice') && /This link has expired or isn’t valid\./.test(document.querySelector('.link-notice').textContent)`, 6000));
+    await p.go('/thank-you?d=' + 'Z'.repeat(22)); await sleep(1500);
+    check(S, 'point 4: an old /thank-you?d= link says why in one line', await p.waitFor(`!document.getElementById('ty-final').hidden && /This link has expired or isn’t valid\./.test((document.getElementById('ty-final-note')||{}).textContent||'')`, 6000));
+    // point 5: a domain that can't take mail and no suggestion: "Use it anyway"
+    await p.go('/');
+    await p.ev(`(function(){var rf=window.fetch;window.fetch=function(u,o){if(String(u).indexOf('/api/check-email')>=0)return Promise.resolve(new Response(JSON.stringify({ok:false,suggestion:''}),{status:200,headers:{'Content-Type':'application/json'}}));return rf(u,o);};})(); true`);
+    await fillStep1(p, 'someone@nomail-qa.example', '9876500064');
+    await p.ev(`window.__qaMode='cancel'; document.getElementById('btn-pay').click(); true`); await sleep(1500);
+    check(S, 'point 5: no suggestion -> "Use it anyway"', await p.waitFor(`[...document.querySelectorAll('#email-hint .email-hint-btn')].some(b=>b.textContent==='Use it anyway')`, 5000));
+    await p.ev(`[...document.querySelectorAll('#email-hint .email-hint-btn')].find(b=>b.textContent==='Use it anyway').click(); true`);
+    check(S, '"Use it anyway" goes on to pay', await p.waitFor(`!!window.__rzpOpts`, 8000));
+    await p.close();
+    // point 2: the next 7 days full -> the message and a WhatsApp button
+    await get('/__fake/notimes?on=1');
+    const q = await newPage(390, 844);
+    await q.go('/'); await fillStep1(q, 'n5.qa@skyline.in', '9876500065');
+    await pay(q, 'ok');
+    check(S, 'point 2: no times in 7 days -> the message and a WhatsApp button', await q.waitFor(`/No open times in the next 7 days/.test(document.getElementById('cal-embed-container').innerText) && ((document.querySelector('#cal-embed-container .cal-wa')||{}).href||'').indexOf('https://wa.me/')===0`, 10000), await q.ev(`document.getElementById('cal-embed-container').innerText`));
+    await get('/__fake/notimes?on=0');
+    await q.close();
   }
 
   const failed = results.filter(r => !r.ok);

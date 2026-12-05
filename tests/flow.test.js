@@ -1639,7 +1639,7 @@ test('Fee flow 07 recovery: 30 minutes after paying with no booking, a "Pick you
   assert.match(waMsg, /Your ₹299 \+ GST payment came through\./);
   assert.ok(!waMsg.includes('352.82'));
   assert.deepStrictEqual(await (await rawPost('/api/pay/resume', { code })).json(), { ok: true, firstName: 'Late' });
-  assert.deepStrictEqual(await (await rawPost('/api/pay/resume', { code: 'B'.repeat(22) })).json(), { ok: false });
+  assert.deepStrictEqual(await (await rawPost('/api/pay/resume', { code: 'B'.repeat(22) })).json(), { ok: false, reason: 'invalid' });
   const r = await (await rawPost('/api/submit-lead', slotFor({ pay_code: code }))).json();
   assert.strictEqual(r.success, true);
   assert.strictEqual(calBookingPosts[0].responses.email, 'late@example.com');
@@ -1648,7 +1648,7 @@ test('Fee flow 07 recovery: 30 minutes after paying with no booking, a "Pick you
   assert.deepStrictEqual([st3.ok, st3.firstName, st3.step], [true, 'Late', 3]);
   assert.match(st3.detailsCode, /^[A-Za-z0-9_-]{22}$/, 'the page goes to the thank-you page with this code');
   await rawPost('/api/company-details', { pay_code: code, company: 'Late Homes', role: 'Owner', city: 'Pune', gstin: '', leads: '3,000+', problem: 'No-shows' });
-  assert.deepStrictEqual(await (await rawPost('/api/pay/resume', { code })).json(), { ok: false }, 'saved: the link stops');
+  assert.deepStrictEqual(await (await rawPost('/api/pay/resume', { code })).json(), { ok: false, reason: 'booked' }, 'saved: the link stops, and says why');
   await runQueue();
   assert.strictEqual(sent.filter(e => e.to === 'late@example.com' && !['One small step before our call', 'Your details are still missing'].includes(e.subject)).length, 1, 'no reminder after booking');
 });
@@ -1775,6 +1775,114 @@ test('Fee flow 06 (6 Dec, small): "Try again" never leaves a paid record as "cre
     rzpPayments[p.id] = saved;
   }
   assert.ok(pay);
+});
+
+test('Fee flow 05 (6 Dec, 3 + 7): status says booked only for a call that is on (with its details code while step 3 is open); a cancelled or past call is "used" and Pay asks for a new visit', async () => {
+  reset();
+  const b = step1({ email: 'state@example.com', whatsapp_number: '9822233310' });
+  await payNow(b);
+  await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id }));
+  const st = () => payStatus('lead_event_id=' + b.lead_event_id);
+  let s1 = await st();
+  const rec = await store.get('pay:' + b.lead_event_id);
+  assert.deepStrictEqual([s1.status, s1.booked, s1.used, s1.detailsCode], ['paid', true, undefined, rec.detailsCode], 'point 7: the details code goes back');
+  assert.strictEqual((await payOrder(b)).body.code, 'already-booked');
+  // their own cancel
+  await store.update('pay:' + b.lead_event_id, { booking: Object.assign({}, rec.booking, { cancelledAt: Date.now() }) });
+  s1 = await st();
+  assert.deepStrictEqual([s1.booked, s1.used, s1.detailsCode], [false, true, undefined]);
+  const again = await payOrder(b);
+  assert.deepStrictEqual([again.status, again.body.code], [409, 'used'], 'Pay on this visit: a new visit, never "already booked"');
+  // the call is over (45 minutes after its start)
+  await store.update('pay:' + b.lead_event_id, { booking: Object.assign({}, rec.booking, { start: new Date(Date.now() - 46 * 60000).toISOString() }) });
+  s1 = await st();
+  assert.deepStrictEqual([s1.booked, s1.used], [false, true]);
+  // a new visit by the same person pays normally
+  const fresh = await payOrder(step1({ email: 'state@example.com', whatsapp_number: '9822233310' }));
+  assert.strictEqual(fresh.status, 200);
+  assert.ok(fresh.body.checkout && fresh.body.checkout.orderId);
+  // step 3 saved: no details code any more
+  await store.update('pay:' + b.lead_event_id, { booking: rec.booking, company: { company: 'X' } });
+  s1 = await st();
+  assert.deepStrictEqual([s1.booked, s1.detailsCode], [true, undefined]);
+});
+
+test('Fee flow 05 (6 Dec, 11): the booking reply was lost and another time picked: "already booked" with that booking\'s own time and details code (step 3 opens); none once step 3 is saved', async () => {
+  reset();
+  const b = step1({ email: 'lost@example.com', whatsapp_number: '9822233311' });
+  await payNow(b);
+  assert.strictEqual((await (await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id }))).json()).success, true);
+  const r = await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id, slotTime: '12:00 PM' }));
+  const j = await r.json();
+  const rec = await store.get('pay:' + b.lead_event_id);
+  assert.strictEqual(r.status, 409);
+  assert.strictEqual(j.code, 'already-booked');
+  assert.strictEqual(j.booking.detailsCode, rec.detailsCode);
+  assert.deepStrictEqual([j.booking.slotDate, j.booking.slotTime], [day(), '11:00 AM'], 'the booking\'s own time, not the one just picked');
+  assert.strictEqual(calBookingPosts.length, 1, 'no second booking');
+  await store.update('pay:' + b.lead_event_id, { company: { company: 'X' } });
+  const j2 = await (await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id, slotTime: '12:00 PM' }))).json();
+  assert.strictEqual(j2.booking, undefined);
+});
+
+test('Fee flow 05 (6 Dec, 4 + 10): an old link says why it no longer works; /thank-you?d= gets the slot and reschedule link only while the call is on', async () => {
+  reset();
+  const payments = require(path.join(tmp, 'lib', 'payments.js'));
+  const b = step1({ email: 'oldlink@example.com', whatsapp_number: '9822233312' });
+  await payNow(b);
+  const code = await payments.payCodeFor(b.lead_event_id);
+  await rawPost('/api/submit-lead', slotFor({ pay_code: code }));
+  const rec = await store.get('pay:' + b.lead_event_id);
+  const dres = async () => (await rawPost('/api/details/resume', { code: rec.detailsCode })).json();
+  let d = await dres();
+  assert.deepStrictEqual([d.ok, d.active, d.state, d.slotTime], [true, true, 'active', '11:00 AM']);
+  assert.ok('rescheduleUrl' in d);
+  await store.update('pay:' + b.lead_event_id, { company: { company: 'X' } });
+  assert.deepStrictEqual(await (await rawPost('/api/pay/resume', { code })).json(), { ok: false, reason: 'booked' });
+  await store.update('pay:' + b.lead_event_id, { company: null, booking: Object.assign({}, rec.booking, { cancelledAt: Date.now() }) });
+  d = await dres();
+  assert.deepStrictEqual([d.ok, d.active, d.state], [true, false, 'cancelled']);
+  assert.ok(!('slotDate' in d) && !('rescheduleUrl' in d) && !('bookingCode' in d), 'point 10: no slot or link for a cancelled call');
+  assert.deepStrictEqual(await (await rawPost('/api/pay/resume', { code })).json(), { ok: false, reason: 'cancelled' });
+  await store.update('pay:' + b.lead_event_id, { booking: Object.assign({}, rec.booking, { start: new Date(Date.now() - 46 * 60000).toISOString() }) });
+  d = await dres();
+  assert.deepStrictEqual([d.active, d.state, d.slotDate], [false, 'past', undefined]);
+  assert.deepStrictEqual(await (await rawPost('/api/pay/resume', { code })).json(), { ok: false, reason: 'past' });
+});
+
+test('Fee flow 05 (6 Dec, 9): /api/step3-failed only for a paid booking whose step 3 is open, and an IP limit', async () => {
+  reset();
+  const unpaid = step1({ email: 'np3@example.com', whatsapp_number: '9822233313' });
+  await payOrder(unpaid);
+  const fail = async (body, ip) => (await rawPost('/api/step3-failed', Object.assign({ answers: { company: 'X' } }, body), { 'X-Forwarded-For': ip || '10.9.9.1' })).json();
+  assert.strictEqual((await fail({ lead_event_id: unpaid.lead_event_id })).result, 'not-booked');
+  assert.strictEqual((await fail({ lead_event_id: crypto.randomUUID() })).result, 'no-record');
+  const b = step1({ email: 'ok3@example.com', whatsapp_number: '9822233314' });
+  await payNow(b);
+  assert.strictEqual((await fail({ lead_event_id: b.lead_event_id })).result, 'not-booked', 'paid but no booking yet');
+  await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id }));
+  assert.strictEqual((await fail({ lead_event_id: b.lead_event_id })).result, 'alerted');
+  assert.ok(sent.some(e => e.subject === 'Step 3 could not be saved'));
+  await store.del('step3fail:' + b.lead_event_id);
+  await store.update('pay:' + b.lead_event_id, { company: { company: 'X' } });
+  assert.strictEqual((await fail({ lead_event_id: b.lead_event_id })).result, 'done');
+  for (let i = 0; i < 10; i++) await fail({ lead_event_id: crypto.randomUUID() }, '10.9.9.2');
+  assert.strictEqual((await fail({ lead_event_id: b.lead_event_id }, '10.9.9.2')).result, 'too-many');
+});
+
+test('Fee flow 05 (6 Dec, 2): a "Pick your time" link (/?p=) with no times in 7 days sends the "no times" signal', async () => {
+  reset();
+  const payments = require(path.join(tmp, 'lib', 'payments.js'));
+  const b = step1({ name: 'Nita Rao', email: 'notimes@example.com', whatsapp_number: '9822233315' });
+  await payNow(b);
+  await store.del('lead:' + b.lead_event_id); // the visit's lead record is gone (older than 24 hours)
+  const code = await payments.payCodeFor(b.lead_event_id);
+  const r = await (await rawPost('/api/lead-signal', { kind: 'no_times', pay_code: code })).json();
+  assert.strictEqual(r.ok, true);
+  assert.ok(/^(sent|noted|gmail-not-configured)/.test(r.result), r.result);
+  if (r.result === 'sent') assert.ok(sent.some(e => e.subject === 'No times shown: Nita Rao'));
+  assert.strictEqual((await (await rawPost('/api/lead-signal', { kind: 'didnt_book', pay_code: code })).json()).result, 'skipped:pay-link');
+  assert.strictEqual((await (await rawPost('/api/lead-signal', { kind: 'no_times', pay_code: 'C'.repeat(22) })).json()).result, 'skipped:not-unused');
 });
 
 test('Fee flow 05 step 3: company details only after a booking; a bad GSTIN or band is refused; CompanyFormDone goes once with {id}-company', async () => {
@@ -2083,7 +2191,7 @@ test('Fee flow 05 point 5 (4 Dec): a paid booking without step 3 gets a "Complet
   assert.match(r.slotDate, /^\d{4}-\d{2}-\d{2}$/);
   assert.strictEqual(r.slotTime, '11:00 AM');
   assert.strictEqual(r.timezone, 'Asia/Kolkata');
-  assert.deepStrictEqual(await (await rawPost('/api/details/resume', { code: 'nope-nope-nope-nope-1' })).json(), { ok: false });
+  assert.deepStrictEqual(await (await rawPost('/api/details/resume', { code: 'nope-nope-nope-nope-1' })).json(), { ok: false, state: 'invalid' });
   await lafter._idle();
   const payments = require(path.join(tmp, 'lib', 'payments.js'));
   // step 3 through the link
@@ -2565,7 +2673,7 @@ test('Fee flow 15 resume: a "Pick your time" link stops working once the payment
   const code = await payments.payCodeFor(b.lead_event_id);
   assert.deepStrictEqual((await (await rawPost('/api/pay/resume', { code })).json()).ok, true);
   await store.update('pay:' + b.lead_event_id, { status: 'refunded' });
-  assert.deepStrictEqual(await (await rawPost('/api/pay/resume', { code })).json(), { ok: false });
+  assert.deepStrictEqual(await (await rawPost('/api/pay/resume', { code })).json(), { ok: false, reason: 'refunded' });
   assert.strictEqual((await (await rawPost('/api/submit-lead', slotFor({ pay_code: code }))).json()).success, false);
   assert.strictEqual(calBookingPosts.length, 0);
 });
