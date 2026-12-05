@@ -2166,7 +2166,51 @@ test('Fee flow 11 (4 Dec night): our own post whose reply was lost is ours (paym
     assert.strictEqual(await inv.issue(c, '1 hour after paying'), 'held:unsure');
     assert.strictEqual(payments.length, p2);
     assert.ok(sent.some(e => e.subject === 'A GST invoice needs a check'));
+
+    // Fee flow 11 (5 Dec, point 2): our post's reply was lost, then another user or an Odoo job changed it: never
+    // dropped silently as "his". An alert, no payment, no email
+    const d = crypto.randomUUID();
+    await seed(d, 'pay_OTHER4');
+    once = true;
+    odooLib.call = async (model, method, args, o) => {
+      const r = await realCall(model, method, args, o);
+      if (model === 'account.move' && method === 'action_post' && once) { once = false; throw new Error('Odoo did not answer in time'); }
+      return r;
+    };
+    try { await inv.issue(d, '1 hour after paying'); } finally { odooLib.call = realCall; }
+    const md = moves.find(x => x.ref === 'pay_OTHER4');
+    md.write_uid = [1, 'OdooBot']; // a cron touched it after our post
+    const p3 = payments.length;
+    sent.length = 0;
+    assert.strictEqual(await inv.issue(d, '1 hour after paying'), 'held:unsure');
+    assert.strictEqual(payments.length, p3, 'no payment from us');
+    assert.strictEqual(invoiceEmails.filter(x => x === md.id).length, 0, 'no email from us');
+    const al = sent.find(e => e.subject === 'A GST invoice needs a check');
+    const alText = Buffer.from((al.mime.split('base64\r\n\r\n')[1] || '').split('\r\n--')[0].replace(/\r\n/g, ''), 'base64').toString('utf8');
+    assert.ok(/another user or an Odoo job/.test(alText) && alText.includes('register the Razorpay payment and send it to lostreply@example.in'), alText);
   } finally { odooLib.call = realCall; delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }
+});
+
+test('Fee flow 11 (5 Dec) point 4: the "fee paid" note is added once per payment, even when a later step fails and is retried', async () => {
+  v2on();
+  const b = leadBody({ whatsapp_number: '9811100077', company: '', email: 'noteonce@example.in' });
+  await sendLead(b);
+  const l = leads.find(x => x.email_from === 'noteonce@example.in');
+  const person = { email: b.email, phone: b.whatsapp_number, name: b.name, test: true };
+  const p = { amount: 352.82, base: 299, paymentId: 'pay_ONCE1', paidAt: Date.now() };
+  const odooLib = require(path.join(tmp, 'lib', 'odoo.js'));
+  const realWarm = odooLib.isWarmChain;
+  let fails = 2;
+  odooLib.isWarmChain = async (...a) => { if (fails > 0) { fails--; throw new Error('Odoo down'); } return realWarm(...a); }; // the step after the note
+  try {
+    assert.strictEqual(await ol.onPaid(person, p), 'failed');
+    assert.strictEqual(await ol.onPaid(person, p), 'failed');
+    assert.strictEqual(await ol.onPaid(person, p), 'done');
+  } finally { odooLib.isWarmChain = realWarm; }
+  assert.strictEqual(notes.filter(n => n.id === l.id && /application fee paid/.test(n.body)).length, 1);
+  // another payment (e.g. after a refund) gets its own note
+  await ol.onPaid(person, Object.assign({}, p, { paymentId: 'pay_ONCE2' }));
+  assert.strictEqual(notes.filter(n => n.id === l.id && /application fee paid/.test(n.body)).length, 2);
 });
 
 test('Fee flow 11 (4 Dec night): a payer with no lead in Odoo gets one made from the pay record, then the paid note; Odoo down: tried again, then Shubhang is told', async () => {
