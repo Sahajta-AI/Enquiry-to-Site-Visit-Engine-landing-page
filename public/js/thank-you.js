@@ -88,11 +88,7 @@
       // The date shows once, in the card ("Scheduled for" and the time in bold); no grey line under the heading
 
       show($('ty-tick'), true);
-      // Fee flow 05 point 5: step 3 not filled -> "Complete your details" (opens step 3 for this booking)
-      if (booking.needsDetails && /^[A-Za-z0-9_-]{16,64}$/.test(booking.detailsCode || '')) {
-        $('ty-details-link').href = '/?d=' + booking.detailsCode;
-        show($('ty-details'), true);
-      }
+      renderFinalStep();
       show($('ty-card-label'), true);
       setText('ty-card-time', when);
       show($('ty-card-time'), true);
@@ -625,6 +621,75 @@
     $('rs-close').addEventListener('click', function () { if (!RS.busy) rsClose(); }); // never while a move is running
     modal.addEventListener('click', function (e) { if (e.target === modal && !RS.busy) rsClose(); });
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !modal.hidden && !RS.busy) rsClose(); });
+  }
+
+  // ---------- Fee flow 05 (Shubhang, 5 Dec): step 3 on the thank-you page ----------
+  // Not filled yet: a highlighted box at the very top ("One last step to finish your booking"); its button opens the
+  // form here. Once saved: "✓ Details received." The emailed link (/thank-you?d=code) opens the page with the form open.
+  function saveBooking() { try { sessionStorage.setItem('sv_booked', JSON.stringify(booking)); } catch (e) {} }
+  function openDetailsForm() {
+    var box = $('ty-final-form');
+    if (!box || !window.SVDetails || !box.hidden) return;
+    show($('ty-final-btn'), false);
+    show(box, true);
+    window.SVDetails.mount(box, {
+      code: booking.detailsCode,
+      onSaved: function (data) {
+        booking.needsDetails = false;
+        saveBooking();
+        show($('ty-final-ask'), false);
+        show($('ty-final-done'), true);
+        // The browser's CompanyFormDone, same ID as the server's (a test booking never reaches the live Pixel)
+        if (data && data.eventId && window.SVTrack) {
+          window.SVTrack.config().then(function (c) {
+            if (data.test && c && c.pixelKind === 'live') return;
+            window.SVTrack.newEvent('CompanyFormDone', {}, true, data.eventId);
+          }).catch(function () {});
+        }
+      },
+      onGiveUp: function () {
+        // Twice failed: Shubhang has the answers; the box stays so they can try again later
+        box.innerHTML = '';
+        show(box, false);
+        show($('ty-final-btn'), true);
+      }
+    });
+    $('ty-final').scrollIntoView({ block: 'start' });
+  }
+  function renderFinalStep() {
+    var final = $('ty-final');
+    if (!final || !booking || !/^[A-Za-z0-9_-]{16,64}$/.test(booking.detailsCode || '')) return;
+    if (booking.needsDetails) {
+      show(final, true);
+      $('ty-final-btn').onclick = openDetailsForm;
+      var open = false;
+      try { open = sessionStorage.getItem('sv_open_details') === '1'; sessionStorage.removeItem('sv_open_details'); } catch (e) {}
+      if (open) setTimeout(openDetailsForm, 0);
+    }
+  }
+
+  // The emailed link (or a link from the landing page): the booking comes from the server, then the page opens again
+  // with it and the form open. A link for a booking already filled in, cancelled or over: the normal page.
+  var detailsCode = '';
+  try { detailsCode = sessionStorage.getItem('sv_details') || ''; sessionStorage.removeItem('sv_details'); } catch (e) {}
+  if (/^[A-Za-z0-9_-]{16,64}$/.test(detailsCode)) {
+    fetch('/api/details/resume', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: detailsCode }) })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (!d || !d.ok || !d.slotDate || d.active === false) return;
+        var kept = readBooking();
+        var b = (kept && kept.detailsCode === detailsCode) ? kept : {
+          firstName: d.firstName || '', slotDate: d.slotDate, slotTime: d.slotTime, timezone: d.timezone,
+          rescheduleUrl: d.rescheduleUrl || '', bookingCode: d.bookingCode || '', detailsCode: detailsCode
+        };
+        b.needsDetails = !d.done;
+        try {
+          sessionStorage.setItem('sv_booked', JSON.stringify(b));
+          if (!d.done) sessionStorage.setItem('sv_open_details', '1');
+        } catch (e) {}
+        window.location.replace('/thank-you');
+      })
+      .catch(function () {});
   }
 
   // ---------- Go ----------

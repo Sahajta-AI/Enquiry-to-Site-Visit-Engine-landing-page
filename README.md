@@ -138,9 +138,12 @@ set, the store fails) alerts Shubhang per person. "Try again" on the visit's own
 (same email or number) has their unused payment used for that booking. A no-show (Odoo Lost reason "No-show") is matched
 by email or WhatsApp number.
 
-Step 2 shows only the next 7 days. Step 3 has one button, "Finish booking"; closing the pop-up there keeps the booking
-and opens the thank-you page, which shows "Complete your details" (/?d=code, step 3 for that booking) until it is
-filled. "Complete your details" emails (Shubhang's copy): "One small step before our call" 30 minutes after booking,
+Step 2 shows only the next 7 days. Step 3 ("✓ Slot saved: {day, date, time}", "One last step to finish your booking")
+has one button, "Finish booking", and can't be closed (no ×, no tap outside, no Escape); a save that fails twice goes on
+to the thank-you page and alerts Shubhang with the typed answers. After a booking every way back (reload, Back, the
+buttons, a /?p= or /?d= link) lands on the thank-you page, where a box at the very top asks for step 3 and opens the form
+right there (public/js/details-form.js) until it is filled ("✓ Details received."); the emailed link is
+/thank-you?d=code. "Complete your details" emails (Shubhang's copy): "One small step before our call" 30 minutes after booking,
 and "Your details are still missing" 24 hours before the call (3 hours if the call is sooner), each only while step 3 is
 empty and the booking is on. A /?p= link still opens step 3 after its booking until step 3 is saved. A failed step-3
 save stays on step 3 ("We couldn't save this. Please try again"). The browser stops treating a visit as booked once

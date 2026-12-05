@@ -24,7 +24,22 @@
   <link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/syne-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/css/main.css?v=2.16.0">
-  <link rel="stylesheet" href="/css/thank-you.css?v=1.1.0">
+  <link rel="stylesheet" href="/css/thank-you.css?v=1.2.0">
+
+  <!-- The emailed "Complete your details" link (/thank-you?d=code): keep the code in session memory and take it out of
+       the address BEFORE the Meta Pixel and Clarity load, so neither records it (Fee flow 05, 5 Dec) -->
+  <script>
+    (function () {
+      try {
+        var u = new URL(window.location.href);
+        var v = u.searchParams.get('d');
+        if (v === null) return;
+        u.searchParams.delete('d');
+        if (/^[A-Za-z0-9_-]{16,64}$/.test(v)) sessionStorage.setItem('sv_details', v);
+        window.history.replaceState(null, '', u.pathname + (u.search || '') + u.hash);
+      } catch (e) {}
+    })();
+  </script>
 
   <!-- Meta Pixel at once (Notion URGENT, 27 Nov: landing page views were lost while the Pixel waited for sv-core.js and
        /api/config). The live Pixel only on warmchain.sahajta.com, the Sandbox Pixel anywhere else (previews, local).
@@ -55,6 +70,17 @@
       <div class="ty-wrap">
         <a class="ty-logo" href="/" aria-label="Sahajta AI, home"><picture><source srcset="/images/sahajta-logo-transparent.webp" type="image/webp"><img src="/images/sahajta-logo-transparent.png" alt="Sahajta AI" width="120" height="71"></picture></a>
 
+        <!-- Fee flow 05 (5 Dec): step 3 not filled yet -> a highlighted box at the very top; the form opens here -->
+        <section class="ty-final" id="ty-final" hidden>
+          <div id="ty-final-ask">
+            <h2 class="ty-final-title">One last step to finish your booking</h2>
+            <p class="ty-final-line">I need this to prepare for your call. It takes less than a minute.</p>
+            <button type="button" class="ty-final-btn" id="ty-final-btn">Complete your details</button>
+            <div class="ty-final-form" id="ty-final-form" hidden></div>
+          </div>
+          <p class="ty-final-done" id="ty-final-done" role="status" hidden><span aria-hidden="true">✓</span> Details received.</p>
+        </section>
+
         <div class="ty-tick" id="ty-tick" aria-hidden="true" hidden>
           <span class="ty-tick-ring"><span class="ty-tick-pulse"></span><span class="ty-tick-pulse ty-tick-pulse--2"></span><span class="ty-tick-disc"><svg viewBox="0 0 24 24" width="28" height="28"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span></span>
         </div>
@@ -84,7 +110,6 @@
             <span>The invite with the Google Meet link is in your email.</span>
           </p>
           <p class="ty-resched" id="ty-resched" hidden>Need a different time? <a id="ty-resched-link" href="#">Reschedule</a></p>
-          <p class="ty-details" id="ty-details" hidden><a id="ty-details-link" href="#">Complete your details</a></p>
         </div>
 
         <a class="ty-watch" id="ty-watch" href="#before" hidden>
@@ -244,6 +269,7 @@
     </div>
   </div>
 
-  <script src="/js/thank-you.js?v=1.1.5" defer></script>
+  <script src="/js/details-form.js?v=1.0.0" defer></script>
+  <script src="/js/thank-you.js?v=1.2.0" defer></script>
 </body>
 </html>

@@ -99,7 +99,7 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     check(S, 'step 3: one button, "Finish booking", no Skip', await p.ev(`!document.getElementById('btn-company-skip') && document.querySelectorAll('#wizard-step-3 .wizard-footer button').length===1 && document.getElementById('btn-company-submit').textContent.trim()==='Finish booking'`));
     await p.ev(`(function(){const s=(id,v)=>{const e=document.getElementById(id);e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}))};s('field-company','Skyline Homes');s('field-role','Director');s('field-city','Pune');s('field-gstin','27AAPFU0939F1ZV');document.querySelector('#choice-leads .choice-chip').click();document.querySelector('#choice-problem .choice-chip').click();})()`);
     await p.ev(`document.getElementById('btn-company-submit').click()`);
-    check(S, 'step 3 sent -> /thank-you: no "Payment received", no line under the video, no "Complete your details"', await p.waitFor(`location.pathname==='/thank-you' && !document.getElementById('ty-paid') && !/Payment received/.test(document.body.innerText) && !document.querySelector('.ty-video-title') && document.getElementById('ty-details').hidden`, 10000));
+    check(S, 'step 3 sent -> /thank-you: no "Payment received", no line under the video, no "One last step" box (step 3 done)', await p.waitFor(`location.pathname==='/thank-you' && !document.getElementById('ty-paid') && !/Payment received/.test(document.body.innerText) && !document.querySelector('.ty-video-title') && document.getElementById('ty-final').hidden`, 10000));
     await p.shot('A3-thankyou');
     const st = await get('/__fake/state');
     const bk = st.bookings[st.bookings.length - 1] || {};
@@ -143,9 +143,9 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     await p.close();
   }
 
-  // B. Phone: step 3 closed with the × (no Skip button): the booking stays; the thank-you page asks to complete it
+  // B. Phone: step 3 can't be closed (5 Dec); a reload sends every button to the thank-you page, whose box opens the form there
   {
-    const S = 'B phone, step 3 closed'; const p = await newPage(390, 844);
+    const S = 'B phone, step 3 + thank-you box'; const p = await newPage(390, 844);
     await p.go('/'); await fillStep1(p, 'phone.qa@skyline.in', '9876500003'); await p.shot('B1-step1-phone');
     await pay(p, 'ok');
     check(S, 'paid -> step 2', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000));
@@ -155,19 +155,37 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     await p.shot('B1b-step2-phone');
     await bookFirst(p);
     await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000);
-    await p.ev(`document.getElementById('modal-close-btn').click()`);
-    check(S, '× on step 3 -> /thank-you, booked, with "Complete your details"', await p.waitFor(`location.pathname==='/thank-you' && !document.getElementById('ty-details').hidden`, 10000));
-    await p.shot('B2-thankyou-phone');
-    // back to the page (a Back from step 3): the button goes to /thank-you, never step 1
+    // Step 3 (5 Dec): "✓ Slot saved: {day, date, time}", the new heading and line; no ×, Escape and a tap outside don't close it
+    check(S, 'step 3: "✓ Slot saved: …", "One last step to finish your booking", "I need this to prepare for your call. It takes less than a minute."', await p.ev(`(function(){const t=document.getElementById('wizard-step-3').innerText;return /Slot saved: [A-Z][a-z][a-z], [0-9]+ [A-Z][a-z][a-z] at [0-9]+:[0-9][0-9] [ap]m IST/.test(t) && t.includes('One last step to finish your booking') && t.includes('I need this to prepare for your call. It takes less than a minute.') && !t.includes('Your call is booked')})()`), await p.ev(`document.getElementById('wizard-step-3').innerText.slice(0,200)`));
+    check(S, 'step 3: no × button', await p.ev(`getComputedStyle(document.getElementById('modal-close-btn')).display==='none'`));
+    await p.ev(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})); document.getElementById('intake-modal').dispatchEvent(new MouseEvent('click',{bubbles:true})); true`);
+    await sleep(400);
+    check(S, 'step 3: Escape and a tap outside don’t close it', await p.ev(`document.getElementById('intake-modal').classList.contains('active')`) && (await step(p)) === 'wizard-step-3');
+    await p.shot('B2-step3-phone');
+    // leaves step 3 another way (a reload), then every button: the thank-you page, with the box at the very top
     await p.go('/'); await p.ev(`document.querySelector('.js-open-modal').click()`);
-    check(S, 'back on the page after booking: the button goes to /thank-you, never step 1', await p.waitFor(`location.pathname==='/thank-you'`, 8000), await p.ev(`location.pathname`));
-    await p.waitFor(`!!document.getElementById('ty-details') && !document.getElementById('ty-details').hidden`, 8000);
-    const href = await p.ev(`document.getElementById('ty-details-link').getAttribute('href')`);
-    await p.go(href);
-    check(S, '"Complete your details" opens step 3 for that booking', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3' && document.getElementById('intake-modal').classList.contains('active')`, 8000), await step(p));
-    await p.ev(`(function(){const s=(id,v)=>{const e=document.getElementById(id);e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}))};s('field-company','Phone Homes');s('field-role','Owner');s('field-city','Pune');document.querySelector('#choice-leads .choice-chip').click();document.querySelector('#choice-problem .choice-chip').click();})()`);
-    await p.ev(`document.getElementById('btn-company-submit').click()`);
-    check(S, 'saved -> /thank-you', await p.waitFor(`location.pathname==='/thank-you'`, 10000));
+    check(S, 'reload on step 3, then the button: the thank-you page, never step 1', await p.waitFor(`location.pathname==='/thank-you'`, 8000), await p.ev(`location.pathname`));
+    check(S, 'thank-you: the "One last step to finish your booking" box at the very top, above "You’re booked"', await p.waitFor(`(function(){const f=document.getElementById('ty-final');const h=document.getElementById('ty-h1');return f&&!f.hidden&&/One last step to finish your booking/.test(f.innerText)&&/I need this to prepare for your call/.test(f.innerText)&&(f.compareDocumentPosition(h)&Node.DOCUMENT_POSITION_FOLLOWING)})()`, 8000));
+    await p.shot('B3-thankyou-box-phone');
+    await p.ev(`document.getElementById('ty-final-btn').click()`);
+    check(S, '"Complete your details" opens the form on the thank-you page itself', await p.waitFor(`location.pathname==='/thank-you' && !document.getElementById('ty-final-form').hidden && !!document.getElementById('td-company')`, 4000));
+    await p.ev(`(function(){const s=(id,v)=>{const e=document.getElementById(id);e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}))};s('td-company','Phone Homes');s('td-role','Owner');s('td-city','Pune');document.querySelector('#ty-final-form .choice-chip[data-group="leads"]').click();document.querySelector('#ty-final-form .choice-chip[data-group="problem"]').click();})()`);
+    await p.ev(`document.querySelector('#ty-final-form .td-submit').click()`);
+    check(S, 'saved: the box says "✓ Details received."', await p.waitFor(`!document.getElementById('ty-final-done').hidden && /Details received\./.test(document.getElementById('ty-final-done').innerText)`, 8000));
+    await p.shot('B4-thankyou-done-phone');
+    // the emailed link opens the thank-you page with the form open (a fresh browser, another booking)
+    const q = await newPage(390, 844);
+    await q.go('/'); await fillStep1(q, 'emaillink.qa@skyline.in', '9876500013'); await pay(q, 'ok');
+    await q.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000);
+    await bookFirst(q);
+    await q.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000);
+    const dcode = await q.ev(`JSON.parse(sessionStorage.getItem('sv_booked')||'{}').detailsCode`);
+    await q.close();
+    const r = await newPage(390, 844);
+    await r.go('/thank-you?d=' + dcode);
+    check(S, 'the emailed link (/thank-you?d=) opens the thank-you page with the booking and the form open; the code is taken out of the address', await r.waitFor(`location.pathname==='/thank-you' && !location.search && /You’re booked/.test(document.getElementById('ty-h1').innerText) && !document.getElementById('ty-final-form').hidden && !!document.getElementById('td-company')`, 10000), await r.ev(`location.href`));
+    check(S, 'no page errors (emailed link)', !r.errors.length, r.errors);
+    await r.close();
     check(S, 'no page errors', !p.errors.length, p.errors);
     await p.close();
   }

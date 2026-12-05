@@ -1618,6 +1618,9 @@ html.hero-zoomed .cta-box .cta-fee { font-size: 0.875rem; }
   margin-top: 1.75rem;
 }
 
+/* Fee flow 05 (5 Dec): no × on step 3 (closing by a tap outside or Escape is off there too) */
+#intake-modal.is-final-step .modal-close-btn { display: none; }
+
 /* Fee flow 05 (4 Dec): step 3 has one button, "Finish booking", centred */
 #wizard-step-3 .wizard-footer { justify-content: center; }
 
@@ -2422,7 +2425,8 @@ html.hero-zoomed .cta-box .cta-fee { font-size: 0.875rem; }
   font-size: 0.95rem;
 }
 
-.paid-banner span {
+.paid-banner > span[aria-hidden="true"] {
+  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2433,6 +2437,10 @@ html.hero-zoomed .cta-box .cta-fee { font-size: 0.875rem; }
   color: var(--cream);
   font-size: 0.8rem;
 }
+
+/* Step 3 (5 Dec): "✓ Slot saved: {day, date, time}": the text stays on one line with the tick, wrapping only if it must */
+.paid-banner .slot-saved { flex: 1 1 auto; min-width: 0; font-weight: 700; }
+.paid-banner .slot-saved i { font-style: normal; }
 
 /* Step 3: company details */
 .label-optional { font-weight: 500; color: var(--ink-mute); }

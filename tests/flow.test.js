@@ -1626,7 +1626,9 @@ test('Fee flow 07 recovery: 30 minutes after paying with no booking, a "Pick you
   assert.strictEqual(r.success, true);
   assert.strictEqual(calBookingPosts[0].responses.email, 'late@example.com');
   // Fee flow 06 point g: after booking, the link only opens step 3, until the company details are saved once
-  assert.deepStrictEqual(await (await rawPost('/api/pay/resume', { code })).json(), { ok: true, firstName: 'Late', step: 3 });
+  const st3 = await (await rawPost('/api/pay/resume', { code })).json();
+  assert.deepStrictEqual([st3.ok, st3.firstName, st3.step], [true, 'Late', 3]);
+  assert.match(st3.detailsCode, /^[A-Za-z0-9_-]{22}$/, 'the page goes to the thank-you page with this code');
   await rawPost('/api/company-details', { pay_code: code, company: 'Late Homes', role: 'Owner', city: 'Pune', gstin: '', leads: '3,000+', problem: 'No-shows' });
   assert.deepStrictEqual(await (await rawPost('/api/pay/resume', { code })).json(), { ok: false }, 'saved: the link stops');
   await runQueue();
@@ -1960,7 +1962,11 @@ test('Fee flow 05 point 5 (4 Dec): a paid booking without step 3 gets a "Complet
   assert.strictEqual(booked.success, true);
   assert.match(booked.detailsCode, /^[A-Za-z0-9_-]{22}$/);
   const r = await (await rawPost('/api/details/resume', { code: booked.detailsCode })).json();
-  assert.deepStrictEqual(r, { ok: true, firstName: 'Dia', done: false, active: true });
+  assert.deepStrictEqual([r.ok, r.firstName, r.done, r.active], [true, 'Dia', false, true]);
+  // the thank-you page gets the booking to show (the emailed link opens it with the form)
+  assert.match(r.slotDate, /^\d{4}-\d{2}-\d{2}$/);
+  assert.strictEqual(r.slotTime, '11:00 AM');
+  assert.strictEqual(r.timezone, 'Asia/Kolkata');
   assert.deepStrictEqual(await (await rawPost('/api/details/resume', { code: 'nope-nope-nope-nope-1' })).json(), { ok: false });
   await lafter._idle();
   const payments = require(path.join(tmp, 'lib', 'payments.js'));
@@ -1978,7 +1984,7 @@ test('Fee flow 05 point 5 (4 Dec): a paid booking without step 3 gets a "Complet
   assert.strictEqual(await payments.runDetailsEmail(c.lead_event_id, 1), 'duplicate');
   const mail = sent.find(e => e.subject === 'One small step before our call');
   assert.strictEqual(mail.to, 'details2@example.com');
-  const link = mail.text.match(/https:\/\/\S+\/\?d=[A-Za-z0-9_-]{22}/)[0];
+  const link = mail.text.match(/https:\/\/\S+\/thank-you\?d=[A-Za-z0-9_-]{22}/)[0]; // the thank-you page, form open
   assert.match(mail.text, /^Hi Om,\n\nYour call is booked for \w+day, \d{1,2} \w+ at 12:00 pm IST\.\n\nBefore we talk, I need a few details about your company\.\nIt takes about a minute\.\n\n/);
   assert.ok(mail.text.endsWith(link + '\n\nWith these, I can come ready for your project.\nThen we use the full 45 minutes on you.\n\nTalk soon,\nShubhang'));
   assert.ok(mail.html.includes('>Complete your details</a>'), 'the link shows as "Complete your details"');
@@ -2206,6 +2212,20 @@ test('Fee flow 12 (4 Dec night): the daily limit defaults to 200; a lead the lim
   // with a real upcoming call: stopped
   calByEmail['back@example.com'] = [{ uid: 'up-back', createdAt: new Date().toISOString(), start: new Date(Date.now() + 86400000).toISOString(), status: 'accepted' }];
   assert.strictEqual(await unpaid.stopReason(rec), 'booked');
+});
+
+test('Fee flow 05 (5 Dec): step 3 saved twice without luck -> Shubhang gets the person\'s details and the answers they typed (once an hour)', async () => {
+  reset();
+  const b = step1({ email: 'savefail@example.com', name: 'Save Fail', whatsapp_number: '9822233387' });
+  await payNow(b);
+  const booked = await (await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id }))).json();
+  const answers = { company: 'Fail Homes', role: 'Owner', city: 'Pune', gstin: '', leads: '3,000+', problem: 'No-shows' };
+  assert.strictEqual((await (await rawPost('/api/step3-failed', { details_code: booked.detailsCode, answers })).json()).result, 'alerted');
+  assert.strictEqual((await (await rawPost('/api/step3-failed', { details_code: booked.detailsCode, answers })).json()).result, 'recent');
+  await lafter._idle();
+  const a = sent.filter(e => e.subject === 'Step 3 could not be saved');
+  assert.strictEqual(a.length, 1);
+  assert.ok(/Save Fail/.test(a[0].text) && /savefail@example\.com/.test(a[0].text) && /9822233387/.test(a[0].text) && /Company: Fail Homes/.test(a[0].text) && /Biggest problem: No-shows/.test(a[0].text));
 });
 
 test('Fee flow 10: the same number in another format is the same person: "already paid", no second order', async () => {

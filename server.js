@@ -612,7 +612,7 @@ app.post('/api/pay/resume', async (req, res) => {
   if (!lleads.originAllowed(req)) return res.status(403).json({ ok: false });
   try {
     const r = await lpayments.lookupPayCode(req.body && req.body.code);
-    res.json(r ? Object.assign({ ok: true, firstName: r.firstName }, r.step ? { step: r.step } : {}) : { ok: false });
+    res.json(r ? Object.assign({ ok: true, firstName: r.firstName }, r.step ? { step: r.step, detailsCode: r.detailsCode } : {}) : { ok: false });
   } catch (err) {
     res.json({ ok: false });
   }
@@ -623,10 +623,16 @@ app.post('/api/details/resume', async (req, res) => {
   if (!lleads.originAllowed(req)) return res.status(403).json({ ok: false });
   try {
     const r = await lpayments.lookupDetailsCode(req.body && req.body.code);
-    res.json(r ? { ok: true, firstName: r.firstName, done: r.done, active: r.active } : { ok: false });
+    res.json(r ? Object.assign({ ok: true, firstName: r.firstName, done: r.done, active: r.active }, r.slot || {}) : { ok: false });
   } catch (err) {
     res.json({ ok: false });
   }
+});
+
+// Step 3 couldn't be saved twice (Fee flow 05, 5 Dec): Shubhang gets the details and the typed answers
+app.post('/api/step3-failed', async (req, res) => {
+  if (!lleads.originAllowed(req)) return res.status(403).json({ ok: false });
+  try { res.json({ ok: true, result: await lpayments.step3Failed(req.body || {}) }); } catch (err) { res.json({ ok: false }); }
 });
 
 // An unpaid follow-up's link (/?u=code): the first name and the visit to pay for; nothing else

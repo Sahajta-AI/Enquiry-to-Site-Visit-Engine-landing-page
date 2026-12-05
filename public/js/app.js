@@ -202,7 +202,8 @@ document.addEventListener('DOMContentLoaded', () => {
   // Closed by the person. On step 3 (after the booking, Fee flow 05 point 4: no Skip button) the booking stays and the
   // thank-you page opens, with its "Complete your details" link
   function userClose() {
-    if (wizardState.step === '3' && ss.get('sv_booked') && !(resume && resume.detailsCode)) { closeModal(); finishToThankYou(); return; }
+    // Fee flow 05 (Shubhang, 5 Dec): step 3 can't be closed (no ×, no tap outside, no Escape): "Finish booking" only
+    if (wizardState.step === '3' && modalBackdrop.classList.contains('active')) return;
     closeModal();
   }
   if (modalCloseBtn) modalCloseBtn.addEventListener('click', userClose);
@@ -219,6 +220,7 @@ document.addEventListener('DOMContentLoaded', () => {
     wizardState.step = step;
     const box = document.querySelector('#intake-modal .modal-container');
     if (box) box.classList.toggle('is-time-step', step === '2');
+    modalBackdrop.classList.toggle('is-final-step', step === '3'); // Fee flow 05 (5 Dec): no × on step 3
 
     if (step === '1' && !formShownAt) formShownAt = Date.now();
     if (step === '1' && !popupOpenTracked) { popupOpenTracked = true; track.event('PopupOpen'); }
@@ -1275,7 +1277,12 @@ document.addEventListener('DOMContentLoaded', () => {
     leaveArmed = false;
     isSubmittingLead = false;
     bookingTest = !!(result && result.test);
-    // Step 3: company details (skipping keeps the booking)
+    // Step 3: company details. "✓ Slot saved: {day, date, time}" (Fee flow 05, 5 Dec)
+    const whenEl = document.getElementById('slot-saved-when');
+    if (whenEl) {
+      const dd = String(payload.slotDate || '').split('-').map(Number);
+      whenEl.textContent = dd.length === 3 ? niceSlot(new Date(dd[0], dd[1] - 1, dd[2]), payload.slotTime) : '';
+    }
     goToStep('3');
   }
 
@@ -1327,6 +1334,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   let savingCompany = false;
   let bookedDetailsCode = '';
+  let companyFailures = 0;
   const companyError = document.getElementById('company-error');
   if (companyForm) companyForm.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1355,7 +1363,13 @@ document.addEventListener('DOMContentLoaded', () => {
     if (detailsCode) body.details_code = detailsCode;
     else if (resume && resume.payCode) body.pay_code = resume.payCode; else body.lead_event_id = wizardState.lead_event_id;
     const { data } = await api('/api/company-details', body, 10000);
-    // Review point 4: a save that failed stays on step 3 (the answers are kept in the form) with "Try again"
+    // Review point 4: a save that failed stays on step 3 (the answers are kept in the form) with "Try again".
+    // A second failure never traps them (5 Dec): Shubhang gets the answers, and on to the thank-you page (its box asks again)
+    if ((!data || !data.ok) && ++companyFailures >= 2) {
+      api('/api/step3-failed', Object.assign({ answers: body }, detailsCode ? { details_code: detailsCode } : (resume && resume.payCode) ? { pay_code: resume.payCode } : { lead_event_id: wizardState.lead_event_id }), 5000);
+      setTimeout(finishToThankYou, 400);
+      return;
+    }
     if (!data || !data.ok) {
       savingCompany = false;
       if (btn) { btn.disabled = false; btn.textContent = 'Finish booking'; }
@@ -1422,7 +1436,9 @@ document.addEventListener('DOMContentLoaded', () => {
     resume = { payCode: code, firstName: String(data.firstName || '') };
     wizardState.paid = true;
     showResumeParts(true);
-    if (data.step === 3) { // booked from this link, step 3 not saved yet (Fee flow 06 point g): straight to step 3
+    if (data.step === 3) { // booked from this link, step 3 not saved yet: the thank-you page with the form (Fee flow 05, 5 Dec)
+      ss.del('sv_paycode');
+      if (data.detailsCode) { window.location.replace('/thank-you?d=' + encodeURIComponent(data.detailsCode)); return true; }
       wizardState.booked = true;
       showResumeParts(false);
       wizardState.step = '3';
@@ -1508,14 +1524,9 @@ document.addEventListener('DOMContentLoaded', () => {
   async function tryDetails() {
     const code = ss.get('sv_details');
     if (!code) return false;
-    const { res, data } = await api('/api/details/resume', { code }, 8000);
-    if (!res) return false;
-    if (!data || !data.ok || data.done) { ss.del('sv_details'); return false; }
-    resume = { detailsCode: code, firstName: String(data.firstName || '') };
-    wizardState.paid = true;
-    wizardState.step = '3';
-    openModal(null);
-    goToStep('3');
+    // One home after booking (Fee flow 05, 5 Dec): the thank-you page, with the form open there
+    ss.del('sv_details');
+    window.location.replace('/thank-you?d=' + encodeURIComponent(code));
     return true;
   }
 

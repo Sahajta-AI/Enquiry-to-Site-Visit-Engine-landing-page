@@ -27,7 +27,7 @@
 
   <link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/syne-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/css/main.css?v=2.16.0">
+  <link rel="stylesheet" href="/css/main.css?v=2.17.1">
 
   <!-- Links with a code (/?r= a nudge, /?p= "Pick your time", /?u= an unpaid follow-up, /?d= "Complete your details", /?pay_s= back from Razorpay's
        redirect): keep the code in session memory and take it out of the address BEFORE the Meta Pixel and Clarity load,
@@ -575,9 +575,9 @@
 
         <!-- STEP 3: company details (after the booking; skipping keeps the booking) -->
         <div class="wizard-step" id="wizard-step-3" data-progress-label="Step 3 of 3" data-progress="100%">
-          <p class="paid-banner"><span aria-hidden="true">✓</span> Your call is booked.</p>
-          <h3 class="wizard-question-title">Tell me about your company</h3>
-          <p class="details-line">Takes about a minute.</p>
+          <p class="paid-banner"><span aria-hidden="true">✓</span><b class="slot-saved">Slot saved: <i id="slot-saved-when"></i></b></p>
+          <h3 class="wizard-question-title">One last step to finish your booking</h3>
+          <p class="details-line">I need this to prepare for your call. It takes less than a minute.</p>
           <form id="company-form" novalidate>
             <div class="form-row">
               <div class="form-group">
@@ -636,6 +636,6 @@
   </div>
 
   <script src="/js/sv-core.js?v=1.0.4" defer></script>
-  <script src="/js/app.js?v=2.18.0" defer></script>
+  <script src="/js/app.js?v=2.19.0" defer></script>
 </body>
 </html>
