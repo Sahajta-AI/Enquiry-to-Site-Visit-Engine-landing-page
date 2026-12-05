@@ -2500,3 +2500,133 @@ test('Fee flow 15 browser: the event ID reaches fbq (Meta counts browser + serve
   assert.strictEqual(arms.length, 1);
   assert.match(arms[0], /step === '2'.*wizardState\.paid && !wizardState\.booked\) leaveArmed = true/);
 });
+
+// ---------------------------------------------------------------------------
+// Fee flow 06 (Shubhang's review of 320bede, 5 Dec): the 7 points left on the card
+// ---------------------------------------------------------------------------
+test('Fee flow 06 (5 Dec) points 1 + 2: a call booked by hand is treated like any paid booking (his cancel gives the payment back, their cancel stops the details emails, a move follows it); each such use alerts Shubhang', async () => {
+  reset();
+  const b = step1({ email: 'hand5@example.com', name: 'Hand Five', whatsapp_number: '9822233301' });
+  await payNow(b);
+  await sendWebhook(webhookBody({ uid: 'bk-h5a', metadata: {}, attendees: [{ name: 'Hand Five', email: 'hand5@example.com', timeZone: 'Asia/Kolkata' }] }));
+  const used = sent.filter(e => e.subject === 'A payment was used for a booking made in Cal.com');
+  assert.strictEqual(used.length, 1);
+  assert.ok(['Payer: Hand Five', 'Email: hand5@example.com', 'WhatsApp: ', 'Booking: bk-h5a', 'matched by email'].every(s => used[0].text.includes(s)));
+  // the lead moves it in Cal.com (no paid mark): it follows the booking and counts
+  const moved = (uid, from, by) => JSON.stringify({ triggerEvent: 'BOOKING_RESCHEDULED', payload: Object.assign({
+    uid, rescheduleUid: from, eventTypeId: 7785231, startTime: new Date(Date.now() + 3 * 86400000).toISOString(),
+    organizer: { email: 'shubhang@sahajta.com' }, attendees: [{ name: 'Hand Five', email: 'hand5@example.com', timeZone: 'Asia/Kolkata' }], metadata: {}
+  }, by ? { rescheduledBy: by } : {}) });
+  await sendWebhook(moved('bk-h5b', 'bk-h5a', 'hand5@example.com'));
+  let rec = await store.get('pay:' + b.lead_event_id);
+  assert.strictEqual(rec.booking.uid, 'bk-h5b');
+  assert.strictEqual(rec.moves, 1);
+  // Shubhang cancels it: the payment can book again, the details emails stop
+  const cancel = (uid, by) => JSON.stringify({ triggerEvent: 'BOOKING_CANCELLED', payload: {
+    uid, eventTypeId: 7785231, startTime: new Date(Date.now() + 86400000).toISOString(), cancelledBy: by,
+    organizer: { email: 'shubhang@sahajta.com' }, attendees: [{ name: 'Hand Five', email: 'hand5@example.com', timeZone: 'Asia/Kolkata' }], metadata: {}
+  } });
+  await sendWebhook(cancel('bk-h5a', 'shubhang@sahajta.com')); // the old uid (moved): nothing
+  assert.ok((await store.get('pay:' + b.lead_event_id)).booking);
+  await sendWebhook(cancel('bk-h5b', 'shubhang@sahajta.com'));
+  rec = await store.get('pay:' + b.lead_event_id);
+  assert.strictEqual(rec.booking, null);
+  assert.ok(rec.reentitled);
+  assert.ok(sent.some(e => e.subject === 'Their payment can book again'));
+  const payments = require(path.join(tmp, 'lib', 'payments.js'));
+  assert.strictEqual(await payments.runDetailsEmail(b.lead_event_id, 1), 'skipped:not-booked');
+  assert.ok(!sent.some(e => e.subject === 'A call was booked without paying'));
+  // they cancel a hand booking themselves: marked cancelled, so the details emails stop
+  reset();
+  const c = step1({ email: 'hand6@example.com', name: 'Hand Six', whatsapp_number: '9822233302' });
+  await payNow(c);
+  await sendWebhook(webhookBody({ uid: 'bk-h6', metadata: {}, attendees: [{ name: 'Other Name', email: 'other6@example.com', timeZone: 'Asia/Kolkata' }], responses: { attendeePhoneNumber: { value: '+919822233302' } } }));
+  assert.ok(sent.some(e => e.subject === 'A payment was used for a booking made in Cal.com' && e.text.includes('matched by WhatsApp number') && e.text.includes('Booked as: Other Name · other6@example.com')));
+  await sendWebhook(JSON.stringify({ triggerEvent: 'BOOKING_CANCELLED', payload: { uid: 'bk-h6', eventTypeId: 7785231, cancelledBy: 'other6@example.com', organizer: { email: 'shubhang@sahajta.com' }, attendees: [{ name: 'Other Name', email: 'other6@example.com' }], metadata: {} } }));
+  rec = await store.get('pay:' + c.lead_event_id);
+  assert.ok(rec.booking.cancelledAt);
+  assert.strictEqual(await payments.runDetailsEmail(c.lead_event_id, 1), 'skipped:cancelled');
+  // a cancel of a booking nobody paid for is still ignored
+  assert.strictEqual(await payments.onCalWebhook({ triggerEvent: 'BOOKING_CANCELLED', payload: { uid: 'bk-nobody', eventTypeId: 7785231, metadata: {} } }), 'ignored:unpaid');
+});
+
+test('Fee flow 06 (5 Dec) points 3 + 4: a refund webhook whose payment Razorpay can\'t give answers 5xx (Razorpay retries); the double-charge refund alert no longer says "cancel it by hand"', async () => {
+  reset();
+  const b = step1({ email: 'rf5@example.com', whatsapp_number: '9822233303' });
+  const { p } = await payNow(b);
+  await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id }));
+  // no payment entity, and Razorpay can't be asked
+  const keep = rzpPayments[p.id];
+  delete rzpPayments[p.id];
+  let res = await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_f1', payment_id: p.id, amount: 35282 } } } });
+  assert.strictEqual(res.status, 500);
+  assert.strictEqual((await store.get('pay:' + b.lead_event_id)).status, 'paid');
+  // Razorpay's retry, once it can answer: counted
+  rzpPayments[p.id] = keep;
+  res = await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_f1', payment_id: p.id, amount: 35282 } } } });
+  assert.strictEqual(res.status, 200);
+  assert.strictEqual((await res.json()).result, 'refunded');
+  // a refund with no payment at all: nothing to retry
+  assert.strictEqual((await (await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_f2' } } } })).json()).result, 'ignored:incomplete');
+  // the double charge's refund: no "cancel it by hand"; a part refund still says it
+  reset();
+  const c = step1({ email: 'rf6@example.com', whatsapp_number: '9822233304' });
+  const pc = (await payNow(c)).p;
+  const p2 = capture(pc.order_id);
+  await rzpHook({ event: 'payment.captured', payload: { payment: { entity: p2 } } });
+  await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_f3', payment_id: p2.id, amount: 35282 } }, payment: { entity: p2 } } });
+  await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_f4', payment_id: pc.id, amount: 10000 } }, payment: { entity: Object.assign({}, pc, { refund_status: 'partial' }) } } });
+  await lafter._idle();
+  const dbl = sent.find(e => e.subject === 'A refund that changed nothing' && e.text.includes(p2.id));
+  assert.ok(!/cancel it by hand/.test(dbl.text));
+  assert.match(dbl.text, /If this was the double charge, nothing more is needed: their call stays paid\./);
+  const part = sent.find(e => e.subject === 'A refund that changed nothing' && e.text.includes('rfnd_f4'));
+  assert.match(part.text, /If the call should not go ahead, cancel it by hand\./);
+});
+
+test('Fee flow 06 (5 Dec) point 5: once step 3 is saved, a second save from a /?d= or /?p= code is refused (nothing written, no Odoo, no second CompanyFormDone)', async () => {
+  reset();
+  const b = step1({ email: 'once5@example.com', whatsapp_number: '9822233305' });
+  await payNow(b);
+  const booked = await (await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id }))).json();
+  const co = { company: 'First Co', role: 'Owner', city: 'Pune', gstin: '', leads: '3,000+', problem: 'No-shows' };
+  const r1 = await (await rawPost('/api/company-details', Object.assign({ details_code: booked.detailsCode }, co))).json();
+  assert.ok(r1.eventId);
+  await lafter._idle();
+  metaCalls.length = 0;
+  const r2 = await (await rawPost('/api/company-details', Object.assign({ details_code: booked.detailsCode }, co, { company: 'Changed Co' }))).json();
+  assert.deepStrictEqual([r2.ok, r2.already, r2.eventId], [true, true, undefined]);
+  const payments = require(path.join(tmp, 'lib', 'payments.js'));
+  const code = await payments.payCodeFor(b.lead_event_id);
+  const r3 = await (await rawPost('/api/company-details', Object.assign({ pay_code: code }, co, { company: 'Changed Again' }))).json();
+  assert.strictEqual(r3.already, true);
+  await lafter._idle();
+  assert.strictEqual((await store.get('pay:' + b.lead_event_id)).company.company, 'First Co');
+  assert.strictEqual(metaCalls.filter(m => m.event.event_name === 'CompanyFormDone').length, 0);
+});
+
+test('Fee flow 06 (5 Dec) point 6: a store failure before the order and the IP limit (429) both alert Shubhang; the IP one at most once in 10 minutes', async () => {
+  reset();
+  const b = step1({ email: 'storedown@example.com', name: 'Store Down', whatsapp_number: '9822233306' });
+  const realGet = store.get;
+  store.get = async (k) => { if (String(k).startsWith('pay:')) throw new Error('upstash down'); return realGet.call(store, k); };
+  let r;
+  try { r = await payOrder(b); } finally { store.get = realGet; }
+  assert.strictEqual(r.status, 503);
+  await lafter._idle();
+  const a = sent.find(e => e.subject === 'A payment could not start');
+  assert.ok(a && a.text.includes('upstash down') && a.text.includes('Email: storedown@example.com') && a.text.includes('Name: Store Down'));
+  reset();
+  let last;
+  for (let i = 0; i < 23; i++) last = await payOrder(step1({ email: `ipl${i}@example.com`, whatsapp_number: '98223' + String(10000 + i) }));
+  assert.strictEqual(last.status, 429);
+  await lafter._idle();
+  const ipAlerts = sent.filter(e => e.subject === 'Payments refused: too many tries from one place');
+  assert.strictEqual(ipAlerts.length, 1, 'three refusals, one alert');
+  assert.ok(ipAlerts[0].text.includes('Email: ipl20@example.com'));
+});
+
+test('Fee flow 06 (5 Dec) point 7: .env.example lists payment.authorized among the Razorpay webhook events', () => {
+  const env = fs.readFileSync(path.join(__dirname, '..', '.env.example'), 'utf8');
+  assert.match(env, /events: payment\.captured, payment\.authorized, payment\.failed, order\.paid, refund\.processed/);
+});
