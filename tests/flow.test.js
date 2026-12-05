@@ -2469,8 +2469,8 @@ test('Fee flow 15 unpaid: a bounced address stops the sequence (one bounce step,
 
   const unpaid = require(path.join(tmp, 'lib', 'unpaid.js'));
   const lateNight = Date.parse('2026-12-03T17:00:00Z'); // 10:30 pm IST
-  const due2 = new Date(unpaid.dueAt(2, lateNight)); // +8 h 15 min = 6:45 am IST -> 8:00 am IST
-  assert.strictEqual(due2.toISOString(), '2026-12-04T02:30:00.000Z');
+  const due2 = new Date(unpaid.dueAt(2, lateNight)); // +8 h 15 min = 6:45 am IST, but email 1 goes at 8 am: 4 h after it (5 Dec)
+  assert.strictEqual(due2.toISOString(), '2026-12-04T06:30:00.000Z');
   // Fee flow 12 (4 Dec night): email 1 is held too
   assert.strictEqual(new Date(unpaid.dueAt(1, lateNight)).toISOString(), '2026-12-04T02:30:00.000Z', 'email 1 at night waits until 8 am IST');
   const midday = Date.parse('2026-12-03T06:30:00Z'); // 12 noon IST
@@ -2687,4 +2687,47 @@ test('Fee flow 08 (5 Dec) point 1: the browser keeps "Lead owed at payment" with
   assert.ok(paid.indexOf("trackPay('Purchase'") < paid.indexOf("trackPay('Lead'"), 'Purchase before Lead');
   assert.match(paid, /keep\.get\('sv_lead_owed'\) === id/);
   assert.match(paid, /keep\.del\('sv_lead_owed'\)/);
+});
+
+// ---------------------------------------------------------------------------
+// Fee flow 12 (Shubhang's review of 320bede, 5 Dec): two things the changes caused
+// ---------------------------------------------------------------------------
+test('Fee flow 12 (5 Dec) point 1: unpaid emails 1 and 2 never arrive together: at least 4 hours apart (a form at night, and a late email 1)', () => {
+  const unpaid = require(path.join(tmp, 'lib', 'unpaid.js'));
+  const H = 3600 * 1000;
+  const ist = (ms) => new Date(ms + 5.5 * H).toISOString().slice(0, 16).replace('T', ' ');
+  // every 15 minutes from 8:30 pm to midnight IST (the window Shubhang found: about 8:45 to 11:45 pm)
+  for (let m = 0; m <= 210; m += 15) {
+    const start = Date.parse('2026-12-03T15:00:00Z') + m * 60000; // 8:30 pm IST + m
+    const d1 = unpaid.dueAt(1, start), d2 = unpaid.dueAt(2, start);
+    assert.ok(d2 - d1 >= 4 * H, `form at ${ist(start)}: email 1 ${ist(d1)}, email 2 ${ist(d2)}`);
+  }
+  // 10:30 pm IST: email 1 at 8:00 am, email 2 at 12:00 noon
+  const late = Date.parse('2026-12-03T17:00:00Z');
+  assert.deepStrictEqual([ist(unpaid.dueAt(1, late)), ist(unpaid.dueAt(2, late))], ['2026-12-04 08:00', '2026-12-04 12:00']);
+  // email 1 went late (Gmail retried): email 2 still waits 4 h after it really went
+  const noon = Date.parse('2026-12-03T06:30:00Z');
+  const sentLate = noon + 4.5 * H; // 4:30 pm IST -> email 2 at 8:30 pm, not 8:15 pm
+  assert.strictEqual(unpaid.dueAt(2, noon, sentLate), sentLate + 4 * H);
+  // in the day nothing changes: +8 h 15 min
+  assert.strictEqual(unpaid.dueAt(2, noon), noon + (8 * 60 + 15) * 60000);
+});
+
+test('Fee flow 12 (5 Dec) point 2: Cal.com gives no answer -> the "booked" mark stops "you haven\'t paid" emails; when Cal.com answers "no call", the old mark doesn\'t', async () => {
+  const unpaid = require(path.join(tmp, 'lib', 'unpaid.js'));
+  reset();
+  await store.set('booked:down12@example.com', { at: Date.now() }, { ttl: 600 });
+  const rec = { leadEventId: crypto.randomUUID(), lead: { name: 'Down Cal', email: 'down12@example.com', phone: '9811100412' }, sent: {} };
+  calUpcomingDown = true;
+  assert.strictEqual(await unpaid.stopReason(rec), 'booked', 'Cal.com down: the mark is used');
+  calUpcomingDown = false;
+  phoneSearchDown = true; // only the phone search failed: still no full answer
+  assert.strictEqual(await unpaid.stopReason(rec), 'booked');
+  phoneSearchDown = false;
+  assert.strictEqual(await unpaid.stopReason(rec), null, 'Cal.com answered "no upcoming call": the old mark doesn\'t stop it');
+  // Cal.com down and no mark: emails go on
+  await store.del('booked:down12@example.com');
+  calUpcomingDown = true;
+  assert.strictEqual(await unpaid.stopReason(rec), null);
+  calUpcomingDown = false;
 });
