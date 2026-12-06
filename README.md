@@ -37,8 +37,8 @@ credit note.
   - Step 3: company details (required to finish: it can't be closed; if the save fails twice they go on to `/thank-you`,
     whose top box asks again, and the details emails remind them), then `/thank-you`
 - **Emails (Shubhang's words, in `lib/emails.js`)**: booking email (with "We’ve received your ₹299 + GST application fee"
-  and "not a free consultation"), unpaid follow-up #1–#4 (`NUDGES_ENABLED`), paid-but-no-time #1–#2 (the second as a
-  reply), the GST invoice email (sent by Odoo with the PDF)
+  and "not a free consultation"), unpaid follow-up #1–#4 (`NUDGES_ENABLED`), paid-but-no-time #1–#2 (two separate
+  emails, the second is not a reply), the GST invoice email (sent by Odoo with the PDF)
 - **Reschedule limit (Fee flow 13)**: 2 moves per paid booking, the lead's moves only (a move Shubhang makes himself in
   Cal.com, rescheduledBy = the host, isn't counted). Each counted move takes a numbered slot on our server at once, so
   two quick moves can't both pass; our picker refuses the third; a move through Cal.com's own link past the limit alerts
@@ -125,7 +125,10 @@ app often returns as a reloaded or new tab), and asks /api/pay/status on load, o
 pageshow, focus) and whenever the pop-up opens: paid -> step 2 (booked -> /thank-you); a payment still going on ->
 "Confirming your payment". Closing Razorpay's window never says "no money was taken" until Razorpay shows no payment
 or only a failed one on the order (status `attempt`: none / failed / pending); before checkout opens again the order
-is always checked with Razorpay. No bot check before payment. "Pick your time" emails at 5 minutes and 24 hours.
+is always checked with Razorpay. /api/pay/order has no bot check (a fast real person is never refused a payment);
+/api/lead still has one (Fee flow 05 point 11): a filled trap field or a form sent in under 3 seconds marks the lead
+"possible bot" (it is still saved, but gets no server Meta Lead until they pay and no unpaid follow-up emails).
+"Pick your time" emails at 5 minutes and 24 hours (two separate emails).
 Rule for all payment work (Shubhang, 4 Dec night): never miss a payer. A payment is refused only for "already paid"
 (this person's recorded unused payment) or "already booked" (an upcoming call); in every other doubt they can pay (a
 second payment elsewhere just raises "They may have paid twice"). "Checking your payment…" shows "We're still
@@ -134,7 +137,8 @@ background (a payment that lands goes to step 2). A refunded visit gets a new or
 first, then says "We've just emailed you…" (or "Check your email…" when the hourly cap skipped it), with "Didn't get
 the email? WhatsApp us"; a different typed email alerts Shubhang with both emails and the link. The email check warns
 once and never blocks. /api/lead keeps every lead (a trap or a very fast form is marked "possible bot" in Odoo, with
-no Meta Lead and no unpaid follow-up). Every payment that can't start (Razorpay refuses the order, keys not
+no Meta Lead and no unpaid follow-up; more than 20 forms from one address in 10 minutes are still saved, with no unpaid
+follow-up and one alert to Shubhang). Every payment that can't start (Razorpay refuses the order, keys not
 set, the store fails) alerts Shubhang per person. "Try again" on the visit's own order doesn't count toward the IP limit
 (20 orders in 10 minutes), and a request without an IP isn't limited by IP. A payer Shubhang books by hand in Cal.com
 (same email or number) has their unused payment used for that booking. A no-show (Odoo Lost reason "No-show") is matched
