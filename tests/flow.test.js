@@ -3384,3 +3384,38 @@ test('Fee flow 05 (6 Dec): host cancel: (b) Cal.com names nobody or a different 
   assert.strictEqual(await payments.checkCancel(h.b.lead_event_id, uh, 'down05@example.com'), 'reentitled');
   assert.ok(sent.some(e => e.subject === 'Who cancelled a paid call can’t be told' && /didn’t answer for an hour/.test(e.text)));
 });
+
+test('Fee flow 07 (6 Dec): every order is checked with Razorpay 15 minutes later: paid with no webhook and the tab closed -> counted, Purchase + "Pick your time", Shubhang told; nothing twice; pending -> once more', async () => {
+  reset();
+  const payments = require(path.join(tmp, 'lib', 'payments.js'));
+  const keepNudges = process.env.NUDGES_ENABLED;
+  process.env.NUDGES_ENABLED = '0';
+  try {
+    const b = step1({ email: 'nohook7@example.com', whatsapp_number: '9822233360' });
+    published.length = 0;
+    const o = await payOrder(b);
+    await lafter._idle();
+    const job = (await jobsOf('pay-ordercheck'))[0];
+    assert.ok(job && job.payload.orderId === o.body.checkout.orderId, 'queued with the order');
+    assert.ok(Math.abs(job.runAt - (Date.now() + 15 * 60000)) < 60000, 'about 15 minutes later');
+    capture(o.body.checkout.orderId); // paid; the page and the webhook never report it
+    metaCalls.length = 0;
+    assert.strictEqual(await payments.checkOrder(b.lead_event_id, job.payload.orderId, 1), 'paid:counted');
+    await lafter._idle();
+    assert.strictEqual((await store.get('pay:' + b.lead_event_id)).status, 'paid');
+    assert.strictEqual(metaCalls.filter(m => m.event.event_name === 'Purchase').length, 1);
+    assert.ok(sent.some(e => e.subject === 'A payment was found by the 15-minute check' && /nohook7@example\.com/.test(e.text)));
+    assert.ok((await jobsOf('pay-recovery')).length >= 1, 'the "Pick your time" email is queued');
+    assert.strictEqual(await payments.checkOrder(b.lead_event_id, job.payload.orderId, 1), 'ok:paid', 'nothing twice');
+    // a payment still going on (a UPI app): asked once more
+    const c = step1({ email: 'pend7@example.com', whatsapp_number: '9822233361' });
+    const oc = await payOrder(c);
+    capture(oc.body.checkout.orderId, { status: 'authorized' });
+    assert.strictEqual(await payments.checkOrder(c.lead_event_id, oc.body.checkout.orderId, 1), 'later:pending');
+    assert.strictEqual(await payments.checkOrder(c.lead_event_id, oc.body.checkout.orderId, 2), 'ok:pending');
+    // nothing paid: nothing happens
+    const d = step1({ email: 'none7@example.com', whatsapp_number: '9822233362' });
+    const od = await payOrder(d);
+    assert.strictEqual(await payments.checkOrder(d.lead_event_id, od.body.checkout.orderId, 1), 'ok:none');
+  } finally { if (keepNudges === undefined) delete process.env.NUDGES_ENABLED; else process.env.NUDGES_ENABLED = keepNudges; }
+});

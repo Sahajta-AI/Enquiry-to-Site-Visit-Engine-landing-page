@@ -608,6 +608,39 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     await q.close();
   }
 
+  // P. Fee flow 07 (Shubhang, 6 Dec): pay, close the tab, the Razorpay webhook never comes, NUDGES_ENABLED off (and once
+  // with a "possible bot" visit): the payment is still counted, Purchase and "Pick your time" go, and Shubhang is told
+  {
+    const S = 'P paid, tab closed, no webhook';
+    await get('/__fake/nudges?on=0');
+    const journeys = [['p1.qa@skyline.in', '9876500081', false], ['p2.qa@skyline.in', '9876500082', true]];
+    for (const [email, phone, fast] of journeys) {
+      const p = await newPage(390, 844);
+      await p.go('/');
+      if (fast) {
+        // a "possible bot": the form sent in under 3 seconds (no unpaid follow-up for it)
+        await p.ev(`document.querySelector('.js-open-modal').click()`); await sleep(500);
+        await p.ev(`(function(){const s=(id,v)=>{const e=document.getElementById(id);e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}))};s('field-name','Pat Bot');s('field-email',${JSON.stringify(email)});s('field-whatsapp',${JSON.stringify(phone)});document.getElementById('field-consent').click();})()`);
+      } else {
+        await fillStep1(p, email, phone, 'Pat Paid');
+      }
+      await pay(p, 'silent'); // paid in Razorpay; the page never hears back
+      await p.waitFor(`!!window.__lastPay`, 8000);
+      await p.close(); // the tab is closed: no status check, no verify
+      const who = fast ? 'possible bot' : 'normal visit';
+      const before = await get('/__fake/state');
+      const purchases = (st) => st.meta.filter(m => m.name === 'Purchase').length;
+      const told = (st) => st.mail.filter(m => m.subject === 'A payment was found by the 15-minute check').length;
+      const pickMail = (st) => st.mail.filter(m => String(m.to).includes(email) && /pick a time/i.test(m.subject)).length;
+      await get('/__fake/tick'); // the 15-minute check (and what it queues) runs
+      const st = await get('/__fake/state');
+      check(S, `${who}: the payment is counted and Purchase sent once`, purchases(st) === purchases(before) + 1, [purchases(before), purchases(st)]);
+      check(S, `${who}: the "Pick your time" email went`, pickMail(st) === 1, st.mail.filter(m => String(m.to).includes(email)).map(m => m.subject));
+      check(S, `${who}: Shubhang is told`, told(st) === told(before) + 1, st.mail.map(m => m.subject).slice(-6));
+    }
+    await get('/__fake/nudges?on=1');
+  }
+
   const failed = results.filter(r => !r.ok);
   fs.writeFileSync(`${OUT}/results.json`, JSON.stringify(results, null, 1));
   console.log(`\n${results.length - failed.length}/${results.length} checks passed`);

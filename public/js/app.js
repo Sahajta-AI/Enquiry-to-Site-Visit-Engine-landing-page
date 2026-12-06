@@ -1758,7 +1758,13 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     if (/^[A-Za-z0-9_-]{16,64}$/.test(bk.detailsCode || '')) {
       api('/api/details/resume', { code: bk.detailsCode }, 8000).then(({ res, data }) => {
-        if (res && (!data || !data.ok || data.active === false)) clear(); // cancelled or over: a new visit
+        if (res && (!data || !data.ok || data.active === false)) {
+          clear(); // cancelled or over: a new visit
+          // Fee flow 05 (6 Dec): the payment check skipped while this tab still thought it was booked: run it now (a
+          // host cancel being checked shows its message; a freed payment goes to "pick a time")
+          lastPaymentCheck = 0;
+          checkPayment();
+        }
       });
     }
   })();

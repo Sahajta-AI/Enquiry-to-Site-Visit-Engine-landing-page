@@ -89,6 +89,7 @@ app.get('/__fake/pay', (req, res) => {
 });
 app.get('/__fake/capture', (req, res) => { Object.values(S.payments).filter(p => p.order_id === req.query.order).forEach(p => { p.status = 'captured'; }); res.json({ ok: true }); });
 app.get('/__fake/take', (req, res) => { S.taken.add(new Date(req.query.start).toISOString()); res.json({ ok: true }); });
+app.get('/__fake/nudges', (req, res) => { process.env.NUDGES_ENABLED = req.query.on === '1' ? '1' : '0'; res.json({ ok: true }); });
 app.get('/__fake/caldown', (req, res) => { if (req.query.on === '1') S.calDown.add(req.query.uid); else S.calDown.delete(req.query.uid); res.json({ ok: true }); });
 app.get('/__fake/calwho', (req, res) => { S.who[req.query.uid] = String(req.query.cancelled || ''); res.json({ ok: true }); });
 app.get('/__fake/notimes', (req, res) => { S.noTimes = req.query.on === '1'; res.json({ ok: true }); });
