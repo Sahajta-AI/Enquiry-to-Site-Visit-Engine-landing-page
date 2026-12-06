@@ -2465,3 +2465,32 @@ test('Fee flow 11 (6 Dec): Odoo is slow: "Register payment" and "Send" finish af
     assert.ok(sent.some(e => e.subject === 'A GST invoice email needs a check'));
   } finally { inv._setActionTimeoutMs(30000); lateOnce = []; lateMs = 150; delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }
 });
+
+test('Fee flow 17 (6 Dec): a held invoice leaves the daily list after 5 checks with one last alert; the credit-note lock lasts 10 minutes', async () => {
+  v2on();
+  const inv = require(path.join(tmp, 'lib', 'odooinvoice.js'));
+  process.env.RAZORPAY_KEY_ID = 'rzp_live_x'; process.env.VERCEL_ENV = 'production';
+  try {
+    const id = crypto.randomUUID();
+    await seedLive(id, 'pay_HOLD5', { paidAt: Date.now() - 3 * 3600 * 1000, email: 'hold5@example.in' });
+    await inv.listPending(id, await store.get('pay:' + id));
+    moveTotal = 300; // the total is wrong: held every day
+    for (let day = 1; day <= 4; day++) {
+      const r = await inv.sweep();
+      assert.strictEqual(r.held, 1, 'day ' + day);
+    }
+    const last = await inv.sweep();
+    assert.strictEqual(last.stopped, 1, 'day 5: stopped');
+    assert.ok(sent.some(e => e.subject === 'A GST invoice is still not done: daily checks stopped'));
+    assert.strictEqual((await inv.sweep()).checked, 0, 'off the list');
+    moveTotal = 352.82;
+    // the credit-note lock: 10 minutes, so a killed run never blocks it for good
+    const realSet = store.set;
+    let ttl = null;
+    store.set = async (k, v, o) => { if (String(k).startsWith('credit:')) ttl = o && o.ttl; return realSet.call(store, k, v, o); };
+    const id2 = crypto.randomUUID();
+    await seedLive(id2, 'pay_LOCK6', { status: 'refunded', refundId: 'rfnd_L6', refundPaise: 35282, email: 'lock6@example.in' });
+    try { await inv.creditNote(id2); } finally { store.set = realSet; }
+    assert.strictEqual(ttl, 600);
+  } finally { moveTotal = 352.82; delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }
+});

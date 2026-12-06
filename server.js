@@ -291,6 +291,12 @@ app.post('/api/reschedule', async (req, res) => {
       await lpayments.unsureMove(allowed).catch(() => {});
       throw err;
     }
+    // Fee flow 17 (6 Dec): a Cal.com 5xx is no answer, not a refusal (it may have moved it): like a timeout
+    if (!out.ok && out.status >= 500) {
+      await lpayments.unsureMove(allowed).catch(() => {});
+      console.warn('⚠️ [/api/reschedule]: Cal.com answered', out.status, '(treated like no answer)');
+      return res.status(502).json({ ok: false, code: 'failed' });
+    }
     if (!out.ok) {
       await lpayments.releaseMove(allowed);
       // "Taken" only when the time really is no longer open; any other refusal gets the Cal.com link
@@ -301,6 +307,7 @@ app.post('/api/reschedule', async (req, res) => {
     }
     // Cal.com gave no new uid: look the new booking up (the old uid now points at a cancelled booking)
     const newUid = out.uid || await lcal.findMovedUid(uid, start.getTime()).catch(() => '');
+    await lpayments.recordOurMove(allowed, newUid, out.start).catch(err => console.warn('⚠️ [/api/reschedule record]:', logsafe.safe(err.message)));
     res.json({ ok: true, uid: newUid || null, start: out.start });
   } catch (err) {
     console.error('❌ [/api/reschedule]:', logsafe.safe(err.message));
@@ -365,17 +372,13 @@ app.get('/api/cron/odoo-signals', async (req, res) => {
 // "Odoo 12", daily at 8 am IST (vercel.json): every Warm-Chain lead keeps a next step. Does nothing while ODOO_V2 is off.
 app.get('/api/cron/odoo-daily', async (req, res) => {
   if (!lscheduler.verifyCron(req)) return res.status(401).json({ ok: false });
-  try {
-    const out = await lodoosignals.dailySafetyNet({ tests: false });
-    // Fee flow 06: missed calls marked "No-show" in Odoo can book once more with their payment
-    const noShows = await lpayments.checkNoShows().catch(err => { console.error('⚠️ [No-show check]:', logsafe.safe(err.message)); return 'failed'; });
-    // Fee flow 11 (6 Dec, point 2): paid records still without a GST invoice are issued now (alerts on any hold or failure)
-    const invoices = await require('./lib/odooinvoice').sweep().catch(err => { console.error('⚠️ [Invoice check]:', logsafe.safe(err.message)); return 'failed'; });
-    return res.status(200).json({ ok: out.ok, result: out.result, noShows, invoices });
-  } catch (err) {
-    console.error('❌ [/api/cron/odoo-daily]:', logsafe.safe(err.message));
-    return res.status(500).json({ ok: false });
-  }
+  // Fee flow 17 (6 Dec): each step has its own try, so one that throws never skips the others (the invoice check first)
+  const invoices = await require('./lib/odooinvoice').sweep().catch(err => { console.error('⚠️ [Invoice check]:', logsafe.safe(err.message)); return 'failed'; });
+  // Fee flow 06: missed calls marked "No-show" in Odoo can book once more with their payment
+  const noShows = await lpayments.checkNoShows().catch(err => { console.error('⚠️ [No-show check]:', logsafe.safe(err.message)); return 'failed'; });
+  let out = { ok: false, result: 'failed' };
+  try { out = await lodoosignals.dailySafetyNet({ tests: false }); } catch (err) { console.error('❌ [/api/cron/odoo-daily]:', logsafe.safe(err.message)); }
+  return res.status(200).json({ ok: out.ok, result: out.result, noShows, invoices });
 });
 
 // Used only if the scheduler is switched to Vercel Cron (SCHEDULER=cron): runs whatever is due
@@ -627,7 +630,9 @@ app.post('/api/pay/resume', async (req, res) => {
     if (!r || r.error) return res.json({ ok: false, reason: (r && r.error) || 'invalid' });
     res.json(Object.assign({ ok: true, firstName: r.firstName }, r.step ? { step: r.step, detailsCode: r.detailsCode } : {}));
   } catch (err) {
-    res.json({ ok: false });
+    // Fee flow 17 (6 Dec): our own error is never "this link has expired": the page says try again (the link is kept)
+    console.error('⚠️ [/api/pay/resume]:', logsafe.safe(err.message));
+    res.status(503).json({ ok: false, reason: 'error' });
   }
 });
 
@@ -639,7 +644,8 @@ app.post('/api/details/resume', async (req, res) => {
     // Point 10 (6 Dec): the slot and the reschedule link only while the call is on; point 4: otherwise why (state)
     res.json(r ? Object.assign({ ok: true, firstName: r.firstName, done: r.done, active: r.active, state: r.state }, r.active ? (r.slot || {}) : {}) : { ok: false, state: 'invalid' });
   } catch (err) {
-    res.json({ ok: false });
+    console.error('⚠️ [/api/details/resume]:', logsafe.safe(err.message));
+    res.status(503).json({ ok: false, state: 'error' }); // Fee flow 17: "try again", never "expired"
   }
 });
 

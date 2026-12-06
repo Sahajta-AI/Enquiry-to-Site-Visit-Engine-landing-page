@@ -678,10 +678,11 @@
   try { detailsCode = sessionStorage.getItem('sv_details') || ''; sessionStorage.removeItem('sv_details'); } catch (e) {}
   if (/^[A-Za-z0-9_-]{16,64}$/.test(detailsCode)) {
     fetch('/api/details/resume', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: detailsCode }) })
-      .then(function (r) { return r.json(); })
+      .then(function (r) { return r.json().catch(function () { return { ok: false, state: r.status >= 500 ? 'error' : 'invalid' }; }); })
       .then(function (d) {
         // Point 4 (6 Dec): a link for a cancelled or past call (or one that isn't valid) says why, in one line.
         // Point 10: the server sends the slot only while the call is on
+        if (d && d.state === 'error') { try { sessionStorage.setItem('sv_details', detailsCode); } catch (e) {} } // a reload tries again
         if (!d || !d.ok || !d.active || !d.slotDate) { finalNote((d && d.state) || 'invalid'); return; }
         var kept = readBooking();
         var b = (kept && kept.detailsCode === detailsCode) ? kept : {
@@ -705,6 +706,7 @@
       cancelled: 'This link no longer works because your call was cancelled.',
       past: 'This link no longer works because your call has already taken place.',
       refunded: 'This link no longer works because the payment was refunded.',
+      error: 'We couldn’t open your link just now. Please try again in a minute.',
       'cancel-pending': 'Your call was cancelled, and we’re checking it now. If we cancelled it, you won’t pay again: please come back in a few minutes to pick a new time.',
       offline: 'We couldn’t open this link. Please check your connection and open it again.'
     }[state] || 'This link has expired or isn’t valid.';

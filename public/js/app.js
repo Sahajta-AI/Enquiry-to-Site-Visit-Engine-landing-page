@@ -1546,6 +1546,7 @@ document.addEventListener('DOMContentLoaded', () => {
     cancelled: 'This link no longer works because your call was cancelled.',
     past: 'This link no longer works because your call has already taken place.',
     refunded: 'This link no longer works because the payment was refunded.',
+    error: 'We couldn’t open your link just now. Please try again in a minute.',
     'cancel-pending': 'Your call was cancelled, and we’re checking it now. If we cancelled it, you won’t pay again: please come back in a few minutes to pick a new time.',
     invalid: 'This link has expired or isn’t valid.'
   };
@@ -1580,7 +1581,8 @@ document.addEventListener('DOMContentLoaded', () => {
     track.event('FollowUpSlotClick');
     const { res, data } = await api('/api/pay/resume', { code }, 8000);
     if (!res) return false;
-    if (!data || !data.ok) { ss.del('sv_paycode'); showLinkNotice((data && data.reason) || 'invalid'); return false; }
+    // Fee flow 17 (6 Dec): our server's error says "try again" and keeps the link (a reload retries it)
+    if (!data || !data.ok) { const why = (data && data.reason) || (res.status >= 500 ? 'error' : 'invalid'); if (why !== 'error') ss.del('sv_paycode'); showLinkNotice(why); return false; }
     resume = { payCode: code, firstName: String(data.firstName || '') };
     wizardState.paid = true;
     showResumeParts(true);

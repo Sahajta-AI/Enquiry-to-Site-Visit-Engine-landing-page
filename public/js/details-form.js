@@ -118,9 +118,21 @@
           btn.textContent = 'Finish booking';
           errorBox.hidden = false;
           if (failures >= 2) {
-            // Never trap them (5 Dec): Shubhang gets the answers. Point 8 (6 Dec): the form and the answers stay, with a message
-            if (failures === 2) fetch('/api/step3-failed', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ details_code: opts.code, answers: a }) }).catch(function () {});
-            errorBox.textContent = 'We still couldn’t save this. We’ve sent your answers to our team, so nothing is lost. You can try again.';
+            // Never trap them (5 Dec): Shubhang gets the answers. Point 8 (6 Dec): the form and the answers stay, with a message.
+            // Fee flow 17 (6 Dec): "sent to our team" only when that send really worked
+            var noted = 'We still couldn’t save this. We’ve sent your answers to our team, so nothing is lost. You can try again.';
+            var notNoted = 'We still couldn’t save this. Please try again in a minute, or WhatsApp us your answers.';
+            errorBox.textContent = 'We still couldn’t save this. One moment…';
+            var c2 = window.AbortController ? new AbortController() : null;
+            var t2 = c2 ? setTimeout(function () { c2.abort(); }, 10000) : 0;
+            fetch('/api/step3-failed', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ details_code: opts.code, answers: a }), signal: c2 ? c2.signal : undefined })
+              .then(function (r) { return r.json().catch(function () { return null; }); })
+              .catch(function () { return null; })
+              .then(function (d) {
+                clearTimeout(t2);
+                var ok = !!(d && d.ok && ['alerted', 'recent', 'done'].indexOf(d.result) >= 0);
+                errorBox.textContent = ok ? noted : notNoted;
+              });
             if (opts.onGiveUp) opts.onGiveUp();
             return;
           }

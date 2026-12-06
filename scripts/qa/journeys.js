@@ -49,7 +49,7 @@ async function newPage(W, H, ua, sameAs) {
   await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 1, mobile: W < 600 });
   if (ua) await send('Emulation.setUserAgentOverride', { userAgent: ua });
   await send('Fetch.enable', { patterns: [{ urlPattern: 'https://checkout.razorpay.com/*' }, { urlPattern: 'https://connect.facebook.net/*' }] });
-  const ev = async (expr) => { const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }); return r.result.result ? r.result.result.value : undefined; };
+  const ev = async (expr) => { const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }); return r && r.result && r.result.result ? r.result.result.value : undefined; }; // a page mid-navigation answers with an error
   const waitFor = async (expr, ms) => { const end = Date.now() + (ms || 8000); while (Date.now() < end) { if (await ev(expr)) return true; await sleep(200); } return false; };
   const go = async (path) => { await send('Page.navigate', { url: BASE + path }); await sleep(2200); };
   const shot = async (name) => { const r = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(`${OUT}/${name}.png`, Buffer.from(r.result.data, 'base64')); };
@@ -664,6 +664,29 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     check(S, 'Shubhang is told', !!al, st.mail.map(m => m.subject).slice(-5));
     check(S, 'no page errors', !p.errors.length, p.errors);
     await get('/__fake/leadlimit?on=0');
+    await p.close();
+  }
+
+  // R. Fee flow 17 (Shubhang, 4 Dec): the browser's Back from step 2 and from step 3, then back to the site
+  {
+    const S = 'R Back from step 2 and step 3';
+    const p = await newPage(390, 844);
+    await p.go('/'); await fillStep1(p, 'back.qa@skyline.in', '9876500095');
+    await pay(p, 'ok');
+    await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000);
+    const orders = (await get('/__fake/state')).orders;
+    await p.ev(`history.back(); true`); await sleep(1500);
+    await p.ev(`history.forward(); true`); await sleep(2500);
+    await p.ev(`document.querySelector('.js-open-modal').click(); true`); await sleep(1200);
+    check(S, 'Back from step 2, then back on the site: step 2 again, never Pay', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 8000) && (await get('/__fake/state')).orders === orders, await step(p));
+    await bookFirst(p);
+    await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000);
+    await p.ev(`history.back(); true`); await sleep(1500);
+    await p.ev(`history.forward(); true`); await sleep(2500);
+    await p.ev(`(document.querySelector('.js-open-modal')||{click(){}}).click(); true`); await sleep(1500);
+    check(S, 'Back from step 3, then back on the site: the thank-you page with the details form (one home after booking)', await p.waitFor(`location.pathname==='/thank-you' && !document.getElementById('ty-final').hidden`, 10000), await p.ev('location.href'));
+    check(S, 'one booking, no second payment', (await get('/__fake/state')).bookings.filter(b => b.email === 'back.qa@skyline.in').length === 1 && (await get('/__fake/state')).orders === orders);
+    check(S, 'no page errors', !p.errors.length, p.errors);
     await p.close();
   }
 

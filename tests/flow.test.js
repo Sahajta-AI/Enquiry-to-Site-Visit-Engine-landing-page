@@ -3136,8 +3136,8 @@ test('Fee flow 12 (6 Dec) points 2 + 4: details emails are per booking: a move q
   await lafter._idle();
   jobs = await jobsOf('details-email');
   const moved = jobs.filter(j => j.payload.uid === 'bk-moved-12');
-  assert.deepStrictEqual(moved.map(j => j.payload.n), [2], 'the reminder for the new booking');
-  assert.ok(Math.abs(moved[0].runAt - (Date.parse(newStart) - 24 * 3600000)) < 12 * 3600000, 'about 24 h before the new time (held to the morning if at night)');
+  assert.deepStrictEqual(moved.map(j => j.payload.n).sort(), [1, 2], 'email 1 had not gone yet (Fee flow 17): both, for the new booking');
+  assert.ok(Math.abs(moved.find(j => j.payload.n === 2).runAt - (Date.parse(newStart) - 24 * 3600000)) < 12 * 3600000, 'about 24 h before the new time (held to the morning if at night)');
   // a job for the old booking does nothing now
   assert.strictEqual(await payments.runDetailsEmail(b.lead_event_id, 2, uid1), 'skipped:other-booking');
   // the moved booking's reminder sends; a second delivery doesn't
@@ -3434,4 +3434,87 @@ test('Fee flow 07 (6 Dec): every order is checked with Razorpay 15 minutes later
     const od = await payOrder(d);
     assert.strictEqual(await payments.checkOrder(d.lead_event_id, od.body.checkout.orderId, 1), 'ok:none');
   } finally { if (keepNudges === undefined) delete process.env.NUDGES_ENABLED; else process.env.NUDGES_ENABLED = keepNudges; }
+});
+
+// ---------------------------------------------------------------------------
+// Fee flow 17 (Shubhang's low-priority list, 6 Dec)
+// ---------------------------------------------------------------------------
+test('Fee flow 17 (6 Dec): a store timeout right after paidonce never skips the work after paying: a later look reruns it once', async () => {
+  reset();
+  const payments = require(path.join(tmp, 'lib', 'payments.js'));
+  const b = step1({ email: 'ap17@example.com', whatsapp_number: '9822233370' });
+  const o = await payOrder(b);
+  const p = capture(o.body.checkout.orderId);
+  // the winner's claim is saved, but its run died before any work (no afterpaid mark, no Purchase)
+  await store.set('paidonce:' + p.id, { id: b.lead_event_id, via: 'verify', at: Date.now() - 5 * 60000 }, { ttl: 3600 });
+  await store.update('pay:' + b.lead_event_id, { status: 'paid', paymentId: p.id, paidAt: Date.now() - 5 * 60000 });
+  metaCalls.length = 0;
+  assert.strictEqual(await payments.checkOrder(b.lead_event_id, o.body.checkout.orderId, 1), 'ok:paid');
+  await lafter._idle();
+  assert.strictEqual(metaCalls.filter(m => m.event.event_name === 'Purchase').length, 1, 'Purchase went');
+  assert.ok(await store.get('afterpaid:' + p.id), 'marked done');
+  assert.strictEqual(await payments.checkOrder(b.lead_event_id, o.body.checkout.orderId, 1), 'ok:paid');
+  await lafter._idle();
+  assert.strictEqual(metaCalls.filter(m => m.event.event_name === 'Purchase').length, 1, 'not twice');
+});
+
+test('Fee flow 17 (6 Dec): our own move saves the new booking at once (a missed webhook never shows "past"); a Cal.com 5xx on a move is like a timeout; 2 moves by an unnamed mover alert Shubhang; move-check never stops silently', async () => {
+  reset();
+  const payments = require(path.join(tmp, 'lib', 'payments.js'));
+  const { b, md } = await bookedVisit('mv17@example.com', '9822233371');
+  const day = new Date(Date.now() + 2 * 86400000 + 5.5 * 3600000).toISOString().slice(0, 10);
+  const go = async (uid) => { const r = await post('/api/reschedule', { uid, slotDate: day, slotTime: '11:30 AM', timezone: 'Asia/Kolkata' }); return { status: r.status, d: await r.json() }; };
+  const soon = new Date(Date.now() + 86400000).toISOString();
+  const uid0 = (await store.get('pay:' + b.lead_event_id)).booking.uid;
+  calStart[uid0] = soon; calMeta[uid0] = md;
+  const r = await go(uid0);
+  assert.strictEqual(r.status, 200);
+  const rec = await store.get('pay:' + b.lead_event_id);
+  assert.deepStrictEqual([rec.booking.uid, rec.booking.start, rec.booking.rescheduleUrl], [r.d.uid, r.d.start, 'https://cal.com/reschedule/' + r.d.uid], 'saved before any webhook');
+  assert.strictEqual(payments.bookingState(rec), 'active', 'never "past"');
+  // unnamed mover twice -> one alert
+  await sendWebhook(movedHook('bk-un1', r.d.uid, 'mv17@example.com', md));
+  assert.ok(!sent.some(e => e.subject === 'A call was moved again by someone Cal.com doesn’t name'));
+  await sendWebhook(movedHook('bk-un2', 'bk-un1', 'mv17@example.com', md));
+  assert.ok(sent.some(e => e.subject === 'A call was moved again by someone Cal.com doesn’t name'));
+  // move-check: Cal.com down for an hour -> alert, not silence
+  calDown.add('bk-gone');
+  for (let i = 0; i < 5; i++) assert.strictEqual(await payments.checkMove(b.lead_event_id, 1, 'bk-gone'), 'later:cal-no-answer');
+  assert.strictEqual(await payments.checkMove(b.lead_event_id, 1, 'bk-gone'), 'gave-up:alerted');
+  assert.ok(sent.some(e => e.subject === 'A move couldn’t be confirmed'));
+});
+
+test('Fee flow 17 (6 Dec): a server error on a link lookup says "try again" (503 error), never "expired"', async () => {
+  reset();
+  const payments = require(path.join(tmp, 'lib', 'payments.js'));
+  const real = payments.lookupPayCode;
+  payments.lookupPayCode = async () => { throw new Error('store down'); };
+  const realD = payments.lookupDetailsCode;
+  payments.lookupDetailsCode = async () => { throw new Error('store down'); };
+  try {
+    const r = await rawPost('/api/pay/resume', { code: 'A'.repeat(22) });
+    assert.deepStrictEqual([r.status, await r.json()], [503, { ok: false, reason: 'error' }]);
+    const d = await rawPost('/api/details/resume', { code: 'A'.repeat(22) });
+    assert.deepStrictEqual([d.status, await d.json()], [503, { ok: false, state: 'error' }]);
+  } finally { payments.lookupPayCode = real; payments.lookupDetailsCode = realD; }
+});
+
+test('Fee flow 17 (6 Dec): the unpaid "Cal.com didn\'t answer" re-check is held to the morning and capped', async () => {
+  reset();
+  const unpaid = require(path.join(tmp, 'lib', 'unpaid.js'));
+  const a = lead({ email: 'cap17@example.com', whatsapp_number: '9811100417', _unpaid: true });
+  await post('/api/lead', a);
+  await lafter._idle();
+  await store.set('booked:cap17@example.com', { at: Date.now() }, { ttl: 3 * 86400 }); // outlives the test's fake clock
+  calUpcomingDown = true;
+  try {
+    published.length = 0;
+    await atTime('2026-12-06T17:00:00.000Z', () => unpaid.run(a.lead_event_id, 1)); // 10:30 pm IST
+    const j = (await jobsOf('unpaid'))[0];
+    assert.strictEqual(new Date(j.runAt).toISOString(), '2026-12-07T02:30:00.000Z', 'held to 8 am IST');
+    let last;
+    for (let i = 0; i < 12; i++) last = await unpaid.run(a.lead_event_id, 1);
+    assert.match(last, /^skipped:cal-no-answer/, 'capped');
+    assert.strictEqual(sent.filter(e => e.to === 'cap17@example.com').length, 0, 'never "you haven\'t paid" meanwhile');
+  } finally { calUpcomingDown = false; }
 });

@@ -175,15 +175,18 @@ Shubhang is alerted.
 
 Before `fee-flow` is merged to `main` (only after the row 17 QA passes, Shubhang says go and the new VSL is up):
 
-1. **Razorpay**: live `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` on Production only (previews keep the test keys);
-   the live webhook with `payment.captured`, `payment.failed`, `payment.authorized`, `order.paid`, `refund.processed`
-   and the live `RAZORPAY_WEBHOOK_SECRET`; payment capture automatic.
-2. **Cal.com**: point the test event's webhook back at Production; the live event stays hidden.
+1. **Razorpay**: live `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` on Production only (previews keep the test keys; a
+   `rzp_test_` key on Production is refused); a **live-mode** webhook to `https://warmchain.sahajta.com/api/razorpay-webhook`
+   with `payment.captured`, `payment.failed`, `payment.authorized`, `order.paid`, `refund.processed` and the live
+   `RAZORPAY_WEBHOOK_SECRET`; **auto-capture on in Live mode** (Settings → Payment capture). `APPLICATION_FEE_PAISE`
+   unset or `35282`.
+2. **Cal.com**: the Lead Conversion Clarity Call event **hidden** (no booking around the payment); the test event's
+   webhook pointed back at Production.
 3. **Odoo**: `ODOO_V2` on; one real ₹352.82 payment end to end with Shubhang (invoice → email → refund → credit
    note), checking `res.users` `context_get` and the send wizard fields on the real Odoo.
-4. **Emails**: `NUDGES_ENABLED=1`. `NUDGE_DAILY_LIMIT` can stay unset: the default is 200 a day (a bot guard only; ad
-   traffic stays well under it, and Gmail sends up to 2,000 a day). Raise it only if the "daily limit reached" alert
-   comes on a day with real traffic.
+4. **Emails**: `NUDGES_ENABLED=1` in Production. `NUDGE_DAILY_LIMIT` set for the expected ad traffic (Fee flow 12;
+   unset means 200 new unpaid sequences a day; Gmail sends up to 2,000 a day). Raise it if the "daily limit reached"
+   alert comes on a day with real traffic.
 5. **Tracking**: `NEW_TRACKING=on` once the updated policy pages are live.
 6. **Every Production variable set** in Vercel (Production scope), checked one by one:
    - `SITE_URL=https://warmchain.sahajta.com`
@@ -196,7 +199,15 @@ Before `fee-flow` is merged to `main` (only after the row 17 QA passes, Shubhang
    - Meta: `META_PIXEL_ID`, `META_CAPI_TOKEN` (and `META_GRAPH_VERSION` only to change the default); `META_TEST_EVENT_CODE`
      is used only by the test page's live check (real events never carry it)
    - Odoo: `ODOO_URL`, `ODOO_DB`, `ODOO_API_KEY`, `ODOO_V2`
-   - Alerts: `RESEND_API_KEY`, `ALERT_EMAIL_TO`; `TEST_EMAILS` for test bookings on the live site
+   - Alerts: `RESEND_API_KEY`, `ALERT_EMAIL` (where alerts go; default the Gmail sender), `ALERT_EMAIL_TO` (the backup
+     copy); `TEST_EMAILS` for test bookings on the live site
+   - The site: `WHATSAPP_NUMBER` (every WhatsApp button), `FROM_EMAIL` (the Resend backup alerts' sender), `CAL_BOOKING_PAGE`, `DEMO_WHATSAPP_NUMBER`
+     (empty hides the demo), `CLARITY_PROJECT_ID` (Clarity loads only with it and `NEW_TRACKING=on`),
+     `APPLICATION_FEE_PAISE` (unset or `35282`)
+   - Videos: `SALES_VIDEO_URL` (unset = the Mux stream in `lib/config.js`; set it only to use another stream),
+     `SALES_VIDEO_POSTER`, `SALES_VIDEO_CAPTIONS`, `BRIEFING_VIDEO_URL`, `BRIEFING_VIDEO_POSTER`,
+     `BRIEFING_VIDEO_CAPTIONS` (all unset = the files shipped with the site; an old value pointing at the old videos
+     must be removed)
 7. Tag the commit that goes live (rollback: `free-call-v1`, below).
 
 ---
