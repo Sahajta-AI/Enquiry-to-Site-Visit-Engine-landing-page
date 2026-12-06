@@ -214,7 +214,8 @@ app.post('/api/lead', async (req, res) => {
   if (out.leadEvent) lafter.after(() => lmeta.send(out.leadEvent));
   // Fee flow 12: no payment 15 minutes after step 1 -> the unpaid follow-up (checked again at every send)
   // A possible bot (Fee flow 05 point 11) is saved, but gets no unpaid follow-up emails (a bot fills in strangers' emails)
-  if (out.odooLead && !out.odooLead.possibleBot) lafter.after(() => require('./lib/unpaid').arm(out.odooLead.leadEventId, { name: out.odooLead.name, email: out.odooLead.email, whatsapp_number: out.odooLead.phone })
+  // Fee flow 12 (6 Dec): over the step-1 IP limit -> saved like anyone, but no unpaid follow-up emails
+  if (out.odooLead && !out.odooLead.possibleBot && !out.odooLead.ipLimited) lafter.after(() => require('./lib/unpaid').arm(out.odooLead.leadEventId, { name: out.odooLead.name, email: out.odooLead.email, whatsapp_number: out.odooLead.phone })
     .catch(err => console.error('⚠️ [Unpaid follow-up not armed]:', logsafe.safe(err.message))));
   if (out.odooLead) {
     lafter.after(() => lodooleads.onLead(out.odooLead));

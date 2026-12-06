@@ -641,6 +641,32 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     await get('/__fake/nudges?on=1');
   }
 
+  // Q. Fee flow 12 (Shubhang, 6 Dec): 21 step-1 forms from one address in 10 minutes (an office or college on one
+  // connection): the 21st person is still saved (and goes to Odoo); only their unpaid emails are skipped; Shubhang is told
+  {
+    const S = 'Q 21 forms from one address';
+    await get('/__fake/leadlimit?on=1');
+    for (let i = 0; i < 20; i++) {
+      await fetch(BASE + '/api/lead', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+        lead_event_id: crypto.randomUUID(), name: 'Office Person ' + i, email: `office${i}.qa@skyline.in`, whatsapp_number: '98765' + String(10000 + i), form_ms: 9000, hp_note: '' }) });
+    }
+    const p = await newPage(390, 844);
+    await p.go('/'); await fillStep1(p, 'office21.qa@skyline.in', '9876500091', 'Office Twentyone');
+    await pay(p, 'cancel'); await sleep(2500);
+    const id = await p.ev(`localStorage.getItem('sv_lead_event_id') && JSON.parse(localStorage.getItem('sv_lead_event_id')).v`);
+    const rec = await get('/__fake/lead?id=' + encodeURIComponent(id || ''));
+    check(S, 'the 21st person is still saved as a lead', !!(rec.lead && rec.lead.lead && rec.lead.lead.email === 'office21.qa@skyline.in' && rec.lead.ipLimited), rec.lead && { ipLimited: rec.lead.ipLimited });
+    check(S, 'the page carried on to payment as normal (nothing refused)', await p.ev(`!!window.__rzpOpts`));
+    await get('/__fake/tick');
+    const st = await get('/__fake/state');
+    check(S, 'no unpaid emails for the 21st', !st.mail.some(m => String(m.to).includes('office21.qa@skyline.in')), st.mail.filter(m => String(m.to).includes('office21')).map(m => m.subject));
+    const al = st.mail.find(m => m.subject === 'Many step-1 forms from one place');
+    check(S, 'Shubhang is told', !!al, st.mail.map(m => m.subject).slice(-5));
+    check(S, 'no page errors', !p.errors.length, p.errors);
+    await get('/__fake/leadlimit?on=0');
+    await p.close();
+  }
+
   const failed = results.filter(r => !r.ok);
   fs.writeFileSync(`${OUT}/results.json`, JSON.stringify(results, null, 1));
   console.log(`\n${results.length - failed.length}/${results.length} checks passed`);

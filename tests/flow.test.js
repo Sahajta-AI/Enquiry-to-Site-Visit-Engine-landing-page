@@ -3082,21 +3082,37 @@ test('Fee flow 07 (6 Dec) small: a replayed hand-booking webhook is never "booke
 // ---------------------------------------------------------------------------
 const jobsOf = async (kind) => (await Promise.all(published.map(async p => Object.assign({ notBefore: p.notBefore, ran: p.ran, jobId: p.jobId }, await store.get('job:' + p.jobId))))).filter(j => j.kind === kind);
 
-test('Fee flow 12 (6 Dec) point 1: /api/lead has an IP limit (20 new visits in 10 minutes from one address); the same visit again doesn\'t count', async () => {
+test('Fee flow 12 (6 Dec): 21 step-1 forms from one address in 10 minutes (an office sharing one connection): the 21st is still saved and goes to Odoo; only its unpaid emails are skipped; Shubhang is told with their details', async () => {
   reset();
-  const ip = { 'X-Forwarded-For': '10.7.7.7' };
-  let last;
-  for (let i = 0; i < 20; i++) {
-    last = await post('/api/lead', lead({ email: `ipl${i}@example.com`, whatsapp_number: '98111' + String(10000 + i), _unpaid: true }), ip);
-    assert.strictEqual(last.status, 200, 'visit ' + (i + 1));
-  }
-  const same = lead({ email: 'ipl0@example.com', whatsapp_number: '9811110000', _unpaid: true });
-  const r21 = await post('/api/lead', lead({ email: 'ipl21@example.com', whatsapp_number: '9811110021', _unpaid: true }), ip);
-  assert.strictEqual(r21.status, 429);
-  assert.strictEqual((await r21.json()).code, 'too-many');
-  // another address is not limited
-  assert.strictEqual((await post('/api/lead', lead({ email: 'other@example.com', whatsapp_number: '9811110099', _unpaid: true }), { 'X-Forwarded-For': '10.7.7.8' })).status, 200);
-  assert.ok(same);
+  const odl = require(path.join(tmp, 'lib', 'odooleads.js'));
+  const realOnLead = odl.onLead;
+  const toOdoo = [];
+  odl.onLead = async (l) => { toOdoo.push(l.email); return 'off'; };
+  try {
+    const ip = { 'X-Forwarded-For': '10.7.7.7' };
+    for (let i = 0; i < 20; i++) {
+      const r = await post('/api/lead', lead({ email: `ipl${i}@example.com`, whatsapp_number: '98111' + String(10000 + i), _unpaid: true }), ip);
+      assert.strictEqual(r.status, 200, 'visit ' + (i + 1));
+    }
+    const l21 = lead({ email: 'ipl21@example.com', whatsapp_number: '9811110021', name: 'Office Twentyone', _unpaid: true });
+    const r21 = await post('/api/lead', l21, ip);
+    await lafter._idle();
+    assert.strictEqual(r21.status, 200, 'never refused: never lose a lead');
+    const rec = await store.get('lead:' + l21.lead_event_id);
+    assert.ok(rec && rec.ipLimited, 'saved, marked over the limit');
+    assert.ok(toOdoo.includes('ipl21@example.com'), 'goes to Odoo like anyone');
+    assert.strictEqual(await store.get('unpaidseq:' + l21.lead_event_id), null, 'no unpaid follow-up emails for it');
+    const al = sent.find(e => e.subject === 'Many step-1 forms from one place');
+    assert.ok(al && /ipl21@example\.com/.test(al.text) && /Office Twentyone/.test(al.text) && /9811110021/.test(al.text), 'the alert has the name, email and number');
+    // the first 20 still get their follow-up (armed)
+    const first = await store.get('unpaidseq:' + (await (async () => { for (const p of published) { const j = await store.get('job:' + p.jobId); if (j && j.kind === 'unpaid') return j.payload.key; } return ''; })()));
+    assert.ok(first, 'the others are armed as before');
+    // another address is not limited
+    const other = lead({ email: 'other@example.com', whatsapp_number: '9811110099', _unpaid: true });
+    assert.strictEqual((await post('/api/lead', other, { 'X-Forwarded-For': '10.7.7.8' })).status, 200);
+    await lafter._idle();
+    assert.ok(!(await store.get('lead:' + other.lead_event_id)).ipLimited);
+  } finally { odl.onLead = realOnLead; }
 });
 
 test('Fee flow 12 (6 Dec) points 2 + 4: details emails are per booking: a move queues the reminder again for the new time; a re-booked call gets its own; never at night', async () => {

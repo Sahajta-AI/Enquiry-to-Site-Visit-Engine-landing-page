@@ -79,7 +79,8 @@ const tasks = require(path.join(tmp, 'lib', 'tasks.js'));
 // Every QA page comes from 127.0.0.1: the per-address order and step-1 limits (20 in 10 minutes, unit-tested) would stop the later
 // journeys, so it is not counted here
 const realIncr = store.incr;
-store.incr = (k, ...rest) => /^(payorder-ip|lead-ip):/.test(String(k)) ? Promise.resolve(1) : realIncr.call(store, k, ...rest);
+let leadLimitOn = false; // Fee flow 12 (6 Dec): one journey turns the step-1 limit on to test it in the browser
+store.incr = (k, ...rest) => (/^payorder-ip:/.test(String(k)) || (/^lead-ip:/.test(String(k)) && !leadLimitOn)) ? Promise.resolve(1) : realIncr.call(store, k, ...rest);
 app.get('/__fake/pay', (req, res) => {
   const o = S.orders[req.query.order]; if (!o) return res.status(404).json({});
   const id = 'pay_Q' + (++S.n) + 'abcdef';
@@ -89,6 +90,8 @@ app.get('/__fake/pay', (req, res) => {
 });
 app.get('/__fake/capture', (req, res) => { Object.values(S.payments).filter(p => p.order_id === req.query.order).forEach(p => { p.status = 'captured'; }); res.json({ ok: true }); });
 app.get('/__fake/take', (req, res) => { S.taken.add(new Date(req.query.start).toISOString()); res.json({ ok: true }); });
+app.get('/__fake/leadlimit', (req, res) => { leadLimitOn = req.query.on === '1'; res.json({ ok: true }); });
+app.get('/__fake/lead', async (req, res) => res.json({ lead: await store.get('lead:' + req.query.id), unpaid: await store.get('unpaidseq:' + req.query.id) }));
 app.get('/__fake/nudges', (req, res) => { process.env.NUDGES_ENABLED = req.query.on === '1' ? '1' : '0'; res.json({ ok: true }); });
 app.get('/__fake/caldown', (req, res) => { if (req.query.on === '1') S.calDown.add(req.query.uid); else S.calDown.delete(req.query.uid); res.json({ ok: true }); });
 app.get('/__fake/calwho', (req, res) => { S.who[req.query.uid] = String(req.query.cancelled || ''); res.json({ ok: true }); });
