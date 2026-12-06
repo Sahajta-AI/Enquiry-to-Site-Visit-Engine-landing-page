@@ -34,6 +34,8 @@ const STAGES = { New: 1, Replied: 2, 'Call Scheduled': 3, Qualified: 4, 'Proposa
 const stageName = (id) => Object.keys(STAGES).find(k => STAGES[k] === id);
 const ON_STAGE = { 1: ['WhatsApp follow-up', 1], 2: ['Get the call booked', 2], 3: ['Personal message the evening before the call', 0], 4: ['Send the proposal', 1], 5: ['Follow up on the proposal', 2], 6: ['Kickoff: WhatsApp group + kickoff call', 1] };
 let odooFail = null;
+let lateOnce = [];
+let lateMs = 150;
 let leads, acts, notes, odooCalls, odooDown, seq, utmCampaigns, slowOnce, partners, tagExists;
 let moveTotal = 352.82; let ourUid = 2; let postFailsAfter = false; // Fee flow 11: our API user; action_post saved but its reply lost let payTags = false; let moves = []; let wizards = []; let payments = []; let invoiceEmails = []; // Fee flow 11: the "Unpaid" (21) and "Fee paid" (22) tags exist
 const applyTags = (l, v) => { (v.tag_ids || []).forEach(([op, id]) => { l.tags = l.tags || []; if (op === 4 && !l.tags.includes(id)) l.tags.push(id); if (op === 3) l.tags = l.tags.filter(x => x !== id); }); };
@@ -100,6 +102,11 @@ function fakeOdoo(model, method, a) {
     if (method === 'create') { const now = new Date().toISOString().slice(0, 19).replace('T', ' '); const m = Object.assign({ id: ++seq, state: 'draft', payment_state: 'not_paid', name: '/', amount_total: moveTotal, posted_before: false, is_move_sent: false, create_date: now, write_date: now }, a.vals_list[0]); moves.push(m); return [m.id]; }
     if (method === 'unlink') { moves = moves.filter(m => !a.ids.includes(m.id)); return true; }
     if (method === 'action_post') { a.ids.forEach(id => { const m = moves.find(x => x.id === id); m.state = 'posted'; m.posted_before = true; m.write_date = new Date().toISOString().slice(0, 19).replace('T', ' '); m.write_uid = [ourUid || 2, 'Website']; m.name = (m.move_type === 'out_refund' ? 'RINV/' : 'INV/') + id; }); return true; }
+  }
+  // Fee flow 11 (6 Dec): payments found by their memo (what the "Register payment" wizard's communication becomes)
+  if (model === 'account.payment' && method === 'search_read') {
+    const want = (a.domain.find(d => d[0] === 'memo') || [])[2];
+    return payments.map((p, i) => ({ id: 900 + i, state: 'paid', memo: p.communication })).filter(p => p.memo === want);
   }
   if (['account.payment.register', 'account.move.send.wizard', 'account.move.reversal'].includes(model)) {
     if (method === 'create') { wizards.push({ id: ++seq, model, vals: a.vals_list[0], ctx: a.context }); return [seq]; }
@@ -193,6 +200,14 @@ global.fetch = async (url, opts) => {
     if (odooDown) return json({ message: 'down' }, 500);
     const [model, method] = url.replace('https://odoo.example.test/json/2/', '').split('/');
     if (odooFail && odooFail(model, method)) return json({ message: 'refused' }, 400);
+    // Fee flow 11 (6 Dec): Odoo is slow: no reply before our timeout, and the press takes effect only later (lateMs)
+    const late = lateOnce.findIndex(x => x === model + '/' + method);
+    if (late >= 0) {
+      lateOnce.splice(late, 1);
+      const body = JSON.parse(opts.body);
+      setTimeout(() => { try { fakeOdoo(model, method, body); } catch (e) {} }, lateMs);
+      return new Promise((resolve, reject) => { if (opts.signal) opts.signal.addEventListener('abort', () => reject(opts.signal.reason)); });
+    }
     let out;
     try { out = fakeOdoo(model, method, JSON.parse(opts.body)); } catch (e) { return json({ message: e.message }, 400); }
     // Saved in Odoo, but the reply comes too late: the website's call times out
@@ -2029,7 +2044,8 @@ test('Fee flow 11 review (4 Dec): an invoice posted by hand after a hold is neve
       if (model === 'account.move.send.wizard' && failSend) { failSend = false; throw new Error('mail server down'); }
       return realCall(model, method, args, o);
     };
-    try { assert.strictEqual(await inv.issue(e, '1 hour after paying'), 'failed'); } finally { odooLib.call = realCall; }
+    // an error with no answer from Odoo: it may still be sending, so it is looked at again later (6 Dec), never sent twice
+    try { assert.strictEqual(await inv.issue(e, '1 hour after paying'), 'later:odoo-finishing'); } finally { odooLib.call = realCall; }
     const m4b = moves.find(x => x.ref === 'pay_MAIL4');
     assert.strictEqual(partners.find(x => x.id === m4b.partner_id).email, 'mail4@payer.in');
     assert.strictEqual(m4b.state, 'posted');
@@ -2399,4 +2415,53 @@ test('Fee flow 11 (6 Dec) small: the invoice reuses the lead\'s own contact (no 
   const realWrite = odoo.write;
   odoo.write = async (model, ids, vals) => { if ('x_mcp_biggest_problem' in vals) throw new Error('Invalid field'); return realWrite(model, ids, vals); };
   try { assert.strictEqual(await ol.onCompany(person2, { company: 'Reuse Homes', role: 'Owner', city: 'Pune', gstin: '', leads: 'Under 300', problem: 'Slow replies' }, 'Maharashtra'), 'done'); } finally { odoo.write = realWrite; odooFail = null; }
+});
+
+test('Fee flow 11 (6 Dec): Odoo is slow: "Register payment" and "Send" finish after our timeout and the re-read -> never two payments or two emails; an old press with no payment is made once; an old unsent email alerts', async () => {
+  v2on();
+  const inv = require(path.join(tmp, 'lib', 'odooinvoice.js'));
+  inv._setRereadWaitMs(5);
+  inv._setActionTimeoutMs(50);
+  process.env.RAZORPAY_KEY_ID = 'rzp_live_x'; process.env.VERCEL_ENV = 'production';
+  const wait = (ms) => new Promise(r => setTimeout(r, ms));
+  try {
+    const id = crypto.randomUUID();
+    await seedLive(id, 'pay_LATE1', { email: 'late1@example.in', name: 'Late One' });
+    lateOnce = ['account.payment.register/action_create_payments'];
+    assert.strictEqual(await inv.issue(id, '1 hour after paying'), 'later:odoo-finishing', 'the re-read still says not paid: wait, don\'t fail');
+    assert.strictEqual(payments.length, 0);
+    await wait(200); // Odoo finishes the first press
+    assert.strictEqual(payments.length, 1);
+    lateOnce = ['account.move.send.wizard/action_send_and_print'];
+    assert.strictEqual(await inv.issue(id, 'retry'), 'later:odoo-finishing', 'found the payment by its memo, no second press; the email is slow too');
+    assert.strictEqual(payments.length, 1, 'never two payments');
+    assert.strictEqual(await inv.issue(id, 'retry'), 'later:odoo-finishing', 'still within the settle time: not pressed again');
+    await wait(200);
+    assert.strictEqual(await inv.issue(id, 'retry'), 'issued');
+    const m = moves.find(x => x.ref === 'pay_LATE1');
+    assert.deepStrictEqual([payments.length, invoiceEmails.filter(x => x === m.id).length], [1, 1], 'one payment, one email');
+
+    // a press long ago with no payment in Odoo (it really failed): made once now
+    const id2 = crypto.randomUUID();
+    await seedLive(id2, 'pay_OLD2', { email: 'old2@example.in', name: 'Old Two' });
+    odooFail = (model, method) => model === 'account.payment.register' && method === 'action_create_payments';
+    try { await inv.issue(id2, 'x'); } finally { odooFail = null; }
+    await store.set('invpressed:pay_OLD2:payment', { at: Date.now() - 6 * 60000 }, { ttl: 3600 });
+    const before = payments.length;
+    assert.strictEqual(await inv.issue(id2, 'retry'), 'issued');
+    assert.strictEqual(payments.length, before + 1);
+
+    // an email handed to Odoo over 5 minutes ago that Odoo never shows as sent: not sent again, Shubhang checks
+    const id3 = crypto.randomUUID();
+    await seedLive(id3, 'pay_SEND3', { email: 'send3@example.in', name: 'Send Three' });
+    lateMs = 100000; // that press never lands
+    lateOnce = ['account.move.send.wizard/action_send_and_print'];
+    assert.strictEqual(await inv.issue(id3, 'x'), 'later:odoo-finishing');
+    lateOnce = []; lateMs = 150;
+    const mark = await store.get('invpressed:pay_SEND3:send');
+    await store.set('invpressed:pay_SEND3:send', { at: mark.at - 6 * 60000 }, { ttl: 3600 });
+    assert.strictEqual(await inv.issue(id3, 'retry'), 'held:sendcheck');
+    assert.strictEqual(invoiceEmails.filter(x => x === moves.find(y => y.ref === 'pay_SEND3').id).length, 0, 'never sent blind');
+    assert.ok(sent.some(e => e.subject === 'A GST invoice email needs a check'));
+  } finally { inv._setActionTimeoutMs(30000); lateOnce = []; lateMs = 150; delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }
 });
