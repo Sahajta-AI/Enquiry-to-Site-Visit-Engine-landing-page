@@ -12,9 +12,9 @@
   var settings = {
     whatsappNumber: '919731173205',
     // Same as the video already in the page's HTML, so it shows and starts at once, and stays if /api/config fails
-    briefingVideoUrl: '/videos/briefing-540.mp4',
-    briefingVideoPoster: '/videos/briefing-poster.jpg',
-    briefingVideoCaptions: '/videos/briefing.vtt',
+    briefingVideoUrl: '/videos/briefing-v6-540.mp4',
+    briefingVideoPoster: '/videos/briefing-v6-poster.jpg',
+    briefingVideoCaptions: '/videos/briefing-v6.vtt',
     demoWhatsappNumber: '',
     calBookingPage: '' // e.g. "shubhang-sethi/enquiry-to-site-visit-engine": the reschedule pop-up needs it
   };
