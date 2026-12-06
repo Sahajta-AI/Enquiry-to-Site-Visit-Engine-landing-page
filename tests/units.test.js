@@ -233,7 +233,7 @@ test('sales video: no address plays the Mux stream, "none" hides it; poster and 
     const v = lcfg.salesVideo();
     assert.match(v.url, /^https:\/\/stream\.mux\.com\/[A-Za-z0-9]+\.m3u8$/);
     assert.strictEqual(v.poster, '/videos/sales-poster-start.webp');
-    assert.strictEqual(v.captions, '/videos/sales.vtt');
+    assert.strictEqual(v.captions, '/videos/sales-v5.vtt');
     process.env.SALES_VIDEO_URL = 'none';
     assert.strictEqual(lcfg.salesVideo().url, '');
     process.env.SALES_VIDEO_URL = 'https://video.example.test/sales.mp4';
