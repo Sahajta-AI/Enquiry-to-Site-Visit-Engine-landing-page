@@ -413,6 +413,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (data && data.ok && data.paid) { setPaying(false); onPaid({ carried: !!data.carried }); return; }
     if (data && data.code === 'already-booked') { setPaying(false); showAlreadyBookedOnStep1(data); return; }
     if (data && data.code === 'already-paid') { setPaying(false); showAlreadyPaid(data.error); return; }
+    if (data && data.code === 'cancel-pending') { setPaying(false); onCancelPending(data.error); return; }
     if (!res || !data || !data.ok || !data.checkout) { setPaying(false); showPayError(msg('msgPayError')); return; }
     wizardState.payTest = !!data.test;
     if (!firedOnce.InitiateCheckout) {
@@ -651,6 +652,7 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
     if (data && data.code === 'already-paid') { setPaying(false); showAlreadyPaid(data.error); return; }
+    if (data && data.code === 'cancel-pending') { setPaying(false); onCancelPending(data.error); return; }
     if (!res || !data || !data.ok || !data.checkout) {
       setPaying(false);
       showPayError(res && res.status === 429 ? 'Too many tries. Please wait a few minutes, or WhatsApp us.' : msg('msgPayError'));
@@ -858,6 +860,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const { data } = await api('/api/pay/status?lead_event_id=' + encodeURIComponent(wizardState.lead_event_id), undefined, 8000);
       if (data && typeof data.test === 'boolean') wizardState.payTest = data.test;
       if (data && data.used) { startNewVisit(); return; }
+      if (data && data.cancelCheck) { onCancelPending(); return; }
       if (data && data.detailsCode) bookedDetails = data.detailsCode;
       if (data && data.status === 'paid') { if (data.booked) onBookedElsewhere(); else onPaid({}); return; }
       if (pollMode === 'background') pollTimer = setTimeout(poll, 5000);
@@ -908,6 +911,31 @@ document.addEventListener('DOMContentLoaded', () => {
     wizardState.paid = true;
     wizardState.booked = true;
     window.location.assign(bookedHome());
+  }
+
+  // Fee flow 05 (Shubhang, 6 Dec): their paid call was cancelled and who cancelled it is still being checked. Never Pay:
+  // step 1 says so (with WhatsApp), and the page asks again every 20 seconds while it is open; once the check frees the
+  // payment (we cancelled it), it goes straight to "pick a time" without paying again.
+  let cancelWatch = 0;
+  function onCancelPending(text) {
+    wizardState.booked = false;
+    keep.del('sv_paying');
+    if (!modalBackdrop.classList.contains('active')) openModal(null);
+    if (wizardState.step !== '1') goToStep('1');
+    showPayErrorWithWa(text || 'Your call was cancelled, and we’re checking it now. If we cancelled it, you won’t pay again: please come back in a few minutes to pick a new time.', 'Questions? WhatsApp us');
+    if (cancelWatch) return;
+    const until = Date.now() + 15 * 60 * 1000;
+    cancelWatch = setInterval(async () => {
+      if (Date.now() > until) { clearInterval(cancelWatch); cancelWatch = 0; return; }
+      const id = wizardState.lead_event_id || keep.get('sv_lead_event_id');
+      if (!/^[0-9a-f-]{36}$/i.test(id)) return;
+      const { data } = await api('/api/pay/status?lead_event_id=' + encodeURIComponent(id), undefined, 8000);
+      if (!data || data.cancelCheck) return;
+      clearInterval(cancelWatch); cancelWatch = 0;
+      showPayError('');
+      if (data.used) { startNewVisit(); return; } // they had cancelled it themselves
+      if (data.status === 'paid' && !data.booked) { wizardState.lead_event_id = id; onPaid({ carried: true }); }
+    }, 20000);
   }
 
   // Point 3 (6 Dec): this visit's payment booked a call that was cancelled or is over: a new booking is a new visit
@@ -1518,6 +1546,7 @@ document.addEventListener('DOMContentLoaded', () => {
     cancelled: 'This link no longer works because your call was cancelled.',
     past: 'This link no longer works because your call has already taken place.',
     refunded: 'This link no longer works because the payment was refunded.',
+    'cancel-pending': 'Your call was cancelled, and we’re checking it now. If we cancelled it, you won’t pay again: please come back in a few minutes to pick a new time.',
     invalid: 'This link has expired or isn’t valid.'
   };
   function showLinkNotice(reason) {
@@ -1589,6 +1618,7 @@ document.addEventListener('DOMContentLoaded', () => {
       wizardState.lead_event_id = id;
       if (typeof data.test === 'boolean') wizardState.payTest = data.test; // Fee flow 08 point 2: after a reload, new tab or redirect
       if (data.used) { startNewVisit(); return; } // point 3: its call was cancelled or is over
+      if (data.cancelCheck) { onCancelPending(); return; } // Fee flow 05 (6 Dec): who cancelled is being checked
       if (data.detailsCode) bookedDetails = data.detailsCode; // point 7
       if (isSubmittingLead) return; // point 6: a booking is going on: its own reply decides
       const modalOpen = modalBackdrop.classList.contains('active');

@@ -705,6 +705,7 @@
       cancelled: 'This link no longer works because your call was cancelled.',
       past: 'This link no longer works because your call has already taken place.',
       refunded: 'This link no longer works because the payment was refunded.',
+      'cancel-pending': 'Your call was cancelled, and we’re checking it now. If we cancelled it, you won’t pay again: please come back in a few minutes to pick a new time.',
       offline: 'We couldn’t open this link. Please check your connection and open it again.'
     }[state] || 'This link has expired or isn’t valid.';
     var final = $('ty-final');

@@ -563,6 +563,51 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     await q.close();
   }
 
+  // O. Fee flow 05 (Shubhang, 6 Dec): the host cancels a paid booking -> they book again free, never pay again
+  {
+    const S = 'O host cancels a paid booking';
+    const p = await newPage(390, 844);
+    await p.go('/'); await fillStep1(p, 'o1.qa@skyline.in', '9876500071');
+    await pay(p, 'ok');
+    await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000);
+    await bookFirst(p);
+    await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000);
+    const bk = (await get('/__fake/state')).bookings.filter(b => b.email === 'o1.qa@skyline.in').slice(-1)[0];
+    const cancelBody = (b) => ({ triggerEvent: 'BOOKING_CANCELLED', payload: { uid: b.uid, eventTypeId: 7785231, startTime: b.start, cancelledBy: 'host@sahajta.com', organizer: { email: 'host@sahajta.com' }, attendees: [{ name: b.name, email: b.email, timeZone: 'Asia/Kolkata' }], metadata: b.metadata } });
+    // (a) Cal.com hasn't said who cancelled yet
+    await get('/__fake/caldown?on=1&uid=' + bk.uid);
+    await calHook(cancelBody(bk)); await sleep(1500);
+    const orders = (await get('/__fake/state')).orders;
+    await p.go('/'); await sleep(2500);
+    check(S, '(a) back while it is being checked: the message, never Pay', await p.waitFor(`document.getElementById('intake-modal').classList.contains('active') && /you won’t pay again/.test(document.getElementById('pay-error').textContent)`, 8000), await p.ev(`document.getElementById('pay-error').textContent`));
+    await p.ev(`document.getElementById('btn-pay').click(); true`); await sleep(2000);
+    check(S, '(a) no payment started', (await get('/__fake/state')).orders === orders, (await get('/__fake/state')).orders - orders);
+    // Cal.com answers: the host -> the open page moves on to "pick a time" by itself, free
+    await get('/__fake/caldown?on=0&uid=' + bk.uid);
+    await get('/__fake/calwho?cancelled=host@sahajta.com&uid=' + bk.uid);
+    await get('/__fake/tick');
+    check(S, '(a) once Cal.com says the host: "pick a time", no charge', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 26000) && (await get('/__fake/state')).orders === orders, await step(p));
+    await p.close();
+
+    // (b) Cal.com names nobody: free re-book, and Shubhang is told
+    const q = await newPage(390, 844);
+    await q.go('/'); await fillStep1(q, 'o2.qa@skyline.in', '9876500072');
+    await pay(q, 'ok');
+    await q.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000);
+    await bookFirst(q);
+    await q.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000);
+    const bk2 = (await get('/__fake/state')).bookings.filter(b => b.email === 'o2.qa@skyline.in').slice(-1)[0];
+    await get('/__fake/calwho?cancelled=&uid=' + bk2.uid);
+    await calHook(cancelBody(bk2)); await sleep(1500);
+    const orders2 = (await get('/__fake/state')).orders;
+    await q.go('/'); await sleep(2500);
+    await q.ev(`document.querySelector('.js-open-modal').click(); true`); await sleep(1500);
+    check(S, '(b) no canceller named: back to "pick a time", never Pay', await q.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 8000) && (await get('/__fake/state')).orders === orders2, await step(q));
+    check(S, '(b) Shubhang is told it can’t be told', (await get('/__fake/state')).mail.some(m => m.subject === 'Who cancelled a paid call can’t be told'), (await get('/__fake/state')).mail.map(m => m.subject).slice(-5));
+    check(S, 'no page errors', !p.errors.length && !q.errors.length, p.errors.concat(q.errors));
+    await q.close();
+  }
+
   const failed = results.filter(r => !r.ok);
   fs.writeFileSync(`${OUT}/results.json`, JSON.stringify(results, null, 1));
   console.log(`\n${results.length - failed.length}/${results.length} checks passed`);

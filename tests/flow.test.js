@@ -3271,7 +3271,7 @@ test('Fee flow 13 (6 Dec) point 2: a cancel is decided by Cal.com\'s record, nev
   const job = (await jobsOf('cancel-check'))[0];
   assert.ok(job && job.payload.uid === uid2, 'checked again later');
   const payments = require(path.join(tmp, 'lib', 'payments.js'));
-  await assert.rejects(payments.checkCancel(c.b.lead_event_id, uid2), 'still down: the queue tries again');
+  assert.strictEqual(await payments.checkCancel(c.b.lead_event_id, uid2), 'later:cal-no-answer', 'still down: asked again in 10 minutes');
   calDown.delete(uid2);
   calWho[uid2] = { cancelled: 'shubhang@sahajta.com' };
   assert.strictEqual(await payments.checkCancel(c.b.lead_event_id, uid2), 'reentitled');
@@ -3311,4 +3311,76 @@ test('Fee flow 13 (6 Dec) point 3: a refused move gives the slot and the "our mo
   // and when it did move (old booking cancelled by the move): kept
   calStatus['bk-slot2'] = 'cancelled';
   assert.strictEqual(await payments.checkMove(b.lead_event_id, 2, 'bk-slot2'), 'kept:moved');
+});
+
+// ---------------------------------------------------------------------------
+// Fee flow 05 (Shubhang's review of 9238c9e, 6 Dec): the host cancels a paid booking -> they book again free, never pay again
+// ---------------------------------------------------------------------------
+test('Fee flow 05 (6 Dec): host cancel: (a) while Cal.com hasn\'t said who cancelled, status is never "used" and Pay never opens; once it says the host, they pick a time free', async () => {
+  reset();
+  const payments = require(path.join(tmp, 'lib', 'payments.js'));
+  const { b, md } = await bookedVisit('hc05@example.com', '9822233350');
+  const uid = (await store.get('pay:' + b.lead_event_id)).booking.uid;
+  calDown.add(uid); // Cal.com hasn't answered who cancelled
+  await sendWebhook(JSON.stringify({ triggerEvent: 'BOOKING_CANCELLED', payload: {
+    uid, eventTypeId: 7785231, cancelledBy: 'shubhang@sahajta.com', organizer: { email: 'shubhang@sahajta.com' },
+    attendees: [{ name: 'Hc', email: 'hc05@example.com', timeZone: 'Asia/Kolkata' }], metadata: md
+  } }));
+  let st = await payStatus('lead_event_id=' + b.lead_event_id);
+  assert.deepStrictEqual([st.status, st.booked, st.used, st.cancelCheck], ['paid', false, undefined, true], 'never "used" while pending');
+  const orders = rzpOrders.length;
+  const pay = await payOrder(b);
+  assert.deepStrictEqual([pay.status, pay.body.code], [409, 'cancel-pending']);
+  assert.match(pay.body.error, /you won’t pay again/);
+  // another device, same email: no second payment either
+  const other = await payOrder(step1({ email: 'hc05@example.com', whatsapp_number: '9822233350' }));
+  assert.strictEqual(other.body.code, 'cancel-pending');
+  assert.strictEqual(rzpOrders.length, orders, 'no order made');
+  // no "you haven't paid" email meanwhile
+  const unpaid = require(path.join(tmp, 'lib', 'unpaid.js'));
+  assert.strictEqual(await unpaid.stopReason({ leadEventId: crypto.randomUUID(), lead: { name: 'Hc', email: 'hc05@example.com', phone: '9822233350' }, sent: {} }), 'paid');
+  // Cal.com answers: the host -> free re-book; this visit goes to "pick a time"
+  calDown.delete(uid);
+  calWho[uid] = { cancelled: 'shubhang@sahajta.com' };
+  assert.strictEqual(await payments.checkCancel(b.lead_event_id, uid, 'hc05@example.com'), 'reentitled');
+  st = await payStatus('lead_event_id=' + b.lead_event_id);
+  assert.deepStrictEqual([st.status, st.booked, st.used, st.cancelCheck], ['paid', false, undefined, undefined]);
+  assert.strictEqual((await payOrder(b)).body.paid, true, 'Pay goes straight to step 2 (no charge)');
+  assert.strictEqual((await (await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id, slotTime: '12:00 PM' }))).json()).success, true, 'books again free');
+});
+
+test('Fee flow 05 (6 Dec): host cancel: (b) Cal.com names nobody or a different host -> free re-book (Shubhang told when it can\'t be told); the lead\'s own cancel stays used; Cal.com down an hour -> free re-book + alert', async () => {
+  reset();
+  const payments = require(path.join(tmp, 'lib', 'payments.js'));
+  const cancelHook = (uid, email, md) => JSON.stringify({ triggerEvent: 'BOOKING_CANCELLED', payload: {
+    uid, eventTypeId: 7785231, organizer: { email: 'shubhang@sahajta.com' }, attendees: [{ name: 'X', email, timeZone: 'Asia/Kolkata' }], metadata: md
+  } });
+  // no canceller
+  const a = await bookedVisit('nob05@example.com', '9822233351');
+  const ua = (await store.get('pay:' + a.b.lead_event_id)).booking.uid;
+  calWho[ua] = { cancelled: '' }; calWhoPinned.add(ua);
+  await sendWebhook(cancelHook(ua, 'nob05@example.com', a.md));
+  assert.ok((await store.get('pay:' + a.b.lead_event_id)).reentitled, 'free re-book');
+  assert.ok(sent.some(e => e.subject === 'Who cancelled a paid call can’t be told' && e.text.includes('nob05@example.com')));
+  // a different host (a teammate)
+  const d = await bookedVisit('dh05@example.com', '9822233352');
+  const ud = (await store.get('pay:' + d.b.lead_event_id)).booking.uid;
+  calWho[ud] = { cancelled: 'teammate@sahajta.com' }; calWhoPinned.add(ud);
+  await sendWebhook(cancelHook(ud, 'dh05@example.com', d.md));
+  assert.ok((await store.get('pay:' + d.b.lead_event_id)).reentitled, 'another host: free re-book');
+  // the lead cancelled it: used (a new booking needs a new payment), not pending
+  const l = await bookedVisit('own05@example.com', '9822233353');
+  const ul = (await store.get('pay:' + l.b.lead_event_id)).booking.uid;
+  calWho[ul] = { cancelled: 'own05@example.com' }; calWhoPinned.add(ul);
+  await sendWebhook(cancelHook(ul, 'own05@example.com', l.md));
+  const st = await payStatus('lead_event_id=' + l.b.lead_event_id);
+  assert.deepStrictEqual([st.used, st.cancelCheck], [true, undefined]);
+  // Cal.com down for an hour: after the last check, a free re-book and an alert
+  const h = await bookedVisit('down05@example.com', '9822233354');
+  const uh = (await store.get('pay:' + h.b.lead_event_id)).booking.uid;
+  calDown.add(uh);
+  await sendWebhook(cancelHook(uh, 'down05@example.com', h.md));
+  for (let i = 0; i < 5; i++) assert.strictEqual(await payments.checkCancel(h.b.lead_event_id, uh, 'down05@example.com'), 'later:cal-no-answer');
+  assert.strictEqual(await payments.checkCancel(h.b.lead_event_id, uh, 'down05@example.com'), 'reentitled');
+  assert.ok(sent.some(e => e.subject === 'Who cancelled a paid call can’t be told' && /didn’t answer for an hour/.test(e.text)));
 });

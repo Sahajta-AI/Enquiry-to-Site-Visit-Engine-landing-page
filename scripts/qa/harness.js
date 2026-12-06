@@ -14,7 +14,7 @@ Object.assign(process.env, {
   META_SANDBOX_PIXEL_ID: '1', META_SANDBOX_CAPI_TOKEN: 't', NUDGES_ENABLED: '1', NEW_TRACKING: 'on',
   GOOGLE_CLIENT_ID: 'g', GOOGLE_CLIENT_SECRET: 'g', GOOGLE_REFRESH_TOKEN: 'g', CRON_SECRET: 'qa-cron', CAL_WEBHOOK_SECRET: 'calwh'
 });
-const S = { orders: {}, payments: {}, bookings: [], meta: [], mail: [], taken: new Set(), upcoming: {}, n: 0 };
+const S = { orders: {}, payments: {}, bookings: [], meta: [], mail: [], taken: new Set(), upcoming: {}, n: 0, who: {}, calDown: new Set() };
 const J = (o, s) => new Response(JSON.stringify(o), { status: s || 200, headers: { 'content-type': 'application/json' } });
 const realFetch = global.fetch;
 const slotTimes = () => {
@@ -27,7 +27,8 @@ const slotTimes = () => {
   return out;
 };
 const calBooking = (b) => ({ uid: b.uid, start: b.start, startTime: b.start, status: b.status || 'accepted', eventTypeId: 7785231,
-  attendees: [{ name: b.name, email: b.email, timeZone: 'Asia/Kolkata' }], metadata: b.metadata || {}, bookingFieldsResponses: {} });
+  attendees: [{ name: b.name, email: b.email, timeZone: 'Asia/Kolkata' }], metadata: b.metadata || {}, bookingFieldsResponses: {},
+  cancelledByEmail: (S.who[b.uid] || ''), hosts: [{ email: 'host@sahajta.com' }] });
 global.fetch = async (url, opts) => {
   url = String(url); opts = opts || {};
   if (url.startsWith('http://127.0.0.1') || url.startsWith('http://localhost')) return realFetch(url, opts);
@@ -47,6 +48,7 @@ global.fetch = async (url, opts) => {
   m = url.match(/api\.cal\.com\/v2\/bookings\/([^/?]+)\/reschedule$/);
   if (m) { const b = S.bookings.find(x => x.uid === m[1]); const nb = Object.assign({}, b, { uid: b.uid + '-m', start: JSON.parse(opts.body).start }); b.status = 'cancelled'; S.bookings.push(nb); return J({ data: { uid: nb.uid, start: nb.start } }); }
   m = url.match(/api\.cal\.com\/v2\/bookings\/([^/?]+)$/);
+  if (m && S.calDown.has(m[1])) return J({ error: 'down' }, 503); // Fee flow 05 (6 Dec): Cal.com not answering who cancelled
   if (m) { const b = S.bookings.find(x => x.uid === m[1]); return b ? J({ data: calBooking(b) }) : J({}, 404); }
   if (url.startsWith('https://api.cal.com/v2/bookings?')) {
     const q = new URL(url).searchParams; const email = (q.get('attendeeEmail') || '').toLowerCase();
@@ -87,6 +89,8 @@ app.get('/__fake/pay', (req, res) => {
 });
 app.get('/__fake/capture', (req, res) => { Object.values(S.payments).filter(p => p.order_id === req.query.order).forEach(p => { p.status = 'captured'; }); res.json({ ok: true }); });
 app.get('/__fake/take', (req, res) => { S.taken.add(new Date(req.query.start).toISOString()); res.json({ ok: true }); });
+app.get('/__fake/caldown', (req, res) => { if (req.query.on === '1') S.calDown.add(req.query.uid); else S.calDown.delete(req.query.uid); res.json({ ok: true }); });
+app.get('/__fake/calwho', (req, res) => { S.who[req.query.uid] = String(req.query.cancelled || ''); res.json({ ok: true }); });
 app.get('/__fake/notimes', (req, res) => { S.noTimes = req.query.on === '1'; res.json({ ok: true }); });
 app.get('/__fake/takeNext', (req, res) => { S.takeNext = true; res.json({ ok: true }); });
 app.get('/__fake/upcoming', (req, res) => { S.upcoming[String(req.query.email).toLowerCase()] = new Date(Date.now() + 2 * 86400000).toISOString(); res.json({ ok: true }); });
