@@ -418,8 +418,12 @@
   }
 
   // ---------- Reschedule: our own time picker in a pop-up (the booking form's design), Cal.com moves the booking ----------
-  var RS = { year: 0, month: 0, selected: null, time: null, cache: {}, busy: false, error: '', fallback: false, opener: null };
+  // Fee flow 17 (Shubhang, 7 Dec): the same 7-day picker as step 2 (a row of the next 7 days, then that day's times),
+  // no month calendar.
+  var RS = { selected: null, time: null, cache: {}, busy: false, error: '', fallback: false, opener: null };
   var MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  var DAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  var RS_DAYS = 7;
   var pad2 = function (n) { return (n < 10 ? '0' : '') + n; };
   var esc = function (v) { return String(v).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
 
@@ -433,6 +437,22 @@
     return dp.weekday.slice(0, 3) + ', ' + dp.day + ' ' + dp.month.slice(0, 3) + ' at ' + formatTime(slotTime) + ' ' + zoneLabel(booking.timezone);
   }
 
+  // Today in the booking's own zone, then the next 6 days: "2026-12-07" ... (the times are in that zone too)
+  function rsWeek() {
+    var parts = {};
+    var fmt;
+    try { fmt = new Intl.DateTimeFormat('en-US', { timeZone: booking.timezone || 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }); }
+    catch (e) { fmt = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }); }
+    fmt.formatToParts(new Date()).forEach(function (x) { parts[x.type] = x.value; });
+    var y = Number(parts.year), m = Number(parts.month) - 1, d = Number(parts.day);
+    var out = [];
+    for (var i = 0; i < RS_DAYS; i++) {
+      var dt = new Date(Date.UTC(y, m, d + i));
+      out.push({ key: dt.getUTCFullYear() + '-' + pad2(dt.getUTCMonth() + 1) + '-' + pad2(dt.getUTCDate()), wd: dt.getUTCDay(), day: dt.getUTCDate(), month: dt.getUTCMonth(), y: dt.getUTCFullYear() });
+    }
+    return out;
+  }
+
   // Open times for the picker, like the booking form (Shubhang, 27 Nov): loaded again after 2 minutes, and on every
   // draw only the times that can still be booked (a time earlier than now + Cal.com's notice has gone since loading;
   // the server's clock is used). The current time is not offered as a "new" time.
@@ -440,19 +460,35 @@
   function rsMonth(year, month) {
     var key = year + '-' + pad2(month + 1);
     var hit = RS.cache[key];
-    var load = hit && Date.now() - hit.fetchedAt < RS_MAX_AGE ? Promise.resolve(hit)
-      : (function () {
-        var asked = Date.now();
-        return fetch('/api/available-slots?month=' + key + '&timeZone=' + encodeURIComponent(booking.timezone || 'Asia/Kolkata'))
-          .then(function (r) { if (!r.ok) throw new Error('slots'); return r.json(); })
-          .then(function (d) {
-            d.fetchedAt = Date.now();
-            d.clockOffset = isFinite(d.serverNow) ? d.serverNow - Math.round((asked + Date.now()) / 2) : 0;
-            RS.cache[key] = d;
-            return d;
-          });
-      })();
-    return load.then(rsLive);
+    if (hit && Date.now() - hit.fetchedAt < RS_MAX_AGE) return Promise.resolve(hit);
+    var asked = Date.now();
+    return fetch('/api/available-slots?month=' + key + '&timeZone=' + encodeURIComponent(booking.timezone || 'Asia/Kolkata'))
+      .then(function (r) { if (!r.ok) throw new Error('slots'); return r.json(); })
+      .then(function (d) {
+        if (!d || !d.availableDates) throw new Error('slots');
+        d.fetchedAt = Date.now();
+        d.clockOffset = isFinite(d.serverNow) ? d.serverNow - Math.round((asked + Date.now()) / 2) : 0;
+        RS.cache[key] = d;
+        return d;
+      });
+  }
+
+  // The 7 days may cross into next month: both months' open times are loaded and joined
+  function rsWeekData(week) {
+    var months = [];
+    week.forEach(function (w) { var k = w.y * 12 + w.month; if (months.indexOf(k) < 0) months.push(k); });
+    return Promise.all(months.map(function (k) { return rsMonth(Math.floor(k / 12), k % 12).then(rsLive); })).then(function (list) {
+      var keys = week.map(function (w) { return w.key; });
+      var data = { availableDates: [], slotsByDate: {} };
+      list.forEach(function (one) {
+        one.availableDates.forEach(function (day) {
+          if (keys.indexOf(day) < 0) return;
+          data.availableDates.push(day);
+          data.slotsByDate[day] = one.slotsByDate[day];
+        });
+      });
+      return data;
+    });
   }
 
   function rsLive(d) {
@@ -460,7 +496,7 @@
     var data = { availableDates: [], slotsByDate: {} };
     (d.availableDates || []).forEach(function (day) {
       var starts = (d.startsByDate && d.startsByDate[day]) || [];
-      var times = (d.slotsByDate[day] || []).filter(function (tm, i) {
+      var times = ((d.slotsByDate && d.slotsByDate[day]) || []).filter(function (tm, i) {
         if (day === booking.slotDate && tm === booking.slotTime) return false;
         var at = new Date(starts[i]).getTime();
         return !isFinite(at) || at >= cutoff;
@@ -470,27 +506,28 @@
     return data;
   }
 
+  // No times or a failure is never only a message: the WhatsApp button too (Fee flow 17, point 10)
+  function rsWhatsApp() {
+    var wa = String(settings.whatsappNumber || '').replace(/\D/g, '') || '919731173205';
+    return '<a class="btn-primary cal-wa" href="https://wa.me/' + wa + '" target="_blank" rel="noopener">Message us on WhatsApp</a>';
+  }
+
   function rsRender() {
     var box = $('rs-picker');
     box.innerHTML = '<p class="cal-status">Finding open times…</p>';
-    rsMonth(RS.year, RS.month).then(function (data) {
+    var week = rsWeek();
+    rsWeekData(week).then(function (data) {
       var days = data.availableDates;
       if (!RS.selected || days.indexOf(RS.selected) < 0) RS.selected = days[0] || null;
       var times = RS.selected ? data.slotsByDate[RS.selected] : [];
       if (!RS.time || times.indexOf(RS.time) < 0) RS.time = times[0] || null;
 
-      var first = new Date(RS.year, RS.month, 1).getDay();
-      var count = new Date(RS.year, RS.month + 1, 0).getDate();
-      var prevCount = new Date(RS.year, RS.month, 0).getDate();
-      var cells = [];
-      for (var i = first - 1; i >= 0; i--) cells.push('<div class="cal-day-cell other-month">' + (prevCount - i) + '</div>');
-      for (var d = 1; d <= count; d++) {
-        var key = RS.year + '-' + pad2(RS.month + 1) + '-' + pad2(d);
-        if (days.indexOf(key) < 0) { cells.push('<div class="cal-day-cell disabled">' + d + '</div>'); continue; }
-        var on = key === RS.selected;
-        cells.push('<button type="button" class="cal-day-cell available' + (on ? ' selected' : '') + '" data-date="' + key + '" aria-pressed="' + on + '" aria-label="' + MONTH_NAMES[RS.month] + ' ' + d + '">' + d + '</button>');
-      }
-      for (var n = 1, rest = (cells.length > 35 ? 42 : 35) - cells.length; n <= rest; n++) cells.push('<div class="cal-day-cell other-month">' + n + '</div>');
+      var cells = week.map(function (w) {
+        var label = '<span class="week-day-name">' + DAY_SHORT[w.wd] + '</span><span class="week-day-num">' + w.day + '</span>';
+        if (days.indexOf(w.key) < 0) return '<div class="week-day disabled" aria-disabled="true">' + label + '</div>';
+        var on = w.key === RS.selected;
+        return '<button type="button" class="week-day available' + (on ? ' selected' : '') + '" data-date="' + w.key + '" aria-pressed="' + on + '" aria-label="' + DAY_SHORT[w.wd] + ' ' + w.day + ' ' + MONTH_NAMES[w.month] + '">' + label + '</button>';
+      });
 
       var slotBtn = function (tm) {
         var on = tm === RS.time;
@@ -501,27 +538,20 @@
       var slots = times.length
         ? (am.length ? '<div class="time-section-label">Morning</div><div class="time-slots-grid">' + am.map(slotBtn).join('') + '</div>' : '') +
           (pm.length ? '<div class="time-section-label">Afternoon and evening</div><div class="time-slots-grid">' + pm.map(slotBtn).join('') + '</div>' : '')
-        : '<p class="cal-status">No open times this month.</p>';
+        : '<div class="cal-status"><p>No open times in the next 7 days. Message us and we’ll find a time with you.</p>' + rsWhatsApp() + '</div>';
 
       var picked = RS.selected && RS.time ? rsWhen(RS.selected, RS.time) : '';
       box.innerHTML =
         (RS.error ? '<p class="cal-error" role="alert">' + esc(RS.error) +
-          (RS.fallback ? ' <a class="rs-fallback" href="' + esc(booking.rescheduleUrl) + '">Reschedule on Cal.com instead</a>' : '') + '</p>' : '') +
-        '<div class="month-calendar-wrapper"><div class="cal-layout-row"><div>' +
-          '<div class="month-nav-header">' +
-            '<button type="button" class="month-nav-btn" id="rs-prev" aria-label="Previous month"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M11 3L5 9l6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>' +
-            '<div class="month-title">' + MONTH_NAMES[RS.month] + ' ' + RS.year + '</div>' +
-            '<button type="button" class="month-nav-btn" id="rs-next" aria-label="Next month"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M7 3l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>' +
-          '</div>' +
-          '<div class="calendar-weekdays-grid"><div>SUN</div><div>MON</div><div>TUE</div><div>WED</div><div>THU</div><div>FRI</div><div>SAT</div></div>' +
-          '<div class="calendar-days-grid">' + cells.join('') + '</div>' +
-        '</div><div class="time-slots-container">' + slots + '</div></div>' +
-        '<div class="slot-summary-box"><div class="selected-slot-badge">' + esc(picked) + '</div>' +
-          '<button type="button" class="btn-primary" id="rs-confirm"' + (picked && !RS.busy ? '' : ' disabled') + '>' + (RS.busy ? 'Moving your call…' : 'Move my call to this time') + '</button></div></div>';
+          (RS.fallback ? ' <a class="rs-fallback" href="' + esc(booking.rescheduleUrl) + '">Use the other reschedule page</a>' : '') + '</p>' : '') +
+        '<div class="month-calendar-wrapper week-picker">' +
+          '<div class="week-days" role="group" aria-label="The next 7 days">' + cells.join('') + '</div>' +
+          '<div class="time-slots-container">' + slots + '</div>' +
+          '<div class="slot-summary-box"><div class="selected-slot-badge">' + esc(picked) + '</div>' +
+            '<button type="button" class="btn-primary" id="rs-confirm"' + (picked && !RS.busy ? '' : ' disabled') + '>' + (RS.busy ? 'Moving your call…' : 'Move my call to this time') + '</button></div>' +
+        '</div>';
 
-      $('rs-prev').addEventListener('click', function () { rsShift(-1); });
-      $('rs-next').addEventListener('click', function () { rsShift(1); });
-      Array.prototype.forEach.call(box.querySelectorAll('.cal-day-cell.available'), function (b) {
+      Array.prototype.forEach.call(box.querySelectorAll('.week-day.available'), function (b) {
         b.addEventListener('click', function () { RS.selected = b.getAttribute('data-date'); RS.time = null; RS.error = ''; rsRender(); });
       });
       Array.prototype.forEach.call(box.querySelectorAll('.time-slot-btn'), function (b) {
@@ -531,17 +561,9 @@
     }).catch(function () {
       box.innerHTML = '<div class="cal-status"><p>We couldn’t load open times. Please check your connection and try again.</p>' +
         '<button type="button" class="cal-retry" id="rs-retry">Try again</button><br>' +
-        '<a class="rs-fallback" href="' + esc(booking.rescheduleUrl) + '">Or reschedule on Cal.com</a></div>';
+        '<a class="rs-fallback" href="' + esc(booking.rescheduleUrl) + '">Or use the other reschedule page</a><br>' + rsWhatsApp() + '</div>';
       $('rs-retry').addEventListener('click', rsRender);
     });
-  }
-
-  function rsShift(delta) {
-    RS.month += delta;
-    if (RS.month < 0) { RS.month = 11; RS.year--; }
-    if (RS.month > 11) { RS.month = 0; RS.year++; }
-    RS.selected = null; RS.time = null; RS.error = '';
-    rsRender();
   }
 
   function rsConfirm() {
@@ -577,7 +599,7 @@
         $('rs-tz').textContent = '';
         $('rs-title').hidden = true;
         $('rs-picker').innerHTML = '<div class="rs-done"><p class="rs-done-title">Your call is moved.</p>' +
-          '<p>From <s>' + esc(from) + '</s><br>to <strong>' + esc(to) + '</strong>.<br>Cal.com is emailing you the new invite.</p>' +
+          '<p>From <s>' + esc(from) + '</s><br>to <strong>' + esc(to) + '</strong>.<br>We’re emailing you the new invite.</p>' +
           '<button type="button" class="btn-primary" id="rs-done-close">Done</button></div>';
         $('rs-done-close').addEventListener('click', rsClose);
       })
@@ -587,8 +609,7 @@
   function rsOpen(opener) {
     RS.opener = opener || null;
     $('rs-title').hidden = false;
-    var p = booking.slotDate.split('-').map(Number);
-    RS.year = p[0]; RS.month = p[1] - 1; RS.selected = null; RS.time = null; RS.error = ''; RS.fallback = false; RS.cache = {};
+    RS.selected = null; RS.time = null; RS.error = ''; RS.fallback = false; RS.cache = {};
     $('rs-tz').textContent = isIndia(booking.timezone) ? 'Times are in India time (IST).' : 'Times are in your time zone (' + zoneLabel(booking.timezone).replace(/ time$/, '') + ').';
     $('rs-current').innerHTML = 'Currently booked for <strong>' + esc(rsWhen(booking.slotDate, booking.slotTime)) + '</strong>';
     var modal = $('rs-modal');

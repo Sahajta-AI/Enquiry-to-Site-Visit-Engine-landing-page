@@ -213,6 +213,9 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     await pay(p, 'cancel');
     await sleep(1500);
     check(S, 'back on step 1, can pay again, nothing charged', (await step(p)) === 'wizard-step-1' && !(await p.ev(`document.getElementById('btn-pay').disabled`)) && (await get('/__fake/state')).payments.length === before);
+    // Fee flow 17 (7 Dec, point 11): closed without trying -> quietly: no "didn't go through", no PaymentFailed
+    check(S, 'point 11: no failure message, Pay button says Pay', await p.ev(`(function(){var b=document.getElementById('pay-failed');return (!b||b.hidden)&&!/didn.t go through/i.test(document.getElementById('wizard-step-1').innerText)&&!/try again/i.test(document.getElementById('btn-pay').textContent)})()`), await p.ev(`document.getElementById('wizard-step-1').innerText.slice(0,300)`));
+    check(S, 'point 11: no PaymentFailed sent', !(await p.ev(`JSON.stringify((window.fbq&&window.fbq.queue)||[])`)).includes('PaymentFailed'));
     await p.close();
   }
 
@@ -427,8 +430,9 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     let uid = p.ids.uid; const md = { paid: 'yes', lead_event_id: p.ids.id };
     for (let n = 1; n <= 3; n++) {
       await p.ev(`document.getElementById('ty-resched-link').click()`);
-      await p.waitFor(`!!document.querySelector('#rs-picker .cal-day-cell.available')`, 8000);
-      await p.ev(`(function(){const d=[...document.querySelectorAll('#rs-picker .cal-day-cell.available')];d[Math.min(${n},d.length-1)].click()})()`);
+      await p.waitFor(`!!document.querySelector('#rs-picker .week-day.available')`, 8000);
+      if (n === 1) check(S, 'Fee flow 17 point 1: the same 7-day picker as step 2 (no month calendar)', await p.ev(`document.querySelectorAll('#rs-picker .week-day').length===7 && !document.querySelector('#rs-picker .cal-day-cell, #rs-prev')`));
+      await p.ev(`(function(){const d=[...document.querySelectorAll('#rs-picker .week-day.available')];d[Math.min(${n},d.length-1)].click()})()`);
       await p.waitFor(`!!document.querySelector('#rs-picker .time-slot-btn')`, 8000);
       await p.ev(`document.querySelector('#rs-picker .time-slot-btn').click()`);
       await p.ev(`document.getElementById('rs-confirm').click()`);

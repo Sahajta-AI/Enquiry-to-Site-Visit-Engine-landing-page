@@ -2510,3 +2510,7 @@ html.hero-zoomed .cta-box .cta-fee { font-size: 0.875rem; }
 #intake-contact-form.is-follow-up .form-row { display: none; }
 .follow-up-line { margin: 0 0 0.25rem; font-weight: 600; color: var(--green); }
 #intake-contact-form.is-follow-up .link-btn { display: inline-block; margin: 0 0 0.75rem; }
+
+/* Fee flow 17 (7 Dec, point 10): the WhatsApp way out under a failed load */
+.cal-status .cal-wa-line { margin-top: 0.75rem; }
+.cal-status .cal-wa-line a, .cal-error a { color: var(--green); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }

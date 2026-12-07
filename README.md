@@ -187,17 +187,28 @@ Before `fee-flow` is merged to `main` (only after the row 17 QA passes, Shubhang
 4. **Emails**: `NUDGES_ENABLED=1` in Production. `NUDGE_DAILY_LIMIT` set for the expected ad traffic (Fee flow 12;
    unset means 200 new unpaid sequences a day; Gmail sends up to 2,000 a day). Raise it if the "daily limit reached"
    alert comes on a day with real traffic.
-5. **Tracking**: `NEW_TRACKING=on` once the updated policy pages are live.
+5. **Tracking**: `NEW_TRACKING=on` is **required** (Fee flow 17, 7 Dec): without it the server sends no Purchase to
+   Meta and the browser fires none either, so ad spend can't be optimised on payments. Set it once the updated policy
+   pages are live (they go live with this merge).
 6. **Every Production variable set** in Vercel (Production scope), checked one by one:
    - `SITE_URL=https://warmchain.sahajta.com`
    - `CRON_SECRET` (Vercel Cron: the 15-minute Odoo signals and the 8 am daily job, which also runs the GST invoice check)
-   - QStash (the delayed emails and jobs): `QSTASH_TOKEN`, `QSTASH_CURRENT_SIGNING_KEY`, `QSTASH_NEXT_SIGNING_KEY`
-   - Upstash Redis (the store): `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`
+   - QStash (the delayed emails and jobs): `QSTASH_TOKEN`, `QSTASH_CURRENT_SIGNING_KEY`, `QSTASH_NEXT_SIGNING_KEY`.
+     About 10 messages per lead (recovery check, 15-minute order check, unpaid emails, details emails, reminders,
+     invoice and Odoo jobs, retries): QStash's free plan (1,000 a day) runs out near 100 leads a day, after which jobs
+     are refused. Use **pay-as-you-go** ($1 per 100,000 messages, no daily cap) before ads start.
+   - Upstash Redis (the store): `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`.
+     On Production, payments are **refused** without the store or QStash (Fee flow 17, 7 Dec): no silent fallback to
+     one server's memory. The first person who tries makes Shubhang get "Payments are not set up right" with the
+     missing variable.
    - Gmail (every email to leads): `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`, `GMAIL_SENDER`
    - Cal.com: `CAL_API_KEY`, `CAL_EVENT_TYPE_ID` (the live event), `CAL_WEBHOOK_SECRET` (the same secret as the live
      event's webhook)
    - Meta: `META_PIXEL_ID`, `META_CAPI_TOKEN` (and `META_GRAPH_VERSION` only to change the default); `META_TEST_EVENT_CODE`
-     is used only by the test page's live check (real events never carry it)
+     is used only by the test page's live check (real events never carry it). The Sandbox Pixel, used by previews,
+     test payments and the test page: `META_SANDBOX_PIXEL_ID`, `META_SANDBOX_CAPI_TOKEN`, `META_SANDBOX_TEST_EVENT_CODE`
+     (all environments)
+   - The test page (/tracking-test): `TEST_PAGE_PASSWORD` (a long password; without it the page stays locked)
    - Odoo: `ODOO_URL`, `ODOO_DB`, `ODOO_API_KEY`, `ODOO_V2`
    - Alerts: `RESEND_API_KEY`, `ALERT_EMAIL` (where alerts go; default the Gmail sender), `ALERT_EMAIL_TO` (the backup
      copy); `TEST_EMAILS` for test bookings on the live site

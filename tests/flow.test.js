@@ -135,19 +135,21 @@ global.fetch = async (url, opts) => {
     metaCalls.push({ url, body, event: body.data[0], at: Date.now() });
     return json({ events_received: 1, messages: [], fbtrace_id: 'trace1' });
   }
-  if (url.startsWith('https://api.cal.com/v2/slots/available') && /startTime=[^&]*T\d\d:\d\d:00\.000Z&endTime=[^&]*&eventTypeId=\d+$/.test(url) && !(refuseStarts.length + takenStarts.length)) {
+  if (url.startsWith('https://api.cal.com/v2/slots?') && !/timeZone=/.test(url) && !(refuseStarts.length + takenStarts.length)) {
     // the exact-time check after a refused booking: still open, unless the test says the time has gone
-    const mid = new Date(new Date(url.match(/startTime=([^&]+)/)[1]).getTime() + 60000).toISOString();
-    return json({ data: { slots: slotGone ? {} : { d: [{ time: mid }] } } });
+    const mid = new Date(new Date(decodeURIComponent(url.match(/[?&]start=([^&]+)/)[1])).getTime() + 60000).toISOString();
+    return json({ data: slotGone ? {} : { d: [{ start: mid }] } });
   }
-  if (url.startsWith('https://api.cal.com/v2/slots/available') && /startTime=[^&]*T\d\d:\d\d:00\.000Z&endTime=[^&]*&eventTypeId=\d+$/.test(url) && refuseStarts.length + takenStarts.length) {
+  if (url.startsWith('https://api.cal.com/v2/slots?') && !/timeZone=/.test(url) && refuseStarts.length + takenStarts.length) {
     // the exact-time check after a refused move: a refused (not taken) time is still open
-    const mid = new Date(new Date(url.match(/startTime=([^&]+)/)[1]).getTime() + 60000).toISOString();
-    return json({ data: { slots: refuseStarts.includes(mid) ? { d: [{ time: mid }] } : {} } });
+    const mid = new Date(new Date(decodeURIComponent(url.match(/[?&]start=([^&]+)/)[1])).getTime() + 60000).toISOString();
+    return json({ data: refuseStarts.includes(mid) ? { d: [{ start: mid }] } : {} });
   }
-  if (url.startsWith('https://api.cal.com/v2/slots/available')) {
+  if (url.startsWith('https://api.cal.com/v2/slots?')) {
+    assert.strictEqual(opts.headers['cal-api-version'], '2024-09-04');
     if (slotsMode === 'fail') return json({ error: 'down' }, 500);
-    return json({ data: { slots: monthSlots } });
+    // GET /v2/slots (2024-09-04): { data: { day: [{ start }] } }
+    return json({ data: Object.fromEntries(Object.entries(monthSlots).map(([d, l]) => [d, l.map(x => ({ start: x.time }))])) });
   }
   if (/^https:\/\/api\.cal\.com\/v2\/event-types\/\d+$/.test(url)) {
     return json({ data: { bookingUrl: 'https://cal.com/shubhang-sethi/enquiry-to-site-visit-engine', minimumBookingNotice: eventNotice } });
@@ -156,7 +158,7 @@ global.fetch = async (url, opts) => {
     if (calMode === 'refuse') return json({ error: 'slot taken' }, 400);
     if (calMode === 'refuse-limit' || calMode === 'refuse-limit-found') {
       // Cal.com's own 1-booking limit (its reason names the email); "found": a booking made a moment ago (two tabs)
-      if (calMode === 'refuse-limit-found') { const em = JSON.parse(opts.body).responses.email; calByEmail[em] = [{ uid: 'bk-race', createdAt: new Date().toISOString(), start: new Date(Date.now() + 86400000).toISOString(), status: 'accepted' }]; }
+      if (calMode === 'refuse-limit-found') { const em = JSON.parse(opts.body).attendee.email; calByEmail[em] = [{ uid: 'bk-race', createdAt: new Date().toISOString(), start: new Date(Date.now() + 86400000).toISOString(), status: 'accepted' }]; }
       return json({ status: 'error', error: { code: 'BadRequestException', message: "Attendee with this email can't book because the maximum number of active bookings has been reached.", details: { message: "Attendee with this email can't book because the maximum number of active bookings has been reached.", error: 'Bad Request', statusCode: 400 } } }, 400); // Cal.com API v2's exact reply (its source, errors.service.ts)
     }
     if (calMode === 'refuse-contact') return json({ status: 'error', error: { code: 'BadRequestException', message: 'Attendee email or phone number properties wrong. They must have at least one contact method (email or phone number).' } }, 400);
@@ -854,7 +856,7 @@ test('6.2 booking metadata: the source keys are saved (never in the notes) while
   assert.strictEqual(md.schedule_event_id, b.schedule_event_id);
   assert.strictEqual(md.consent_at, '2026-11-05T10:01:00.000Z');
   assert.ok(md.client_user_agent && md.client_ip);
-  const notes = calBookingPosts[0].responses.notes;
+  const notes = calBookingPosts[0].bookingFieldsResponses.notes;
   assert.ok(!/TEST123|utm_|fbp|fbc|schedule_event_id/.test(notes), 'none of it in the notes the lead sees');
   Object.entries(md).forEach(([k, v]) => { assert.ok(k.length <= 40 && String(v).length <= 500); });
 });
@@ -898,9 +900,9 @@ test('Fee flow 06.5: no booking without a paid, unused payment; the name, email 
   await seedPaid(paidId, { name: 'Real Payer', email: 'payer@example.com', whatsapp_number: '9811112222' });
   const ok = await post('/api/submit-lead', bookingBody({ lead_event_id: paidId, name: 'Someone Else', email: 'other@example.com', whatsapp_number: '9000000000' }));
   assert.strictEqual(ok.status, 200);
-  assert.strictEqual(calBookingPosts[0].responses.email, 'payer@example.com');
-  assert.strictEqual(calBookingPosts[0].responses.name, 'Real Payer');
-  assert.strictEqual(calBookingPosts[0].responses.notes, 'TEST BOOKING\nWhatsApp: +91 98111 12222', 'Fee flow 10: WhatsApp only');
+  assert.strictEqual(calBookingPosts[0].attendee.email, 'payer@example.com');
+  assert.strictEqual(calBookingPosts[0].attendee.name, 'Real Payer');
+  assert.strictEqual(calBookingPosts[0].bookingFieldsResponses.notes, 'TEST BOOKING\nWhatsApp: +91 98111 12222', 'Fee flow 10: WhatsApp only');
   assert.strictEqual(calBookingPosts[0].metadata.paid, 'yes');
   assert.strictEqual(calBookingPosts[0].metadata.lead_event_id, paidId);
   // used: the same time again gets the same booking back, another time is refused (one call per payment)
@@ -1626,7 +1628,7 @@ test('Fee flow 05.3 (Shubhang, 4 Dec): the same person (email OR WhatsApp number
   assert.deepStrictEqual(await (await rawPost('/api/pay/resume', { code })).json(), { ok: true, firstName: 'Pay' });
   const booked = await (await rawPost('/api/submit-lead', slotFor({ pay_code: code }))).json();
   assert.strictEqual(booked.success, true);
-  assert.strictEqual(calBookingPosts[0].responses.email, 'pay@example.com');
+  assert.strictEqual(calBookingPosts[0].attendee.email, 'pay@example.com');
   assert.strictEqual((await payStatus('lead_event_id=' + b.lead_event_id)).booked, true);
   // used: a new step 1 by the same person is a normal payment again (a new call)
   assert.ok((await payOrder(step1({ lead_event_id: crypto.randomUUID() }))).body.checkout);
@@ -1659,7 +1661,7 @@ test('Fee flow 07 recovery: 30 minutes after paying with no booking, a "Pick you
   assert.deepStrictEqual(await (await rawPost('/api/pay/resume', { code: 'B'.repeat(22) })).json(), { ok: false, reason: 'invalid' });
   const r = await (await rawPost('/api/submit-lead', slotFor({ pay_code: code }))).json();
   assert.strictEqual(r.success, true);
-  assert.strictEqual(calBookingPosts[0].responses.email, 'late@example.com');
+  assert.strictEqual(calBookingPosts[0].attendee.email, 'late@example.com');
   // Fee flow 06 point g: after booking, the link only opens step 3, until the company details are saved once
   const st3 = await (await rawPost('/api/pay/resume', { code })).json();
   assert.deepStrictEqual([st3.ok, st3.firstName, st3.step], [true, 'Late', 3]);
@@ -1704,8 +1706,9 @@ test('Fee flow 06 (6 Dec, 1): a Razorpay test key on the live site is refused: n
     assert.strictEqual(rzp.configured(), false);
     assert.match(rzp.problem(), /test key \(rzp_test_\) is set on the live site/);
     process.env.RAZORPAY_KEY_ID = 'rzp_live_real';
-    assert.strictEqual(rzp.configured(), true, 'a live key on the live site is fine');
-    assert.strictEqual(rzp.problem(), '');
+    // Fee flow 17 point 16: a live key is fine, but never with the store in memory (no Upstash) on Production
+    assert.strictEqual(rzp.configured(), false, 'no Upstash on Production: refused');
+    assert.match(rzp.problem(), /UPSTASH_REDIS_REST_URL or UPSTASH_REDIS_REST_TOKEN is not set on the live site/);
     process.env.RAZORPAY_KEY_ID = 'rzp_test_abc123';
     const r = await payOrder(step1({ email: 'prodtest@example.com', whatsapp_number: '9822233301' }));
     assert.strictEqual(r.status, 503);
@@ -3517,4 +3520,35 @@ test('Fee flow 17 (6 Dec): the unpaid "Cal.com didn\'t answer" re-check is held 
     assert.match(last, /^skipped:cal-no-answer/, 'capped');
     assert.strictEqual(sent.filter(e => e.to === 'cap17@example.com').length, 0, 'never "you haven\'t paid" meanwhile');
   } finally { calUpcomingDown = false; }
+});
+
+test('Fee flow 17 point 7: Cal.com\'s cancel half of a move (BOOKING_CANCELLED with rescheduled = true, no canceller) never re-opens the payment', async () => {
+  reset();
+  const b = step1({ email: 'movecancel@example.com', whatsapp_number: '9822233377' });
+  await payNow(b);
+  await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id }));
+  await sendWebhook(JSON.stringify({ triggerEvent: 'BOOKING_CANCELLED', payload: {
+    uid: 'bk-resume-1', eventTypeId: 7785231, startTime: new Date(Date.now() + 86400000).toISOString(), rescheduled: true,
+    organizer: { email: 'shubhang@sahajta.com' }, attendees: [{ name: 'Pay Person', email: 'movecancel@example.com', timeZone: 'Asia/Kolkata' }],
+    metadata: { paid: 'yes', lead_event_id: b.lead_event_id }
+  } }));
+  await new Promise(r => setTimeout(r, 100));
+  const rec = await store.get('pay:' + b.lead_event_id);
+  assert.strictEqual(rec.booking.uid, 'bk-resume-1', 'still used by the (moved) call');
+  assert.ok(!rec.booking.cancelledAt && !rec.booking.cancelPending, 'not marked cancelled');
+  assert.ok(!rec.reentitled, 'no free extra call');
+  assert.ok(!sent.some(e => e.subject === 'Their payment can book again'));
+});
+
+test('Fee flow 17 point 8: an alert that no path could send (Gmail and Resend both down) is not marked sent: the next try goes out', async () => {
+  reset();
+  const alerts = require(path.join(tmp, 'lib', 'alerts.js'));
+  const realFetch = global.fetch;
+  global.fetch = async (url, opts) => (String(url).includes('gmail.googleapis.com') || String(url) === 'https://api.resend.com/emails') ? new Response('{}', { status: 500 }) : realFetch(url, opts);
+  let first;
+  try { first = await alerts.send('Money alert', 'text', 'once-key-8'); } finally { global.fetch = realFetch; }
+  assert.strictEqual(first, false);
+  assert.strictEqual(await store.get('alerted:once-key-8'), null, 'the once-key is gone');
+  assert.strictEqual(await alerts.send('Money alert', 'text', 'once-key-8'), true, 'sent on the next try');
+  assert.strictEqual(await alerts.send('Money alert', 'text', 'once-key-8'), false, 'and only once after that');
 });

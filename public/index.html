@@ -25,9 +25,22 @@
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 
+  <!-- Fee flow 17 (7 Dec): the sales video starts sooner. The connection to Mux opens now, and hls.js (our own copy) starts
+       loading now, on browsers that need it (iPhones and Safari play the stream on their own). -->
+  <link rel="preconnect" href="https://stream.mux.com" crossorigin>
+  <script>
+    (function () {
+      var ua = navigator.userAgent;
+      var safari = /^((?!chrome|chromium|android|crios|fxios|edg).)*safari/i.test(ua);
+      if (safari || !window.MediaSource) return;
+      var l = document.createElement('link');
+      l.rel = 'preload'; l.as = 'script'; l.href = '/js/vendor/hls-1.6.13.min.js';
+      document.head.appendChild(l);
+    })();
+  </script>
   <link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/syne-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/css/main.css?v=2.18.0">
+  <link rel="stylesheet" href="/css/main.css?v=2.18.1">
 
   <!-- Links with a code (/?r= a nudge, /?p= "Pick your time", /?u= an unpaid follow-up, /?d= "Complete your details", /?pay_s= back from Razorpay's
        redirect): keep the code in session memory and take it out of the address BEFORE the Meta Pixel and Clarity load,
@@ -214,7 +227,7 @@
         <div class="t-grid">
           <article class="t-card">
             <div class="video-wrapper t-video">
-              <video preload="metadata" playsinline poster="/videos/lorenz.webp?v=2">
+              <video preload="none" playsinline poster="/videos/lorenz.webp?v=2">
                 <source src="/videos/lorenz.mp4" type="video/mp4">
               </video>
               <button type="button" class="video-play-overlay" aria-label="Play video from Lorenz Mier">
@@ -236,7 +249,7 @@
           </article>
           <article class="t-card">
             <div class="video-wrapper t-video">
-              <video preload="metadata" playsinline poster="/videos/renuka.webp?v=2">
+              <video preload="none" playsinline poster="/videos/renuka.webp?v=2">
                 <source src="/videos/renuka.mp4" type="video/mp4">
               </video>
               <button type="button" class="video-play-overlay" aria-label="Play video from Renuka">
@@ -258,7 +271,7 @@
           </article>
           <article class="t-card">
             <div class="video-wrapper t-video">
-              <video preload="metadata" playsinline poster="/videos/jashwant.webp?v=2">
+              <video preload="none" playsinline poster="/videos/jashwant.webp?v=2">
                 <source src="/videos/jashwant.mp4" type="video/mp4">
               </video>
               <button type="button" class="video-play-overlay" aria-label="Play video from Jashwant">
@@ -280,7 +293,7 @@
           </article>
           <article class="t-card">
             <div class="video-wrapper t-video">
-              <video preload="metadata" playsinline poster="/videos/rahul-jain.webp?v=2">
+              <video preload="none" playsinline poster="/videos/rahul-jain.webp?v=2">
                 <source src="/videos/rahul-jain.mp4" type="video/mp4">
               </video>
               <button type="button" class="video-play-overlay" aria-label="Play video from Rahul Jain">
@@ -302,7 +315,7 @@
           </article>
           <article class="t-card">
             <div class="video-wrapper t-video">
-              <video preload="metadata" playsinline poster="/videos/ashok-vidyasagar.webp?v=2">
+              <video preload="none" playsinline poster="/videos/ashok-vidyasagar.webp?v=2">
                 <source src="/videos/ashok-vidyasagar.mp4" type="video/mp4">
               </video>
               <button type="button" class="video-play-overlay" aria-label="Play video from Ashok Vidyasagar">
@@ -471,7 +484,7 @@
        data-tz-line="Times in your time zone ({zone})"
        data-label-morning="Morning"
        data-label-afternoon="Afternoon and evening"
-       data-msg-pay-error="We couldn’t start the payment. Please try again, or WhatsApp us."
+       data-msg-pay-error="We couldn’t start the payment. Please try again."
        data-msg-pay="Pay ₹299 + GST and pick a time"
        data-msg-pay-wait="Opening secure payment…"
        data-err-phone-intl="Please enter your number with the country code, like +971 50 123 4567.">
@@ -636,6 +649,6 @@
   </div>
 
   <script src="/js/sv-core.js?v=1.0.4" defer></script>
-  <script src="/js/app.js?v=2.20.4" defer></script>
+  <script src="/js/app.js?v=2.21.0" defer></script>
 </body>
 </html>

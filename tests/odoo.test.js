@@ -92,7 +92,7 @@ function fakeOdoo(model, method, a) {
     if (n === 'Warm-Chain System') return tagExists ? [{ id: WC }] : [];
     return payTags && (n === 'Unpaid' || n === 'Fee paid') ? [{ id: n === 'Unpaid' ? 21 : 22 }] : [];
   }
-  if (model === 'res.country.state') return [{ id: a.domain[1][2] === 'Karnataka' ? 593 : 600 }];
+  if (model === 'res.country.state') return a.domain[1][2] === 'Ladakh' ? [] : [{ id: a.domain[1][2] === 'Karnataka' ? 593 : 600 }]; // Fee flow 17 point 13: Odoo has no 'Ladakh'
   // Fee flow 11: the invoice chain (product 17, the Razorpay journal 9, invoices, and Odoo's three wizards)
   if (model === 'product.product') return [{ id: 17 }];
   if (model === 'account.journal') return [{ id: 9 }];
@@ -971,15 +971,31 @@ test('V2 Odoo 4: an amount already in Expected Revenue or MRR is never overwritt
   assert.strictEqual(leads[0].recurring_plan, 2, 'its plan kept too');
 });
 
-test('V2 Odoo 1: the same email or phone again reuses the Contact and the lead; a saved email is never replaced', async () => {
+test('V2 Odoo 1: the same email again reuses the Contact and the lead; Fee flow 17 point 14: the same phone with ANOTHER email never lands on that lead (a new lead, Shubhang told once)', async () => {
   v2on();
   const b = leadBody({ whatsapp_number: '9811111111' });
   await sendLead(b);
   await sendLead(leadBody({ email: b.email, whatsapp_number: '9811111111' })); // a new visit, same email
-  await sendLead(leadBody({ email: 'second' + (++n) + '@example.com', whatsapp_number: '9811111111' })); // same phone, other email
   assert.strictEqual(leads.length, 1, 'one lead');
   assert.strictEqual(partners.length, 2, 'one company and one person');
+  const other = 'second' + (++n) + '@example.com';
+  await sendLead(leadBody({ email: other, whatsapp_number: '9811111111' })); // same phone, other email
+  assert.strictEqual(leads.length, 2, 'not put on the first person\'s lead: a lead of its own');
   assert.strictEqual(leads[0].email_from, b.email.toLowerCase(), 'the saved email stays');
+  assert.strictEqual(leads[1].email_from, other, 'the new lead has the new email');
+  await new Promise(r => setTimeout(r, 50));
+  assert.strictEqual(sent.filter(e => e.subject === 'Same WhatsApp number, different email in Odoo').length, 1, 'Shubhang is told once');
+});
+
+test('Fee flow 17 point 14: a lead found by phone with NO email is still used (and gets the email)', async () => {
+  v2on();
+  const b = leadBody({ whatsapp_number: '9811111122' });
+  await sendLead(b);
+  leads[0].email_from = ''; leads[0].email_normalized = '';
+  const e2 = 'noemail' + (++n) + '@example.com';
+  await sendLead(leadBody({ email: e2, whatsapp_number: '9811111122' }));
+  assert.strictEqual(leads.length, 1, 'the same lead');
+  assert.strictEqual(leads[0].email_from, e2, 'its missing email is filled');
 });
 
 test('V2 Odoo 1: a company is found ignoring capitals and extra spaces; a % or _ in a name is not a wildcard', async () => {
@@ -2493,4 +2509,47 @@ test('Fee flow 17 (6 Dec): a held invoice leaves the daily list after 5 checks w
     try { await inv.creditNote(id2); } finally { store.set = realSet; }
     assert.strictEqual(ttl, 600);
   } finally { moveTotal = 352.82; delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }
+});
+
+test('Fee flow 17 point 12: a refund between posting the invoice and registering its payment: no credit note against an unpaid invoice (held, Shubhang told once); once the invoice is paid, the credit note is made', async () => {
+  v2on();
+  const inv = require(path.join(tmp, 'lib', 'odooinvoice.js'));
+  process.env.RAZORPAY_KEY_ID = 'rzp_live_x'; process.env.VERCEL_ENV = 'production';
+  try {
+    const id = crypto.randomUUID();
+    await seedLive(id, 'pay_UNP12', { email: 'unp12@example.in' });
+    assert.strictEqual(await inv.issue(id, '1 hour after paying'), 'issued');
+    const m = moves.find(x => x.ref === 'pay_UNP12');
+    m.payment_state = 'not_paid'; // as if the run stopped after posting, before "Register payment"
+    await store.del('inv:pay_UNP12');
+    await store.update('pay:' + id, { status: 'refunded', refundId: 'rfnd_U12', refundPaise: 35282 });
+    const q = queued.length;
+    assert.strictEqual(await inv.creditNote(id), 'held:unpaid-invoice');
+    assert.strictEqual(await inv.creditNote(id), 'held:unpaid-invoice');
+    assert.ok(!moves.some(x => x.move_type === 'out_refund' && x.reversed_entry_id === m.id), 'no credit note');
+    assert.strictEqual(sent.filter(e => e.subject === 'A credit note is waiting: its invoice is not paid in Odoo').length, 1, 'told once');
+    assert.ok(queued.length >= q + 2, 'looked at again later');
+    m.payment_state = 'paid';
+    assert.strictEqual(await inv.creditNote(id), 'credited');
+    const cn = moves.find(x => x.move_type === 'out_refund' && x.reversed_entry_id === m.id);
+    assert.deepStrictEqual([cn.state, cn.payment_state], ['posted', 'paid']);
+  } finally { delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }
+});
+
+test('Fee flow 17 point 13: a state Odoo can\'t find (GSTIN for Ladakh, no such state in Odoo): the invoice stays a draft, Shubhang told; never posted without a place of supply', async () => {
+  v2on();
+  const inv = require(path.join(tmp, 'lib', 'odooinvoice.js'));
+  process.env.RAZORPAY_KEY_ID = 'rzp_live_x'; process.env.VERCEL_ENV = 'production';
+  try {
+    const id = crypto.randomUUID();
+    await seedLive(id, 'pay_LDK13', { email: 'ldk13@example.in', company: { company: 'Ladakh Homes', city: 'Leh', gstin: '38AAPFU0939F1ZV' } });
+    const r = await inv.issue(id, '1 hour after paying');
+    assert.match(r, /^held:state/);
+    const m = moves.find(x => x.ref === 'pay_LDK13');
+    assert.strictEqual(m.state, 'draft', 'never posted');
+    const al = sent.filter(e => e.subject === 'A GST invoice was left in draft').pop();
+    assert.ok(al, 'Shubhang is told');
+    const body = al.mime + al.mime.split(/\r?\n\r?\n/).map(x => { try { return Buffer.from(x.replace(/\s+/g, ''), 'base64').toString('utf8'); } catch (e) { return ''; } }).join('\n');
+    assert.match(body, /Odoo has no Indian state named "Ladakh"/);
+  } finally { delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }
 });

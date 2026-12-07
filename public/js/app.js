@@ -414,7 +414,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (data && data.code === 'already-booked') { setPaying(false); showAlreadyBookedOnStep1(data); return; }
     if (data && data.code === 'already-paid') { setPaying(false); showAlreadyPaid(data.error); return; }
     if (data && data.code === 'cancel-pending') { setPaying(false); onCancelPending(data.error); return; }
-    if (!res || !data || !data.ok || !data.checkout) { setPaying(false); showPayError(msg('msgPayError')); return; }
+    if (!res || !data || !data.ok || !data.checkout) { setPaying(false); showPayErrorWithWa(res && res.status === 429 ? 'Too many tries. Please wait a few minutes.' : msg('msgPayError'), 'Or WhatsApp us.'); return; }
     wizardState.payTest = !!data.test;
     if (!firedOnce.InitiateCheckout) {
       firedOnce.InitiateCheckout = true;
@@ -655,7 +655,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (data && data.code === 'cancel-pending') { setPaying(false); onCancelPending(data.error); return; }
     if (!res || !data || !data.ok || !data.checkout) {
       setPaying(false);
-      showPayError(res && res.status === 429 ? 'Too many tries. Please wait a few minutes, or WhatsApp us.' : msg('msgPayError'));
+      // Fee flow 17 (7 Dec, point 10): never only 'Try again': the WhatsApp link too
+      showPayErrorWithWa(res && res.status === 429 ? 'Too many tries. Please wait a few minutes.' : msg('msgPayError'), 'Or WhatsApp us.');
       return;
     }
     wizardState.payTest = !!data.test;
@@ -743,7 +744,7 @@ document.addEventListener('DOMContentLoaded', () => {
     try { rzp = new window.Razorpay(options); } catch (err) {
       setPaying(false);
       keep.del('sv_paying');
-      showPayError(msg('msgPayError'));
+      showPayErrorWithWa(msg('msgPayError'), 'Or WhatsApp us.');
       return;
     }
     activeRzp = rzp;
@@ -844,6 +845,17 @@ document.addEventListener('DOMContentLoaded', () => {
     pollTimer = setTimeout(poll, 5000);
   }
 
+  function closedWithoutPaying() {
+    clearTimeout(pollTimer);
+    pollTimer = 0;
+    keep.del('sv_paying');
+    dismissNeedsReport = false;
+    showPayError('');
+    if (payFailedBox) payFailedBox.hidden = true;
+    goToStep('1');
+    setPaying(false);
+  }
+
   function noMoneyTaken() {
     clearTimeout(pollTimer);
     pollTimer = 0;
@@ -875,6 +887,9 @@ document.addEventListener('DOMContentLoaded', () => {
       onPaid({});
       return;
     }
+    // Fee flow 17 (7 Dec, point 11): closed without trying to pay (no payment on the order) -> back to step 1 quietly:
+    // no "didn't go through", no PaymentFailed. A real failed try still shows it.
+    if (pollMode === 'check' && data && data.attempt === 'none' && data.status !== 'pending') { closedWithoutPaying(); return; }
     if (pollMode === 'check' && data && (data.attempt === 'none' || data.attempt === 'failed')) { noMoneyTaken(); return; }
     if (pollMode === 'verify' && data && data.status === 'failed' && Date.now() > pollUntil - 50000) { keep.del('sv_paying'); showPayFailed(); return; }
     if (Date.now() > pollUntil) { showSlow(true); pollTimer = setTimeout(poll, 10000); return; } // still asking, slower
@@ -1087,6 +1102,7 @@ document.addEventListener('DOMContentLoaded', () => {
           <div class="cal-status">
             <p>${msg('msgLoadError')}</p>
             <button type="button" class="cal-retry" id="cal-retry">${msg('msgRetry')}</button>
+            <p class="cal-wa-line"><a href="https://wa.me/${waNumber}" target="_blank" rel="noopener">Or WhatsApp us and we’ll book it for you.</a></p>
           </div>`;
         container.querySelector('#cal-retry').addEventListener('click', () => {
           picker.loadError = false;
@@ -1173,7 +1189,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const isConfirmDisabled = !picker.selectedDate || !picker.selectedTimeStr;
 
       container.innerHTML = `
-        ${picker.bookingError ? `<p class="cal-error" role="alert">${msg(picker.bookingError === 'taken' ? 'msgTaken' : 'msgBookingError')}</p>` : ''}
+        ${picker.bookingError ? `<p class="cal-error" role="alert">${msg(picker.bookingError === 'taken' ? 'msgTaken' : 'msgBookingError')}${picker.bookingError === 'taken' ? '' : ` <a href="https://wa.me/${waNumber}" target="_blank" rel="noopener">Or WhatsApp us and we’ll book it for you.</a>`}</p>` : ''}
         <div class="month-calendar-wrapper week-picker">
           <div class="week-days" role="group" aria-label="The next 7 days">${daysGridHtml}</div>
           <div class="time-slots-container">${slotsHtml}</div>
@@ -1892,6 +1908,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let sourceReady = null; // a promise, once the address is attached
     let attached = false;   // true once it is attached (so a tap can play at once)
     const isStream = (u) => /\.m3u8(\?|$)/i.test(u);
+    const HLS_SRC = '/js/vendor/hls-1.6.13.min.js';
     const attachSource = (u) => {
       // Built-in streaming only on Safari and iPhones (they do it well). Desktop Chrome says "maybe" but doesn't play it.
       const safari = /^((?!chrome|chromium|android|crios|fxios|edg).)*safari/i.test(navigator.userAgent);
@@ -1904,14 +1921,17 @@ document.addEventListener('DOMContentLoaded', () => {
         const go = () => {
           const Hls = window.Hls;
           if (!Hls || !Hls.isSupported()) { salesVideo.src = u; resolve(); return; } // last resort: try it directly
-          const hls = new Hls({ capLevelToPlayerSize: true });
+          // startLevel 0: the first seconds come in the lowest quality (a small download, so the first frame shows fast),
+          // then hls.js steps up to what the viewer's internet and screen can take (Fee flow 17, 7 Dec)
+          const hls = new Hls({ capLevelToPlayerSize: true, startLevel: 0 });
           hls.loadSource(u);
           hls.attachMedia(salesVideo);
           resolve();
         };
         if (window.Hls) { go(); return; }
+        // Fee flow 17 (7 Dec): hls.js from our own site (the <head> already started loading it, so this is usually instant)
         const s = document.createElement('script');
-        s.src = 'https://cdn.jsdelivr.net/npm/hls.js@1.6.13/dist/hls.min.js';
+        s.src = HLS_SRC;
         s.async = true;
         s.onload = go;
         s.onerror = go;
@@ -2069,8 +2089,8 @@ document.addEventListener('DOMContentLoaded', () => {
       } catch (err) {}
       if (cfg.salesVideoPoster) salesVideo.poster = cfg.salesVideoPoster;
       if (cfg.salesVideoCaptions) loadCaptions(cfg.salesVideoCaptions);
-      // The poster shows at once; the video itself only starts downloading after the page has loaded,
-      // so the landing page's own speed is not affected (Shubhang, 15 Nov)
+      // The poster shows at once. The stream is attached as soon as the page is ready (Fee flow 17, 7 Dec: it used to
+      // wait for the whole page to load, which cost 2 to 8 seconds on a phone); it starts with the lowest quality.
       salesVideo.hidden = false;
       const ph = document.getElementById('sales-placeholder');
       if (ph) ph.hidden = true;
@@ -2086,8 +2106,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
       };
       if (wantSound) { start(); startWithSound(); return; }
-      if (document.readyState === 'complete') start();
-      else window.addEventListener('load', start, { once: true });
+      start();
     };
 
     const cfgPromise = window.SVTrack ? window.SVTrack.config() : fetch('/api/config').then(r => r.json());

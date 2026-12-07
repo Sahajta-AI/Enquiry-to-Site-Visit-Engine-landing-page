@@ -339,8 +339,10 @@ app.post('/api/cal-webhook', async (req, res) => {
     if (out.movedUid) {
       try { await lwebhook.queueMoved(out.movedUid, out.dueAt); } catch (err) { console.error('❌ [/api/cal-webhook moved email]:', logsafe.safe(err.message)); }
     }
-    try { await lodooleads.onWebhook(req.body); } catch (err) { console.error('❌ [/api/cal-webhook Odoo]:', logsafe.safe(err.message)); }
+    // Fee flow 17 (7 Dec, point 15): the payment step first (a host cancel re-opens the booking, a move is counted), so a
+    // slow Odoo can never use up the time it needs. Then Odoo.
     await lpayments.onCalWebhook(req.body); // an unpaid booking is flagged; a paid call we cancel can book again (never throws)
+    try { await lodooleads.onWebhook(req.body); } catch (err) { console.error('❌ [/api/cal-webhook Odoo]:', logsafe.safe(err.message)); }
   });
 });
 
@@ -421,17 +423,11 @@ app.get('/api/available-slots', async (req, res) => {
       const startTime = `${monthStr}-01T00:00:00.000Z`;
       const endTime = `${monthStr}-${String(lastDay).padStart(2, '0')}T23:59:59.000Z`;
 
-      const calRes = await fetch(`https://api.cal.com/v2/slots/available?startTime=${startTime}&endTime=${endTime}&eventTypeId=${lcfg.eventTypeId()}&timeZone=${encodeURIComponent(userTimeZone)}`, {
-        headers: {
-          'Authorization': `Bearer ${calApiKey}`,
-          'User-Agent': 'Sahajta-AI-Server/1.0 (Node.js)'
-        },
-        signal: AbortSignal.timeout(8000)
-      });
+      const calRes = await lcal.fetchSlots(startTime, endTime, { timeZone: userTimeZone, apiKey: calApiKey }); // Fee flow 17 point 9
 
       if (!calRes.ok) slotsFailed = true;
       if (calRes.ok) {
-        const data = await calRes.json();
+        const data = { data: { slots: calRes.slots } };
         const slotsByDate = {};
         const startsByDate = {}; // the exact moment of each time, same order: the form hides times that have gone
         const availableDates = [];
@@ -473,16 +469,10 @@ app.get('/api/available-slots', async (req, res) => {
     try {
       const startTime = `${dateStr}T00:00:00.000Z`;
       const endTime = `${dateStr}T23:59:59.000Z`;
-      const calRes = await fetch(`https://api.cal.com/v2/slots/available?startTime=${startTime}&endTime=${endTime}&eventTypeId=${lcfg.eventTypeId()}&timeZone=${encodeURIComponent(userTimeZone)}`, {
-        headers: {
-          'Authorization': `Bearer ${calApiKey}`,
-          'User-Agent': 'Sahajta-AI-Server/1.0 (Node.js)'
-        },
-        signal: AbortSignal.timeout(8000)
-      });
+      const calRes = await lcal.fetchSlots(startTime, endTime, { timeZone: userTimeZone, apiKey: calApiKey }); // Fee flow 17 point 9
       if (!calRes.ok) slotsFailed = true;
       if (calRes.ok) {
-        const data = await calRes.json();
+        const data = { data: { slots: calRes.slots } };
         const slotsList = [];
         if (data && data.data && data.data.slots) {
           for (const k in data.data.slots) {
@@ -883,24 +873,25 @@ app.post('/api/submit-lead', async (req, res) => {
           headers: {
             'Authorization': `Bearer ${calApiKey}`,
             'Content-Type': 'application/json',
+            // Fee flow 17 (7 Dec, point 9): pinned like the other Cal.com calls (2024-08-13: attendee + bookingFieldsResponses)
+            'cal-api-version': '2024-08-13',
             'User-Agent': 'Sahajta-AI-Server/1.0 (Node.js)'
           },
           signal: AbortSignal.timeout(8000),
           body: JSON.stringify({
             start: startDt.toISOString(),
             eventTypeId: lcfg.eventTypeId(),
-            timeZone: bookingZone,
-            language: 'en',
+            attendee: { name, email, timeZone: bookingZone, language: 'en' },
             // Hidden: the source data and flags (never in the notes, which the lead sees)
             metadata: lbookingmeta.buildBookingMetadata({ body: req.body, req, nudgeRec, test, leadEventId, scheduleId, bookingCode, paid: true, payRec: paid && paid.rec }),
-            responses: { name, email, notes }
+            bookingFieldsResponses: { notes }
           })
         });
 
         if (calRes.ok) {
           calAccepted = true;
           const calData = await calRes.json().catch(() => ({}));
-          googleMeetUrl = calData.data?.videoCallUrl || calData.data?.location || null;
+          googleMeetUrl = [calData.data?.meetingUrl, calData.data?.videoCallUrl, calData.data?.location].find(u => /^https?:\/\//.test(String(u || ""))) || null;
           bookingUid = calData.data?.uid || null;
           rescheduleUrl = bookingUid ? `https://cal.com/reschedule/${encodeURIComponent(bookingUid)}` : null;
           console.log(`✅ [Cal.com booking]: created, uid ${logsafe.maskCode(bookingUid)}`);

@@ -35,13 +35,13 @@ global.fetch = async (url, opts) => {
   if (url === 'https://api.razorpay.com/v1/orders') { const b = JSON.parse(opts.body); const o = Object.assign({ id: 'order_Q' + (++S.n), status: 'created' }, b); S.orders[o.id] = o; return J(o); }
   let m = url.match(/razorpay\.com\/v1\/payments\/([^/]+)$/); if (m) return S.payments[m[1]] ? J(S.payments[m[1]]) : J({}, 400);
   m = url.match(/razorpay\.com\/v1\/orders\/([^/]+)\/payments$/); if (m) return J({ items: Object.values(S.payments).filter(p => p.order_id === m[1]) });
-  if (url.startsWith('https://api.cal.com/v2/slots/available')) return J({ data: { slots: slotTimes() } });
+  if (url.startsWith('https://api.cal.com/v2/slots?')) return J({ data: Object.fromEntries(Object.entries(slotTimes()).map(([d, l]) => [d, l.map(x => ({ start: x.time }))])) });
   if (/api\.cal\.com\/v2\/event-types\//.test(url)) return J({ data: { minimumBookingNotice: 120, bookingUrl: 'https://cal.com/x/test' } });
   if (url === 'https://api.cal.com/v2/bookings' && opts.method === 'POST') {
     const b = JSON.parse(opts.body);
     if (S.takeNext) { S.takeNext = false; S.taken.add(new Date(b.start).toISOString()); }
     if (S.taken.has(new Date(b.start).toISOString())) return J({ error: { message: 'no available users found' } }, 400);
-    const rec = { uid: 'bk-qa-' + (S.bookings.length + 1), start: b.start, name: b.responses.name, email: b.responses.email, metadata: b.metadata };
+    const rec = { uid: 'bk-qa-' + (S.bookings.length + 1), start: b.start, name: b.attendee.name, email: b.attendee.email, metadata: b.metadata };
     S.bookings.push(rec);
     return J({ data: { uid: rec.uid, start: rec.start, meetingUrl: 'https://meet.google.com/qa' } });
   }
