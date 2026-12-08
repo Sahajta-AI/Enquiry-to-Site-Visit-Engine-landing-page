@@ -40,7 +40,7 @@
   </script>
   <link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/syne-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/css/main.css?v=2.18.3">
+  <link rel="stylesheet" href="/css/main.css?v=2.18.5">
 
   <!-- Links with a code (/?r= a nudge, /?p= "Pick your time", /?u= an unpaid follow-up, /?d= "Complete your details", /?pay_s= back from Razorpay's
        redirect): keep the code in session memory and take it out of the address BEFORE the Meta Pixel and Clarity load,
@@ -590,7 +590,7 @@
         <div class="wizard-step" id="wizard-step-2" data-progress-label="Step 2 of 3" data-progress="66%">
           <p class="paid-banner" id="paid-banner"><span aria-hidden="true">✓</span> Payment received. Now pick your time.</p>
           <p class="welcome-line" id="welcome-line" data-clarity-mask="true" hidden></p>
-          <h3 class="wizard-question-title">Pick a time for your 45-minute call</h3>
+          <h3 class="wizard-question-title">Pick a time for your <span class="nowrap">45-minute</span> call</h3>
           <p class="tz-line" id="tz-line"></p>
           <div id="cal-embed-container" aria-live="polite"></div>
           <p class="start-again-row" id="start-again-row" hidden><button type="button" class="link-btn" id="btn-start-again">Not you? Start again</button></p>
@@ -599,36 +599,36 @@
         <!-- STEP 3: company details (after the booking; skipping keeps the booking) -->
         <div class="wizard-step" id="wizard-step-3" data-progress-label="Step 3 of 3" data-progress="100%">
           <p class="paid-banner"><span aria-hidden="true">✓</span><b class="slot-saved">Slot saved: <i id="slot-saved-when"></i></b></p>
-          <h3 class="wizard-question-title">One last step to finish your booking</h3>
-          <p class="details-line">I need this to prepare for your call. It takes less than a minute.</p>
+          <h3 class="wizard-question-title">Almost done</h3>
+          <p class="details-line">A few quick details, so I come to your call ready.</p>
           <form id="company-form" novalidate>
             <div class="form-row">
               <div class="form-group">
-                <label class="form-label" for="field-company">Company or project name</label>
-                <input type="text" id="field-company" class="form-input" maxlength="100" autocomplete="organization" enterkeyhint="next">
+                <label class="form-label" for="field-company">Company or project <span class="nowrap">name <span class="req" aria-hidden="true">★</span></span></label>
+                <input type="text" id="field-company" class="form-input" placeholder="Sunrise Homes" aria-required="true" maxlength="100" autocomplete="organization" enterkeyhint="next">
                 <span class="error-msg" id="err-company">Please enter your company or project name.</span>
               </div>
               <div class="form-group">
-                <label class="form-label" for="field-role">Your role</label>
-                <input type="text" id="field-role" class="form-input" maxlength="60" autocomplete="organization-title" enterkeyhint="next">
+                <label class="form-label" for="field-role">Your <span class="nowrap">role <span class="req" aria-hidden="true">★</span></span></label>
+                <input type="text" id="field-role" class="form-input" placeholder="Founder, Sales Head" aria-required="true" maxlength="60" autocomplete="organization-title" enterkeyhint="next">
                 <span class="error-msg" id="err-role">Please enter your role.</span>
               </div>
             </div>
             <div class="form-row">
               <div class="form-group">
-                <label class="form-label" for="field-city">Project city</label>
-                <input type="text" id="field-city" class="form-input" maxlength="60" autocomplete="address-level2" enterkeyhint="next">
+                <label class="form-label" for="field-city">Project <span class="nowrap">city <span class="req" aria-hidden="true">★</span></span></label>
+                <input type="text" id="field-city" class="form-input" placeholder="Pune" aria-required="true" maxlength="60" autocomplete="address-level2" enterkeyhint="next">
                 <span class="error-msg" id="err-city">Please enter your project’s city.</span>
               </div>
               <div class="form-group">
                 <label class="form-label" for="field-gstin">GSTIN <span class="label-optional">(optional)</span></label>
-                <input type="text" id="field-gstin" class="form-input" maxlength="15" autocapitalize="characters" spellcheck="false" enterkeyhint="next">
+                <input type="text" id="field-gstin" class="form-input" placeholder="29ABCDE1234F1Z5" maxlength="15" autocapitalize="characters" spellcheck="false" enterkeyhint="next">
                 <span class="field-hint">Add it to get a GST invoice in your company’s name.</span>
                 <span class="error-msg" id="err-gstin">Please check your GSTIN. It has 15 characters, like 29ABSCS8297F1ZB.</span>
               </div>
             </div>
             <fieldset class="choice-group" id="group-leads">
-              <legend class="form-label">Paid leads a month</legend>
+              <legend class="form-label">How many paid leads do you get a <span class="nowrap">month? <span class="req" aria-hidden="true">★</span></span></legend>
               <div class="choice-row" id="choice-leads">
                 <button type="button" class="choice-chip" data-value="Under 300" aria-pressed="false">Under 300</button>
                 <button type="button" class="choice-chip" data-value="300–1,000" aria-pressed="false">300–1,000</button>
@@ -638,7 +638,7 @@
               <span class="error-msg">Please pick one.</span>
             </fieldset>
             <fieldset class="choice-group" id="group-problem">
-              <legend class="form-label">Biggest problem right now</legend>
+              <legend class="form-label">What is your biggest problem right <span class="nowrap">now? <span class="req" aria-hidden="true">★</span></span></legend>
               <div class="choice-row" id="choice-problem">
                 <button type="button" class="choice-chip" data-value="Slow replies" aria-pressed="false">Slow replies</button>
                 <button type="button" class="choice-chip" data-value="Few site visits" aria-pressed="false">Few site visits</button>

@@ -1539,6 +1539,21 @@ html.hero-zoomed .cta-box .cta-fee { font-size: 0.875rem; }
   transition: width 420ms var(--ease);
 }
 
+/* 8 Dec: the progress bar is easier to see: thicker, rounded, set in from the edges, on a light green track;
+   the step label above it is green and bold */
+.modal-header .wizard-progress-bar {
+  order: 2;
+  width: auto;
+  height: 6px;
+  margin: 0.15rem 1.5rem 0.35rem;
+  border-radius: 999px;
+  background: rgba(11, 66, 42, 0.12);
+}
+.modal-header .wizard-progress-fill { border-radius: 999px; }
+.modal-header { display: flex; flex-direction: column; }
+.modal-header .modal-header-row { order: 1; }
+.modal-header .step-pill { color: var(--green); font-weight: 700; }
+
 .modal-header-row {
   display: flex;
   align-items: center;
@@ -2513,6 +2528,13 @@ html.hero-zoomed .cta-box .cta-fee { font-size: 0.875rem; }
 /* Step 3: company details */
 .label-optional { font-weight: 500; color: var(--ink-mute); }
 
+/* 8 Dec: a small gold star marks every needed answer; GSTIN says "(optional)" */
+.req { color: var(--gold-deep); font-size: 0.8em; vertical-align: 0.1em; margin-left: 0.1em; }
+#company-form .form-input::placeholder { color: var(--ink-mute); opacity: 0.55; }
+
+/* Step 2 (8 Dec): the button already says the day and time, so the same line above it is not shown */
+#cal-embed-container .selected-slot-badge { display: none; }
+
 .field-hint {
   display: block;
   margin-top: 0.35rem;
@@ -2568,3 +2590,8 @@ html.hero-zoomed .cta-box .cta-fee { font-size: 0.875rem; }
 /* Fee flow 17 (7 Dec, point 10): the WhatsApp way out under a failed load */
 .cal-status .cal-wa-line { margin-top: 0.75rem; }
 .cal-status .cal-wa-line a, .cal-error a { color: var(--green); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+
+/* 8 Dec: on narrow phones the Pay button's text stays on one line */
+@media (max-width: 380px) {
+  #btn-pay { font-size: 1rem; padding-left: 0.75rem; padding-right: 0.75rem; white-space: nowrap; }
+}
