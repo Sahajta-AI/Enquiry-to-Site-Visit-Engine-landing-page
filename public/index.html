@@ -40,7 +40,7 @@
   </script>
   <link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/syne-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/css/main.css?v=2.18.1">
+  <link rel="stylesheet" href="/css/main.css?v=2.18.2">
 
   <!-- Links with a code (/?r= a nudge, /?p= "Pick your time", /?u= an unpaid follow-up, /?d= "Complete your details", /?pay_s= back from Razorpay's
        redirect): keep the code in session memory and take it out of the address BEFORE the Meta Pixel and Clarity load,
@@ -113,8 +113,8 @@
       <div class="container hero-inner">
         <p class="hero-pre"><span class="hl">For residential developers getting 300+ paid leads a month from Meta ads</span></p>
 
-        <h1 class="hero-title">Get more <span class="mark">site visits</span> from your paid leads, with <span class="mark">the <span class="nowrap">Warm-Chain</span> System</span> we run for you.</h1>
-        <p class="hero-sub"><strong>Replies within 60 seconds</strong>, day or night. <strong>Books the visit.</strong> <strong>Reminds the buyer.</strong> Your team sells.</p>
+        <h1 class="hero-title">Get more <span class="mark">site visits</span> from your paid leads, with the <span class="nowrap">Warm-Chain</span> System we run for you.</h1>
+        <p class="hero-sub">Replies in 60 seconds, day or night. Books the visit. Reminds the buyer.</p>
 
         <!-- 5.2 Sales video: starts muted with captions on; "Click for sound" restarts it from 0:00 with sound.
              Hosted on a video service (SALES_VIDEO_URL); until that is set, the placeholder shows. -->
@@ -146,12 +146,13 @@
           </button>
         </div>
 
+        <!-- 8 Dec (Shubhang): no box and no question line; the button sits straight under the video, then the fee line,
+             then the client faces. Keep id="cta-hero" and the .cta-fee inside it: app.js (fitHero) measures them. -->
         <div class="cta-box" id="cta-hero">
-          <p class="cta-box-question">Ready to get more site visits from the leads you already pay for?</p>
           <div class="cta-actions">
           <div class="cta-main">
             <button type="button" class="btn-primary btn-book js-open-modal">Book My Call Now!</button>
-            <p class="cta-fee">₹299 + GST application fee · Comes off your first bill if we work together</p>
+            <p class="cta-fee">₹299 + GST application fee</p>
           </div>
           <div class="client-faces">
             <span class="faces-row" aria-hidden="true">
@@ -161,7 +162,7 @@
               <picture><source srcset="/images/clients/renuka.webp?v=3" type="image/webp"><img src="/images/clients/renuka.jpg?v=3" alt="" width="40" height="40"></picture>
               <picture><source srcset="/images/clients/rahul.webp?v=3" type="image/webp"><img src="/images/clients/rahul.jpg?v=3" alt="" width="40" height="40"></picture>
             </span>
-            <p>Founders and CEOs we’ve worked with</p>
+            <p><strong>Founders and CEOs</strong> <span>we’ve worked with</span></p>
           </div>
           </div>
         </div>
@@ -201,18 +202,18 @@
 
         <div class="fee-why">
           <h3 class="fee-card-title">Why ₹299?</h3>
-          <p>The Warm-Chain System we set up for you screens your leads. So your team talks to serious buyers first.</p>
-          <p>This fee does the same for me. It screens the developers who book, so I talk to serious ones first.</p>
-          <p>If we work together, the ₹299 comes off your first bill.</p>
+          <div class="fee-why-body">
+            <p>The Warm-Chain System we set up for you screens your leads. So your team talks to serious buyers first.</p>
+            <p>This fee does the same for me. It screens the developers who book, so I talk to serious ones first.</p>
+            <p class="fee-why-credit">If we work together, the ₹299 comes off your first bill.</p>
+          </div>
         </div>
 
-        <p class="fee-note"><strong>This is not a free consultation.</strong> The call shows you what to fix. The setup and the work are what you pay for once we start working together.</p>
-
-        <p class="fee-serious">Book only if you want this running soon. If you’re just looking around, this isn’t for you yet.</p>
-
         <div class="fee-cta">
+          <!-- 8 Dec: one short line in place of the yellow "not a free consultation" box and the "Book only if" line -->
+          <p class="fee-serious">This is not a free consultation. Book only if you want this running soon.</p>
           <button type="button" class="btn-primary btn-book js-open-modal">Book My Call Now!</button>
-          <p class="cta-fee">₹299 + GST application fee · Comes off your first bill if we work together</p>
+          <p class="cta-fee">₹299 + GST application fee</p>
         </div>
       </div>
     </section>
@@ -226,16 +227,18 @@
              read first, the short story, the client's own words, name and role. No stars. -->
         <div class="t-grid">
           <article class="t-card">
-            <div class="video-wrapper t-video">
-              <video preload="none" playsinline poster="/videos/lorenz.webp?v=2">
-                <source src="/videos/lorenz.mp4" type="video/mp4">
-              </video>
-              <button type="button" class="video-play-overlay" aria-label="Play video from Lorenz Mier">
-                <span class="play-icon-badge"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></span>
-              </button>
+            <div class="t-side">
+              <div class="video-wrapper t-video">
+                <video preload="none" playsinline poster="/videos/lorenz.webp?v=2">
+                  <source src="/videos/lorenz.mp4" type="video/mp4">
+                </video>
+                <button type="button" class="video-play-overlay" aria-label="Play video from Lorenz Mier">
+                  <span class="play-icon-badge"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></span>
+                </button>
+              </div>
+              <div class="t-results"><div class="t-result"><strong>4 days → 30 min</strong><span>Work time</span></div></div>
             </div>
             <div class="t-body">
-              <div class="t-results"><div class="t-result"><strong>4 days → 30 min</strong><span>Work time</span></div></div>
               <p class="t-story">Lorenz works with patients in Belgium. Each patient used to fill a form. Then Lorenz typed it all into Excel and drew each graph by hand, one by one. It was a total mess. Now Lorenz just sends the form link to his patients. They fill it in. Their answers go into Google Sheets on their own. The graphs draw themselves. When a patient comes back, the graphs update. Lorenz sees the old and new numbers side by side. No more mess.</p>
               <blockquote class="t-quote"><p>“They have built an automation for me that makes my work flow much easier.”</p></blockquote>
               <div class="t-person">
@@ -248,16 +251,18 @@
             </div>
           </article>
           <article class="t-card">
-            <div class="video-wrapper t-video">
-              <video preload="none" playsinline poster="/videos/renuka.webp?v=2">
-                <source src="/videos/renuka.mp4" type="video/mp4">
-              </video>
-              <button type="button" class="video-play-overlay" aria-label="Play video from Renuka">
-                <span class="play-icon-badge"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></span>
-              </button>
+            <div class="t-side">
+              <div class="video-wrapper t-video">
+                <video preload="none" playsinline poster="/videos/renuka.webp?v=2">
+                  <source src="/videos/renuka.mp4" type="video/mp4">
+                </video>
+                <button type="button" class="video-play-overlay" aria-label="Play video from Renuka">
+                  <span class="play-icon-badge"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></span>
+                </button>
+              </div>
+              <div class="t-results"><div class="t-result"><strong>4× faster</strong><span>Build speed</span></div></div>
             </div>
             <div class="t-body">
-              <div class="t-results"><div class="t-result"><strong>4× faster</strong><span>Build speed</span></div></div>
               <p class="t-story">Renuka is building a health app for clinics. Her build was very slow, and she almost felt stuck. Our consultation guided her step by step. Her build moved 4 times faster. Now her app is built and ready to go live. So now she feels far more confident.</p>
               <blockquote class="t-quote"><p>“There’s a huge difference, because we have been able to make faster progress.”</p></blockquote>
               <div class="t-person">
@@ -270,16 +275,18 @@
             </div>
           </article>
           <article class="t-card">
-            <div class="video-wrapper t-video">
-              <video preload="none" playsinline poster="/videos/jashwant.webp?v=2">
-                <source src="/videos/jashwant.mp4" type="video/mp4">
-              </video>
-              <button type="button" class="video-play-overlay" aria-label="Play video from Jashwant">
-                <span class="play-icon-badge"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></span>
-              </button>
+            <div class="t-side">
+              <div class="video-wrapper t-video">
+                <video preload="none" playsinline poster="/videos/jashwant.webp?v=2">
+                  <source src="/videos/jashwant.mp4" type="video/mp4">
+                </video>
+                <button type="button" class="video-play-overlay" aria-label="Play video from Jashwant">
+                  <span class="play-icon-badge"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></span>
+                </button>
+              </div>
+              <div class="t-results"><div class="t-result"><strong>24/7</strong><span>On autopilot</span></div><div class="t-result"><strong>1 year</strong><span>Still running</span></div></div>
             </div>
             <div class="t-body">
-              <div class="t-results"><div class="t-result"><strong>24/7</strong><span>On autopilot</span></div><div class="t-result"><strong>1 year</strong><span>Still running</span></div></div>
               <p class="t-story">Jashwant runs Hexpertify, where people talk to experts. His buyers ask for help on Reddit. His team found them by hand, and many slipped away. We built an AI agent that finds them and writes each reply. It has run for a year now.</p>
               <blockquote class="t-quote"><p>“I just wanted to thank Shubhang and his team for this excellent work.”</p></blockquote>
               <div class="t-person">
@@ -292,16 +299,18 @@
             </div>
           </article>
           <article class="t-card">
-            <div class="video-wrapper t-video">
-              <video preload="none" playsinline poster="/videos/rahul-jain.webp?v=2">
-                <source src="/videos/rahul-jain.mp4" type="video/mp4">
-              </video>
-              <button type="button" class="video-play-overlay" aria-label="Play video from Rahul Jain">
-                <span class="play-icon-badge"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></span>
-              </button>
+            <div class="t-side">
+              <div class="video-wrapper t-video">
+                <video preload="none" playsinline poster="/videos/rahul-jain.webp?v=2">
+                  <source src="/videos/rahul-jain.mp4" type="video/mp4">
+                </video>
+                <button type="button" class="video-play-overlay" aria-label="Play video from Rahul Jain">
+                  <span class="play-icon-badge"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></span>
+                </button>
+              </div>
+              <div class="t-results"><div class="t-result"><strong>30 days → 1 day</strong><span>Per film</span></div></div>
             </div>
             <div class="t-body">
-              <div class="t-results"><div class="t-result"><strong>30 days → 1 day</strong><span>Per film</span></div></div>
               <p class="t-story">Rahul is building a community for CFOs. One brand film used to take him a month. Now we make them with AI. Each film is 3 to 10 minutes long. We go from idea to a ready-to-post film in under 24 hours. We also help him grow the community on LinkedIn.</p>
               <blockquote class="t-quote"><p>“You guys have very good work ethics, certainly, and that means a lot.”</p></blockquote>
               <div class="t-person">
@@ -314,16 +323,18 @@
             </div>
           </article>
           <article class="t-card">
-            <div class="video-wrapper t-video">
-              <video preload="none" playsinline poster="/videos/ashok-vidyasagar.webp?v=2">
-                <source src="/videos/ashok-vidyasagar.mp4" type="video/mp4">
-              </video>
-              <button type="button" class="video-play-overlay" aria-label="Play video from Ashok Vidyasagar">
-                <span class="play-icon-badge"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></span>
-              </button>
+            <div class="t-side">
+              <div class="video-wrapper t-video">
+                <video preload="none" playsinline poster="/videos/ashok-vidyasagar.webp?v=2">
+                  <source src="/videos/ashok-vidyasagar.mp4" type="video/mp4">
+                </video>
+                <button type="button" class="video-play-overlay" aria-label="Play video from Ashok Vidyasagar">
+                  <span class="play-icon-badge"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></span>
+                </button>
+              </div>
+              <div class="t-results"><div class="t-result"><strong>3 weeks</strong><span>Idea to live</span></div></div>
             </div>
             <div class="t-body">
-              <div class="t-results"><div class="t-result"><strong>3 weeks</strong><span>Idea to live</span></div></div>
               <p class="t-story">Stratapilot is Ashok’s latest startup. It tells brands where to spend their ad money, and which ads will work. So no money goes to waste. Ashok had the vision. He needed someone to bring it to life. We coded the whole backend and built it for him in 3 weeks.</p>
               <blockquote class="t-quote"><p>“I’m very, very happy with the output that he generated.”</p></blockquote>
               <div class="t-person">
@@ -339,7 +350,7 @@
 
         <div class="section-cta">
           <button type="button" class="btn-primary btn-book js-open-modal">Book My Call Now!</button>
-          <p class="cta-fee">₹299 + GST application fee · Comes off your first bill if we work together</p>
+          <p class="cta-fee">₹299 + GST application fee</p>
         </div>
       </div>
     </section>
@@ -424,7 +435,7 @@
           <h2 class="final-title">Ready to get more site visits from the leads you already pay for?</h2>
           <p class="final-line">Every lead that waits is ad money you’ve already spent.</p>
           <button type="button" class="btn-primary btn-book js-open-modal">Book My Call Now!</button>
-          <p class="cta-fee">₹299 + GST application fee · Comes off your first bill if we work together</p>
+          <p class="cta-fee">₹299 + GST application fee</p>
         </div>
       </div>
     </section>
@@ -461,7 +472,7 @@
   <!-- 5.11 STICKY BUTTON (phones only) -->
   <div class="sticky-cta" id="sticky-cta" aria-hidden="true">
     <button type="button" class="btn-primary btn-book js-open-modal" tabindex="-1">Book My Call Now!</button>
-    <p class="cta-fee">₹299 + GST application fee · Comes off your first bill if we work together</p>
+    <p class="cta-fee">₹299 + GST application fee</p>
   </div>
 
   <!-- ==========================================================================
@@ -506,11 +517,12 @@
 
         <!-- STEP 1: details + pay (Fee flow 05) -->
         <div class="wizard-step active" id="wizard-step-1" data-progress-label="Step 1 of 3" data-progress="33%">
-          <h3 class="wizard-question-title">Book your Lead Conversion Clarity Call</h3>
+          <!-- 8 Dec (Shubhang): a one-line title and the same facts in three short lines (price, the call, the credit) -->
+          <h3 class="wizard-question-title">Lead Conversion Clarity Call</h3>
           <div class="pay-intro">
-            <p>You pay ₹299 + GST (₹352.82 in all) now to book your call.</p>
-            <p>It’s 45 minutes with Shubhang, on Google Meet.</p>
-            <p>If we work together, the ₹299 comes off your first bill.</p>
+            <p class="pay-price"><strong>₹299 + GST</strong> <span>(₹352.82 in all)</span></p>
+            <p class="pay-meta">45 minutes with Shubhang, on Google Meet</p>
+            <p class="pay-credit">Comes off your first bill if we work together</p>
           </div>
 
           <div class="pay-failed" id="pay-failed" role="alert" hidden>
@@ -549,9 +561,7 @@
 
             <label class="consent-box" for="field-consent">
               <input type="checkbox" id="field-consent">
-              <span>I understand the fee is non-refundable (except as in the Refund Policy), this call is not a free consultation, and I agree to Sahajta using my details to measure its ads.
-                <span class="consent-links"><a href="/terms-and-conditions" target="_blank" rel="noopener">Terms</a> · <a href="/refund-policy" target="_blank" rel="noopener">Refund Policy</a> · <a href="/privacy-policy" target="_blank" rel="noopener">Privacy</a></span>
-              </span>
+              <span>I understand the fee is <strong>non-refundable</strong> and this call is not a free consultation.</span>
             </label>
 
             <!-- Spam trap: hidden from people and screen readers, named so no browser autofills it -->
