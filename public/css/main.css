@@ -2530,7 +2530,7 @@ html.hero-zoomed .cta-box .cta-fee { font-size: 0.875rem; }
 
 /* 8 Dec: a small gold star marks every needed answer; GSTIN says "(optional)" */
 .req { color: var(--gold-deep); font-size: 0.8em; vertical-align: 0.1em; margin-left: 0.1em; }
-#company-form .form-input::placeholder { color: var(--ink-mute); opacity: 0.55; }
+:is(#company-form, .ty-final-form) .form-input::placeholder { color: var(--ink-mute); opacity: 0.55; }
 
 /* Step 2 (8 Dec): the button already says the day and time, so the same line above it is not shown */
 #cal-embed-container .selected-slot-badge { display: none; }

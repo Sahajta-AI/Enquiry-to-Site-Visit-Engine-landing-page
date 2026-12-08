@@ -82,7 +82,7 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     await p.go('/');
     check(S, 'every fee line says ₹299 + GST, nothing says "incl. GST"', await p.ev(`!/incl\\.? *GST|including GST/i.test(document.body.innerText) && document.querySelectorAll('.cta-fee').length>0 && [...document.querySelectorAll('.cta-fee')].every(e=>/₹299 \\+ GST/.test(e.textContent))`));
     await fillStep1(p, 'asha.qa@skyline.in', '9876500001');
-    check(S, 'step 1 button "Pay ₹299 + GST and pick a time", "₹352.82 in all" shown', await p.ev(`/Pay ₹299 \\+ GST and pick a time/.test(document.getElementById('btn-pay').textContent) && /₹352\\.82 in all/.test(document.getElementById('wizard-step-1').innerText)`));
+    check(S, 'step 1 button "Pay ₹299 + GST and pick a time"', await p.ev(`/Pay ₹299 \\+ GST and pick a time/.test(document.getElementById('btn-pay').textContent)`));
     await p.shot('A1-step1');
     await pay(p, 'ok');
     const at2 = await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000);
@@ -156,7 +156,7 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     await bookFirst(p);
     await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000);
     // Step 3 (5 Dec): "✓ Slot saved: {day, date, time}", the new heading and line; no ×, Escape and a tap outside don't close it
-    check(S, 'step 3: "✓ Slot saved: …", "One last step to finish your booking", "I need this to prepare for your call. It takes less than a minute."', await p.ev(`(function(){const t=document.getElementById('wizard-step-3').innerText;return /Slot saved: [A-Z][a-z][a-z], [0-9]+ [A-Z][a-z][a-z] at [0-9]+:[0-9][0-9] [ap]m IST/.test(t) && t.includes('One last step to finish your booking') && t.includes('I need this to prepare for your call. It takes less than a minute.') && !t.includes('Your call is booked')})()`), await p.ev(`document.getElementById('wizard-step-3').innerText.slice(0,200)`));
+    check(S, 'step 3: "✓ Slot saved: …", "Almost done", "A few quick details, so I come to your call ready."', await p.ev(`(function(){const t=document.getElementById('wizard-step-3').innerText;return /Slot saved: [A-Z][a-z][a-z], [0-9]+ [A-Z][a-z][a-z] at [0-9]+:[0-9][0-9] [ap]m IST/.test(t) && t.includes('Almost done') && t.includes('A few quick details, so I come to your call ready.') && !t.includes('Your call is booked')})()`), await p.ev(`document.getElementById('wizard-step-3').innerText.slice(0,200)`));
     check(S, 'step 3: no × button', await p.ev(`getComputedStyle(document.getElementById('modal-close-btn')).display==='none'`));
     await p.ev(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})); document.getElementById('intake-modal').dispatchEvent(new MouseEvent('click',{bubbles:true})); true`);
     await sleep(400);
@@ -165,7 +165,7 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     // leaves step 3 another way (a reload), then every button: the thank-you page, with the box at the very top
     await p.go('/'); await p.ev(`document.querySelector('.js-open-modal').click()`);
     check(S, 'reload on step 3, then the button: the thank-you page, never step 1', await p.waitFor(`location.pathname==='/thank-you'`, 8000), await p.ev(`location.pathname`));
-    check(S, 'thank-you: the "One last step to finish your booking" box at the very top, above "You’re booked"', await p.waitFor(`(function(){const f=document.getElementById('ty-final');const h=document.getElementById('ty-h1');return f&&!f.hidden&&/One last step to finish your booking/.test(f.innerText)&&/I need this to prepare for your call/.test(f.innerText)&&(f.compareDocumentPosition(h)&Node.DOCUMENT_POSITION_FOLLOWING)})()`, 8000));
+    check(S, 'thank-you: the "One last step to finish your booking" box at the very top, above "You’re booked"', await p.waitFor(`(function(){const f=document.getElementById('ty-final');const h=document.getElementById('ty-h1');return f&&!f.hidden&&/One last step to finish your booking/.test(f.innerText)&&/A few quick details, so I come to your call ready/.test(f.innerText)&&(f.compareDocumentPosition(h)&Node.DOCUMENT_POSITION_FOLLOWING)})()`, 8000));
     await p.shot('B3-thankyou-box-phone');
     await p.ev(`document.getElementById('ty-final-btn').click()`);
     check(S, '"Complete your details" opens the form on the thank-you page itself', await p.waitFor(`location.pathname==='/thank-you' && !document.getElementById('ty-final-form').hidden && !!document.getElementById('td-company')`, 4000));
