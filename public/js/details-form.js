@@ -27,25 +27,25 @@
   var FORM =
     '<form class="td-form" novalidate>' +
       '<div class="form-row">' +
-        '<div class="form-group"><label class="form-label" for="td-company">Company or project name</label>' +
-          '<input type="text" id="td-company" class="form-input" maxlength="100" autocomplete="organization" enterkeyhint="next">' +
+        '<div class="form-group"><label class="form-label" for="td-company">Company or project <span class="nowrap">name <span class="req" aria-hidden="true">★</span></span></label>' +
+          '<input type="text" id="td-company" class="form-input" placeholder="Sunrise Homes" aria-required="true" maxlength="100" autocomplete="organization" enterkeyhint="next">' +
           '<span class="error-msg">Please enter your company or project name.</span></div>' +
-        '<div class="form-group"><label class="form-label" for="td-role">Your role</label>' +
-          '<input type="text" id="td-role" class="form-input" maxlength="60" autocomplete="organization-title" enterkeyhint="next">' +
+        '<div class="form-group"><label class="form-label" for="td-role">Your <span class="nowrap">role <span class="req" aria-hidden="true">★</span></span></label>' +
+          '<input type="text" id="td-role" class="form-input" placeholder="Founder, Sales Head" aria-required="true" maxlength="60" autocomplete="organization-title" enterkeyhint="next">' +
           '<span class="error-msg">Please enter your role.</span></div>' +
       '</div>' +
       '<div class="form-row">' +
-        '<div class="form-group"><label class="form-label" for="td-city">Project city</label>' +
-          '<input type="text" id="td-city" class="form-input" maxlength="60" autocomplete="address-level2" enterkeyhint="next">' +
+        '<div class="form-group"><label class="form-label" for="td-city">Project <span class="nowrap">city <span class="req" aria-hidden="true">★</span></span></label>' +
+          '<input type="text" id="td-city" class="form-input" placeholder="Pune" aria-required="true" maxlength="60" autocomplete="address-level2" enterkeyhint="next">' +
           '<span class="error-msg">Please enter your project’s city.</span></div>' +
         '<div class="form-group"><label class="form-label" for="td-gstin">GSTIN <span class="label-optional">(optional)</span></label>' +
-          '<input type="text" id="td-gstin" class="form-input" maxlength="15" autocapitalize="characters" spellcheck="false" enterkeyhint="next">' +
+          '<input type="text" id="td-gstin" class="form-input" placeholder="29ABCDE1234F1Z5" maxlength="15" autocapitalize="characters" spellcheck="false" enterkeyhint="next">' +
           '<span class="field-hint">Add it to get a GST invoice in your company’s name.</span>' +
           '<span class="error-msg">Please check your GSTIN. It has 15 characters, like 29ABSCS8297F1ZB.</span></div>' +
       '</div>' +
-      '<fieldset class="choice-group" data-for="leads"><legend class="form-label">Paid leads a month</legend>' +
+      '<fieldset class="choice-group" data-for="leads"><legend class="form-label">How many paid leads do you get a <span class="nowrap">month? <span class="req" aria-hidden="true">★</span></span></legend>' +
         '<div class="choice-row">' + chips('leads', LEADS) + '</div><span class="error-msg">Please pick one.</span></fieldset>' +
-      '<fieldset class="choice-group" data-for="problem"><legend class="form-label">Biggest problem right now</legend>' +
+      '<fieldset class="choice-group" data-for="problem"><legend class="form-label">What is your biggest problem right <span class="nowrap">now? <span class="req" aria-hidden="true">★</span></span></legend>' +
         '<div class="choice-row">' + chips('problem', PROBLEMS) + '</div><span class="error-msg">Please pick one.</span></fieldset>' +
       '<p class="pay-error td-error" role="alert" hidden></p>' +
       '<div class="wizard-footer td-footer"><button type="submit" class="btn-primary td-submit">Finish booking</button></div>' +
