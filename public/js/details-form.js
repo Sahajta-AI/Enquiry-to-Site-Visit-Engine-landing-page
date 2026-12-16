@@ -86,6 +86,26 @@
       return { company: company.value.trim(), role: role.value.trim(), city: city.value.trim(), gstin: gstin.value.trim(), leads: choice.leads, problem: choice.problem };
     }
 
+    // Half filled: the same quiet save as the pop-up's (app.js savePartial)
+    var partialSaved = {};
+    function savePartial() {
+      if (saving) return;
+      var a = answers();
+      if (!gstinOk(a.gstin)) a.gstin = '';
+      var keys = Object.keys(a).filter(function (k) { return a[k] || partialSaved[k]; });
+      if (!keys.some(function (k) { return a[k] !== partialSaved[k]; })) return;
+      partialSaved = a;
+      var body = { details_code: opts.code };
+      keys.forEach(function (k) { body[k] = a[k]; });
+      body = JSON.stringify(body);
+      try { if (navigator.sendBeacon && navigator.sendBeacon('/api/company-partial', new Blob([body], { type: 'application/json' }))) return; } catch (e) {}
+      fetch('/api/company-partial', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body, keepalive: true }).catch(function () {});
+    }
+    form.addEventListener('click', savePartial);
+    form.addEventListener('focusout', savePartial);
+    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') savePartial(); });
+    window.addEventListener('pagehide', savePartial);
+
     form.addEventListener('submit', function (e) {
       e.preventDefault();
       if (saving) return;
@@ -111,8 +131,8 @@
         .catch(function () { return null; })
         .then(function (data) {
           clearTimeout(timer);
+          if (data && data.ok) { opts.onSaved(data); return; } // saving stays on: nothing more to save from here
           saving = false;
-          if (data && data.ok) { opts.onSaved(data); return; }
           failures++;
           btn.disabled = false;
           btn.textContent = 'Finish booking';

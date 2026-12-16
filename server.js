@@ -668,6 +668,32 @@ app.post('/api/company-details', async (req, res) => {
   }
 });
 
+// Step 3 half filled: the answers so far, saved as the person goes (the pop-up and the thank-you page)
+app.post('/api/company-partial', async (req, res) => {
+  if (!lleads.originAllowed(req)) return res.status(403).json({ ok: false, code: 'origin' });
+  try {
+    const out = await lpayments.savePartial(req.body || {}, req);
+    res.status(out.status).json(out.body);
+  } catch (err) {
+    console.error('❌ [/api/company-partial]:', logsafe.safe(err.message));
+    res.status(503).json({ ok: false, code: 'store' });
+  }
+});
+
+// The WhatsApp inbox sends back what they answered there. A server, not a browser: signed with SITE_SHARED_SECRET over
+// the raw body (x-sahajta-signature), so no Origin check
+app.post('/api/whatsapp-answers', async (req, res) => {
+  const secret = process.env.SITE_SHARED_SECRET;
+  if (!secret) return res.status(503).json({ ok: false, error: 'SITE_SHARED_SECRET is not set' });
+  if (!lwebhook.verifySignature(req.rawBody || '', req.headers['x-sahajta-signature'], secret)) return res.status(401).json({ ok: false });
+  try {
+    res.json(await lpayments.saveWhatsapp(req.body || {}));
+  } catch (err) {
+    console.error('❌ [/api/whatsapp-answers]:', logsafe.safe(err.message));
+    res.status(503).json({ ok: false, code: 'store' }); // the inbox sends it again
+  }
+});
+
 // Razorpay's webhook (Fee flow 07): payment.captured, payment.failed, order.paid, refund.processed
 app.post('/api/razorpay-webhook', async (req, res) => {
   const out = await lpayments.webhook(req.rawBody || '', req.headers, req.body).catch(err => {

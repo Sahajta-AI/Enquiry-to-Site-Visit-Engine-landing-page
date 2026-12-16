@@ -155,6 +155,25 @@ empty and the booking is on. A /?p= link still opens step 3 after its booking un
 save stays on step 3 ("We couldn't save this. Please try again"). The browser stops treating a visit as booked once
 the booking is cancelled or the call is over.
 
+Step 3 and the WhatsApp inbox (`lib/inbox.js`; a separate app, sahajta-whatsapp-inbox.vercel.app, that messages people
+before their call): step 3's answers go there, and what they answer on WhatsApp comes back, so nobody is asked twice.
+- **Half filled:** both forms save the answers so far to `/api/company-partial` (after a tap, after leaving a box, when
+  the page closes). They are kept in `answers.form` on the pay record, apart from `company` (= step 3 is finished).
+- **Out:** each save, full or half filled, goes to the inbox's `/api/bookings/answers` after the reply, signed
+  (`x-sahajta-signature`: hex HMAC-SHA256 of the body with `SITE_SHARED_SECRET`). Never the GSTIN or a payment detail.
+  No answer, a 5xx or a 429: tried again after 2, 10, 30 and 120 minutes, then one alert. Any other refusal: one alert,
+  no retry.
+- **In:** `POST /api/whatsapp-answers`, signed the same way (wrong: 401; `SITE_SHARED_SECRET` not set: 503). The booking
+  is found by `booking_uid` (also after a move), then the email, then the number; none: 200 with `matched: false`. Kept
+  in `answers.whatsapp`. The form's answer always wins.
+- **Step 3 is finished** by "Finish booking"; or when the form and WhatsApp together have all five required answers; or
+  when the inbox sends `complete: true`. Without the button it does the same as with it, once (emails stop, Odoo, the
+  GST invoice, `CompanyFormDone` with the buyer's own IP and browser), and the Odoo note says what came from WhatsApp.
+  All five on the form but never pressed: finished 30 minutes later. Only some: Odoo gets those 30 minutes later, in one
+  note ("not finished"), and the details emails go on.
+- **A new form question** needs no server change: any extra field the form sends (up to 20, 300 characters each) is
+  saved, sent to the inbox and written in the Odoo note.
+
 Refunds: only a full refund of the payment the booking was made with marks it refunded (no booking with it, a credit
 note in Odoo). Refunding a double charge, or a part of the fee, changes nothing: an Odoo note and an alert to Shubhang.
 A captured payment that can't be matched to a visit alerts Shubhang once ("Money taken but not counted").
@@ -208,6 +227,8 @@ Before `fee-flow` is merged to `main` (only after the row 17 QA passes, Shubhang
      is used only by the test page's live check (real events never carry it). The Sandbox Pixel, used by previews,
      test payments and the test page: `META_SANDBOX_PIXEL_ID`, `META_SANDBOX_CAPI_TOKEN`, `META_SANDBOX_TEST_EVENT_CODE`
      (all environments)
+   - The WhatsApp inbox: `SITE_SHARED_SECRET` (the same value as on the inbox's Vercel project; without it nothing is
+     sent there and `/api/whatsapp-answers` answers 503)
    - The test page (/tracking-test): `TEST_PAGE_PASSWORD` (a long password; without it the page stays locked)
    - Odoo: `ODOO_URL`, `ODOO_DB`, `ODOO_API_KEY`, `ODOO_V2`
    - Alerts: `RESEND_API_KEY`, `ALERT_EMAIL` (where alerts go; default the Gmail sender), `ALERT_EMAIL_TO` (the backup

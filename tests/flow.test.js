@@ -41,6 +41,8 @@ const realFetch = global.fetch;
 const sent = [];           // emails Gmail "sent"
 const alertsSent = [];     // Resend backup alerts
 const published = [];      // QStash publishes
+const inboxPosts = [];     // step 3's answers sent to the WhatsApp inbox
+let inboxStatus = 200;     // what the inbox answers, or 'down'
 let publishDown = false;   // the queue refuses new jobs
 const calBookingPosts = [];
 const metaCalls = [];      // events sent to Meta
@@ -186,6 +188,11 @@ global.fetch = async (url, opts) => {
     if (m) return rzpPayments[m[1]] ? json(rzpPayments[m[1]]) : json({ error: { description: 'not found' } }, rzpMissingStatus);
     m = path1.match(/^\/orders\/([^/]+)\/payments$/);
     if (m) return json({ items: Object.values(rzpPayments).filter(p => p.order_id === m[1]) });
+  }
+  if (url === 'https://sahajta-whatsapp-inbox.vercel.app/api/bookings/answers') {
+    inboxPosts.push({ raw: opts.body, signature: opts.headers['x-sahajta-signature'], body: JSON.parse(opts.body) });
+    if (inboxStatus === 'down') throw new TypeError('fetch failed');
+    return json({ ok: inboxStatus < 300 }, inboxStatus);
   }
   if (url === 'https://api.resend.com/emails') {
     alertsSent.push(JSON.parse(opts.body));
@@ -3161,7 +3168,7 @@ test('Fee flow 12 (6 Dec) points 2 + 4: details emails are per booking: a move q
     await payments.useForBooking(c.lead_event_id, { uid: 'bk-night', start: '2026-12-09T06:30:00.000Z' });
     await lafter._idle();
   });
-  const nj = await jobsOf('details-email');
+  const nj = await atTime('2026-12-06T18:00:00.000Z', () => jobsOf('details-email')); // read at that time too: a job is kept 8 days
   const e1 = nj.find(j => j.payload.n === 1);
   assert.strictEqual(new Date(e1.runAt).toISOString(), '2026-12-07T02:30:00.000Z', '8:00 am IST');
   const e2 = nj.find(j => j.payload.n === 2);
@@ -3176,7 +3183,7 @@ test('Fee flow 12 (6 Dec) point 4: the 24-hour "Pick your time" reminder is held
   await payNow(b);
   published.length = 0;
   await atTime('2026-12-06T17:00:00.000Z', () => payments.runRecovery(b.lead_event_id, 1, 0)); // 10:30 pm IST
-  const j = (await jobsOf('pay-recovery')).find(x => x.payload.n === 2);
+  const j = (await atTime('2026-12-06T17:00:00.000Z', () => jobsOf('pay-recovery'))).find(x => x.payload.n === 2);
   assert.strictEqual(new Date(j.runAt).toISOString(), '2026-12-08T02:30:00.000Z', 'next day 10:30 pm -> the morning after, 8 am IST');
 });
 
@@ -3513,7 +3520,7 @@ test('Fee flow 17 (6 Dec): the unpaid "Cal.com didn\'t answer" re-check is held 
   try {
     published.length = 0;
     await atTime('2026-12-06T17:00:00.000Z', () => unpaid.run(a.lead_event_id, 1)); // 10:30 pm IST
-    const j = (await jobsOf('unpaid'))[0];
+    const j = (await atTime('2026-12-06T17:00:00.000Z', () => jobsOf('unpaid')))[0];
     assert.strictEqual(new Date(j.runAt).toISOString(), '2026-12-07T02:30:00.000Z', 'held to 8 am IST');
     let last;
     for (let i = 0; i < 12; i++) last = await unpaid.run(a.lead_event_id, 1);
@@ -3551,4 +3558,253 @@ test('Fee flow 17 point 8: an alert that no path could send (Gmail and Resend bo
   assert.strictEqual(await store.get('alerted:once-key-8'), null, 'the once-key is gone');
   assert.strictEqual(await alerts.send('Money alert', 'text', 'once-key-8'), true, 'sent on the next try');
   assert.strictEqual(await alerts.send('Money alert', 'text', 'once-key-8'), false, 'and only once after that');
+});
+
+// ---------- Step 3 and the WhatsApp inbox: answers both ways, and the half-filled form ----------
+const ANSWERS = { company: 'Skyline Homes', role: 'Director', city: 'Pune', leads: '300–1,000', problem: 'No-shows' };
+const GSTIN = '27AAPFU0939F1ZV';
+const lpay = require(path.join(tmp, 'lib', 'payments.js'));
+// A booked visit with the shared secret set; Odoo and the invoice are recorded instead of run
+async function withInbox(email, phone, fn) {
+  reset();
+  const odl = require(path.join(tmp, 'lib', 'odooleads.js')), inv = require(path.join(tmp, 'lib', 'odooinvoice.js'));
+  const real = [odl.onCompany, inv.issue];
+  const odoo = [], invoices = [];
+  let odooSays = 'done';
+  odl.onCompany = async (person, c, state, o) => { odoo.push({ person, c, state, o }); return odooSays; };
+  inv.issue = async (id) => { invoices.push(id); };
+  process.env.SITE_SHARED_SECRET = 'inboxsec';
+  inboxStatus = 200;
+  try {
+    const { b } = await bookedVisit(email, phone);
+    await lafter._idle();
+    inboxPosts.length = metaCalls.length = odoo.length = invoices.length = 0;
+    const id = b.lead_event_id;
+    await fn({
+      id, b, odoo, invoices, odooSays: (v) => { odooSays = v; },
+      rec: () => store.get('pay:' + id),
+      partial: async (a, headers) => { const r = await rawPost('/api/company-partial', Object.assign({ lead_event_id: id }, a), headers); await lafter._idle(); return r; },
+      submit: async (a) => { const r = await rawPost('/api/company-details', Object.assign({ lead_event_id: id }, a)); const out = await r.json(); await lafter._idle(); return out; },
+      whatsapp: async (body, secret) => {
+        const raw = JSON.stringify(body);
+        const r = await rawPost('/api/whatsapp-answers', raw, secret === null ? {} : { 'x-sahajta-signature': sign(raw, secret || 'inboxsec') });
+        const out = { status: r.status, body: await r.json() };
+        await lafter._idle();
+        return out;
+      },
+      done: () => metaCalls.filter(m => m.event.event_name === 'CompanyFormDone')
+    });
+  } finally { [odl.onCompany, inv.issue] = real; delete process.env.SITE_SHARED_SECRET; inboxStatus = 200; inboxPosts.length = 0; }
+}
+
+test('WhatsApp inbox: step 3 is sent there signed, with the booking and a new form field, never the GSTIN; without the secret nothing is sent', async () => {
+  await withInbox('wi1@example.com', '9822244401', async (v) => {
+    const r = await v.submit(Object.assign({ gstin: GSTIN, team_size: ' 12 ', 'Sales tools?': ['Excel', 'CRM'], note: 'our number is ' + GSTIN.toLowerCase(), payment_id: 'pay_1', long: 'x'.repeat(900) }, ANSWERS));
+    assert.strictEqual(r.ok, true);
+    assert.strictEqual(inboxPosts.length, 1);
+    const [p] = inboxPosts;
+    assert.strictEqual(p.signature, crypto.createHmac('sha256', 'inboxsec').update(p.raw).digest('hex'));
+    const rec = await v.rec();
+    assert.deepStrictEqual(p.body, {
+      booking_uid: rec.booking.uid, ...(rec.booking.bookingCode ? { booking_code: rec.booking.bookingCode } : {}), email: 'wi1@example.com', phone: '+919822244401',
+      answers: Object.assign({ team_size: '12', sales_tools: 'Excel, CRM', long: 'x'.repeat(300) }, ANSWERS)
+    });
+    assert.ok(!p.raw.toUpperCase().includes(GSTIN), 'the GSTIN never goes, not even inside another answer');
+    assert.strictEqual(rec.company.gstin, GSTIN, 'kept for the invoice');
+    assert.strictEqual(v.odoo[0].c.more.team_size, '12', 'the new field reaches the Odoo note');
+    const many = Object.fromEntries(Array.from({ length: 50 }, (_, i) => ['extra' + i, 'y']));
+    await v.submit(Object.assign(many, ANSWERS));
+    assert.strictEqual(Object.keys((await v.rec()).company.more).length, 20, 'a limit on how many');
+
+    delete process.env.SITE_SHARED_SECRET;
+    inboxPosts.length = 0; sent.length = 0; published.length = 0;
+    assert.strictEqual((await v.submit(Object.assign({}, ANSWERS, { city: 'Mumbai' }))).ok, true);
+    assert.deepStrictEqual([inboxPosts.length, published.length, sent.length], [0, 0, 0], 'no secret: quiet');
+  });
+});
+
+test('WhatsApp inbox down: the visitor sees nothing, it is tried again with the newest answers, with a limit and one alert; a refusal (401, 400) is not tried again', async () => {
+  await withInbox('wi2@example.com', '9822244402', async (v) => {
+    const alerted = () => sent.filter(e => e.subject === 'Form answers did not reach the WhatsApp inbox').length;
+    const retries = () => jobsOf('inbox-answers');
+    published.length = 0;
+    inboxStatus = 503;
+    assert.strictEqual((await v.submit(ANSWERS)).ok, true);
+    inboxStatus = 'down';
+    assert.strictEqual((await v.submit(Object.assign({}, ANSWERS, { city: 'Nashik' }))).ok, true);
+    assert.strictEqual((await retries()).length, 1, 'one waiting retry per person');
+    inboxStatus = 202;
+    await runQueue();
+    assert.strictEqual(inboxPosts.length, 3);
+    assert.strictEqual(inboxPosts[2].body.answers.city, 'Nashik', 'the newest answers');
+    assert.strictEqual(alerted(), 0);
+
+    inboxPosts.length = 0;
+    inboxStatus = 500;
+    await v.submit(ANSWERS);
+    await runQueue();
+    assert.strictEqual(inboxPosts.length, 5, 'the first try and 4 more, then it stops');
+    assert.strictEqual(alerted(), 1);
+
+    for (const status of [401, 400]) {
+      inboxPosts.length = sent.length = published.length = 0;
+      inboxStatus = status;
+      await v.submit(ANSWERS);
+      await v.submit(ANSWERS);
+      assert.deepStrictEqual([inboxPosts.length, (await retries()).length, alerted()], [2, 0, 1], String(status));
+    }
+    assert.ok(!sent.some(e => e.text.includes('inboxsec')), 'the secret is in no alert');
+  });
+});
+
+test('Step 3 half filled: kept apart from a finished step 3, sent to the inbox, in Odoo 30 minutes later in one note; an emptied box is taken back; "Finish booking" wins', async () => {
+  await withInbox('wi3@example.com', '9822244403', async (v) => {
+    assert.strictEqual((await v.partial({ city: 'Pune' }, { Origin: 'https://evil.example' })).status, 403);
+    assert.strictEqual((await rawPost('/api/company-partial', { lead_event_id: crypto.randomUUID(), city: 'Pune' })).status, 400);
+    published.length = 0;
+    assert.strictEqual((await v.partial({ leads: '3,000+', gstin: '27AAP' })).status, 200);
+    await v.partial({ leads: '3,000+', company: 'Sky', gstin: GSTIN });
+    await v.partial({ leads: '3,000+', company: 'Sky', gstin: GSTIN });
+    await v.partial({ company: 'Skyline Homes', leads: '', problem: 'No-shows' });
+    let rec = await v.rec();
+    assert.strictEqual(rec.company, undefined, 'step 3 is not finished');
+    assert.deepStrictEqual(rec.answers.form, { company: 'Skyline Homes', gstin: GSTIN, problem: 'No-shows' });
+    assert.deepStrictEqual(inboxPosts.map(p => p.body.answers), [{ leads: '3,000+' }, { leads: '3,000+', company: 'Sky' }, { company: 'Skyline Homes', problem: 'No-shows' }], 'only when something changed, never the GSTIN');
+    assert.deepStrictEqual([v.odoo.length, v.done().length, v.invoices.length], [0, 0, 0]);
+    const looks = await jobsOf('step3-settle');
+    assert.strictEqual(looks.length, 1);
+    assert.ok(Math.abs(looks[0].runAt - Date.now() - 30 * 60000) < 60000);
+    assert.strictEqual(await lpay.settleStep3(v.id, 0), 'done');
+    assert.strictEqual(await lpay.settleStep3(v.id, 0), 'duplicate', 'one note per set of answers');
+    assert.deepStrictEqual([v.odoo.length, v.odoo[0].o.unfinished, v.odoo[0].c.company, v.odoo[0].c.city], [1, true, 'Skyline Homes', '']);
+    assert.strictEqual((await v.rec()).company, undefined);
+    assert.strictEqual(await lpay.runDetailsEmail(v.id, 1), 'sent', 'not finished: the email still goes');
+
+    const r = await v.submit(Object.assign({}, ANSWERS, { company: 'Final Homes' }));
+    assert.deepStrictEqual(r, { ok: true, eventId: v.id + '-company', test: true });
+    await v.partial({ company: 'Too Late' });
+    rec = await v.rec();
+    assert.deepStrictEqual([rec.company.company, rec.company.auto, rec.answers.form.company], ['Final Homes', undefined, 'Skyline Homes']);
+    assert.deepStrictEqual([v.done().length, v.invoices.length], [1, 1]);
+    assert.strictEqual(await lpay.runDetailsEmail(v.id, 2), 'skipped:done');
+  });
+});
+
+test('Step 3 filled but never pressed: finished when the first details email is due, and that email does not go; a cancelled call is left alone', async () => {
+  await withInbox('wi4@example.com', '9822244404', async (v) => {
+    await v.partial(ANSWERS);
+    assert.strictEqual((await v.rec()).company, undefined, 'not at once: they may still be typing');
+    const booking = (await v.rec()).booking;
+    await store.update('pay:' + v.id, { booking: Object.assign({}, booking, { cancelledAt: Date.now() }) });
+    await lpay.settleStep3(v.id, 0);
+    assert.strictEqual((await v.rec()).company, undefined, 'cancelled');
+    await store.update('pay:' + v.id, { booking });
+    v.odoo.length = 0;
+    assert.strictEqual(await lpay.runDetailsEmail(v.id, 1), 'skipped:done');
+    await lafter._idle();
+    assert.strictEqual((await v.rec()).company.city, 'Pune');
+    assert.deepStrictEqual([v.done().length, v.invoices.length], [1, 1]);
+    assert.ok(!sent.some(e => e.subject === 'One small step before our call'));
+    const late = await v.submit(Object.assign({}, ANSWERS, { city: 'Mumbai' }));
+    assert.deepStrictEqual(late, { ok: true, test: true }, 'a press later is saved; no second CompanyFormDone');
+    assert.deepStrictEqual([(await v.rec()).company.city, v.done().length], ['Mumbai', 1]);
+  });
+});
+
+test('/api/whatsapp-answers: the signature (right, wrong, none), the secret missing, someone who never booked, the store down', async () => {
+  await withInbox('wi5@example.com', '9822244405', async (v) => {
+    const body = { email: 'wi5@example.com', answers: { city: 'Pune' } };
+    assert.strictEqual((await v.whatsapp(body, 'other')).status, 401);
+    assert.strictEqual((await v.whatsapp(body, null)).status, 401);
+    assert.strictEqual((await v.rec()).answers, undefined, 'nothing saved');
+    delete process.env.SITE_SHARED_SECRET;
+    assert.strictEqual((await v.whatsapp(body)).status, 503);
+    process.env.SITE_SHARED_SECRET = 'inboxsec';
+    assert.deepStrictEqual(await v.whatsapp({ booking_uid: 'nope', email: 'nobody@example.com', phone: '+919800011111', answers: { city: 'Pune' } }), { status: 200, body: { ok: true, matched: false } });
+    const real = store.update;
+    store.update = async () => { throw new Error('store down'); };
+    try { assert.strictEqual((await v.whatsapp(body)).status, 503, 'the inbox will send it again'); } finally { store.update = real; }
+    assert.deepStrictEqual(await v.whatsapp(body), { status: 200, body: { ok: true, matched: true } });
+    assert.deepStrictEqual((await v.rec()).answers.whatsapp, { city: 'Pune' });
+  });
+});
+
+test('WhatsApp fills the rest: step 3 is finished once, like a form submit; the same message again changes nothing; the buyer\'s own IP and browser go to Meta', async () => {
+  await withInbox('wi6@example.com', '9822244406', async (v) => {
+    await store.update('pay:' + v.id, { ip: '203.0.113.9', ua: 'Buyer browser' });
+    await v.partial({ leads: '300–1,000', gstin: GSTIN });
+    const uid = (await v.rec()).booking.uid;
+    await v.whatsapp({ booking_uid: uid, answers: { city: 'Pune', role: 'r'.repeat(90) }, missing: ['company', 'problem'], complete: false });
+    assert.strictEqual((await v.rec()).company, undefined, 'still some missing');
+    assert.strictEqual(v.odoo.length, 0, 'no note per answer');
+    // the rest, in their own words; the form's answer (the leads band) wins
+    const rest = { booking_uid: uid, answers: { city: 'Pune', role: 'Director', company: ' Skyline   Homes ', problem: 'calls go unanswered', leads: 'about 50', gstin: 'x' }, missing: [], complete: true };
+    assert.deepStrictEqual((await v.whatsapp(rest)).body, { ok: true, matched: true });
+    await v.whatsapp(rest);
+    const c = (await v.rec()).company;
+    assert.deepStrictEqual([c.company, c.role, c.city, c.leads, c.problem, c.gstin, c.auto], ['Skyline Homes', 'Director', 'Pune', '300–1,000', 'calls go unanswered', GSTIN, true]);
+    assert.strictEqual(v.done().length, 1);
+    assert.strictEqual(v.done()[0].event.event_id, v.id + '-company');
+    assert.deepStrictEqual([v.done()[0].event.user_data.client_ip_address, v.done()[0].event.user_data.client_user_agent], ['203.0.113.9', 'Buyer browser']);
+    assert.strictEqual(v.invoices.length, 1);
+    await runQueue();
+    assert.strictEqual(v.odoo.length, 1, 'one note');
+    assert.deepStrictEqual([v.odoo[0].o.unfinished, v.odoo[0].o.whatsapp.sort(), v.odoo[0].state], [false, ['city', 'company', 'problem', 'role'], 'Maharashtra']);
+    assert.ok(!sent.some(e => ['One small step before our call', 'Your details are still missing'].includes(e.subject)), 'no details email');
+    assert.ok(inboxPosts.every(p => Object.keys(p.body.answers).join() === 'leads'), 'their WhatsApp answers are not sent back');
+    // the form pressed later, from the emailed link: it wins
+    const r = await (await rawPost('/api/company-details', Object.assign({ details_code: (await v.rec()).detailsCode }, ANSWERS, { city: 'Mumbai' }))).json();
+    await lafter._idle();
+    assert.deepStrictEqual([r.ok, r.already, (await v.rec()).company.city, v.done().length], [true, undefined, 'Mumbai', 1]);
+    await v.whatsapp(Object.assign({}, rest, { answers: { city: 'Delhi' } }));
+    assert.strictEqual((await v.rec()).company.city, 'Mumbai', 'WhatsApp never replaces the form');
+  });
+});
+
+test('WhatsApp answers only a few: Odoo gets them in one note, tried again when Odoo is down; "complete" from the inbox finishes step 3', async () => {
+  await withInbox('wi7@example.com', '9822244407', async (v) => {
+    published.length = 0;
+    await v.whatsapp({ email: 'WI7@example.com', answers: { city: 'Pune' }, missing: ['role'] });
+    await v.whatsapp({ phone: '+919822244407', answers: { city: 'Pune', role: 'Owner' } });
+    assert.strictEqual((await jobsOf('step3-settle')).length, 1);
+    v.odooSays('failed');
+    await runQueue();
+    assert.strictEqual(v.odoo.length, 4, 'the first look and 3 retries, then it stops');
+    v.odooSays('done');
+    assert.strictEqual(await lpay.settleStep3(v.id, 0), 'done');
+    assert.deepStrictEqual([v.odoo[4].c.city, v.odoo[4].c.role, v.odoo[4].c.company, v.odoo[4].o.unfinished], ['Pune', 'Owner', '', true]);
+    assert.strictEqual((await v.rec()).company, undefined);
+    await v.whatsapp({ phone: '+919822244407', answers: { city: 'Pune', role: 'Owner', company: 'Seven Homes' }, missing: [], complete: true });
+    assert.deepStrictEqual([(await v.rec()).company.company, v.done().length, v.invoices.length], ['Seven Homes', 1, 1]);
+  });
+});
+
+test('WhatsApp answers after the call was moved: found by the old booking and by the new one', async () => {
+  await withInbox('wi8@example.com', '9822244408', async (v) => {
+    const old = (await v.rec()).booking.uid;
+    await sendWebhook(movedHook('bk-wi8-new', old, 'wi8@example.com', { paid: 'yes', lead_event_id: v.id }));
+    assert.strictEqual((await v.rec()).booking.uid, 'bk-wi8-new');
+    assert.strictEqual((await v.whatsapp({ booking_uid: old, answers: { city: 'Pune' } })).body.matched, true);
+    assert.strictEqual((await v.whatsapp({ booking_uid: 'bk-wi8-new', answers: { role: 'Owner' } })).body.matched, true);
+    assert.deepStrictEqual((await v.rec()).answers.whatsapp, { city: 'Pune', role: 'Owner' });
+    inboxPosts.length = 0;
+    await v.partial({ company: 'Moved Homes' });
+    assert.strictEqual(inboxPosts[0].body.booking_uid, 'bk-wi8-new', 'the inbox gets the booking they have now');
+  });
+});
+
+test('Step 3 from everywhere at the same moment: no answer is lost and it is finished once', async () => {
+  await withInbox('wi9@example.com', '9822244409', async (v) => {
+    const uid = (await v.rec()).booking.uid;
+    await Promise.all([v.partial({ company: 'Nine Homes', role: 'Owner' }), v.whatsapp({ booking_uid: uid, answers: { city: 'Pune' } }), v.whatsapp({ booking_uid: uid, answers: { problem: 'No-shows' } })]);
+    const rec = await v.rec();
+    assert.deepStrictEqual([rec.answers.form, rec.answers.whatsapp], [{ company: 'Nine Homes', role: 'Owner' }, { city: 'Pune', problem: 'No-shows' }]);
+    await Promise.all([store.update('pay:' + v.id, { raceA: 1 }), store.update('pay:' + v.id, { raceB: 2 })]);
+    assert.deepStrictEqual([(await v.rec()).raceA, (await v.rec()).raceB], [1, 2], 'two writes in the same tick');
+    const last = { booking_uid: uid, answers: { leads: '3,000+' } };
+    await Promise.all([v.submit(ANSWERS), v.whatsapp(last), v.whatsapp(last), lpay.settleStep3(v.id, 0), v.partial({ company: 'Half' })]);
+    await lafter._idle();
+    assert.strictEqual((await v.rec()).company.company, 'Skyline Homes', 'the form that was pressed');
+    assert.strictEqual(v.done().length, 1);
+  });
 });

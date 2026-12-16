@@ -12,9 +12,9 @@ Object.assign(process.env, {
   NODE_ENV: 'development', SITE_URL: 'http://localhost:3456', CAL_API_KEY: 'cal_fake', CAL_EVENT_TYPE_ID: '7785231',
   RAZORPAY_KEY_ID: 'rzp_test_fake', RAZORPAY_KEY_SECRET: 'fakesecret', RAZORPAY_WEBHOOK_SECRET: 'whfake', SCHEDULER: 'cron',
   META_SANDBOX_PIXEL_ID: '1', META_SANDBOX_CAPI_TOKEN: 't', NUDGES_ENABLED: '1', NEW_TRACKING: 'on',
-  GOOGLE_CLIENT_ID: 'g', GOOGLE_CLIENT_SECRET: 'g', GOOGLE_REFRESH_TOKEN: 'g', CRON_SECRET: 'qa-cron', CAL_WEBHOOK_SECRET: 'calwh'
+  GOOGLE_CLIENT_ID: 'g', GOOGLE_CLIENT_SECRET: 'g', GOOGLE_REFRESH_TOKEN: 'g', CRON_SECRET: 'qa-cron', CAL_WEBHOOK_SECRET: 'calwh', SITE_SHARED_SECRET: 'inboxfake'
 });
-const S = { orders: {}, payments: {}, bookings: [], meta: [], mail: [], taken: new Set(), upcoming: {}, n: 0, who: {}, calDown: new Set() };
+const S = { orders: {}, payments: {}, bookings: [], meta: [], mail: [], inbox: [], taken: new Set(), upcoming: {}, n: 0, who: {}, calDown: new Set() };
 const J = (o, s) => new Response(JSON.stringify(o), { status: s || 200, headers: { 'content-type': 'application/json' } });
 const realFetch = global.fetch;
 const slotTimes = () => {
@@ -56,6 +56,7 @@ global.fetch = async (url, opts) => {
     for (const [e, start] of Object.entries(S.upcoming)) if (!email || e === email) list.push({ uid: 'bk-up-' + e, start, name: 'Up', email: e });
     return J({ data: list.map(calBooking) });
   }
+  if (url.startsWith('https://sahajta-whatsapp-inbox.vercel.app/')) { S.inbox.push(Object.assign({ signed: opts.headers['x-sahajta-signature'] === crypto.createHmac('sha256', 'inboxfake').update(opts.body).digest('hex') }, JSON.parse(opts.body))); return J({ ok: true }); }
   if (url.startsWith('https://graph.facebook.com/')) { const b = JSON.parse(opts.body); S.meta.push({ name: b.data[0].event_name, id: b.data[0].event_id, value: (b.data[0].custom_data || {}).value }); return J({ events_received: 1 }); }
   if (url.startsWith('https://oauth2.googleapis.com/token')) return J({ access_token: 't', expires_in: 3600 });
   if (url.includes('gmail.googleapis.com') && url.endsWith('/messages/send')) {
@@ -108,5 +109,5 @@ app.get('/__fake/tick', async (req, res) => {
   }
   res.json({ ran });
 });
-app.get('/__fake/state', (req, res) => res.json({ orders: Object.keys(S.orders).length, payments: Object.values(S.payments).map(p => [p.status, p.amount]), bookings: S.bookings, meta: S.meta, mail: S.mail }));
+app.get('/__fake/state', (req, res) => res.json({ orders: Object.keys(S.orders).length, payments: Object.values(S.payments).map(p => [p.status, p.amount]), bookings: S.bookings, meta: S.meta, mail: S.mail, inbox: S.inbox }));
 app.listen(3456, () => console.log('[fake] listening on 3456'));

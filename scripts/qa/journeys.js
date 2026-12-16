@@ -68,10 +68,12 @@ const pixel = (p) => p.ev(`(window.fbq&&window.fbq.queue||[]).map(a=>Array.from(
 async function bookFirst(p) { await p.waitFor(`!!document.getElementById('btn-confirm-final-slot')&&!document.getElementById('btn-confirm-final-slot').disabled`, 10000); await p.ev(`document.getElementById('btn-confirm-final-slot').click()`); }
 function signCal(raw) { return crypto.createHmac('sha256', 'calwh').update(raw).digest('hex'); }
 async function calHook(body) { const raw = JSON.stringify(body); return fetch(BASE + '/api/cal-webhook', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-cal-signature-256': signCal(raw) }, body: raw }); }
+async function waHook(body) { const raw = JSON.stringify(body); return (await fetch(BASE + '/api/whatsapp-answers', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-sahajta-signature': crypto.createHmac('sha256', 'inboxfake').update(raw).digest('hex') }, body: raw })).json(); }
 async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return fetch(BASE + '/api/razorpay-webhook', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-razorpay-signature': crypto.createHmac('sha256', 'whfake').update(raw).digest('hex'), 'x-razorpay-event-id': eventId }, body: raw }); }
 
 (async () => {
-  await sleep(1500);
+  // Chrome can take a few seconds to open its port
+  for (let i = 0; i < 40 && !(await fetch('http://127.0.0.1:9340/json/version').catch(() => null)); i++) await sleep(500);
   bws = new WebSocket((await (await fetch('http://127.0.0.1:9340/json/version')).json()).webSocketDebuggerUrl);
   await new Promise(r => bws.onopen = r);
   bws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id && bpend[d.id]) { bpend[d.id](d); delete bpend[d.id]; } };
@@ -692,6 +694,56 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     check(S, 'one booking, no second payment', (await get('/__fake/state')).bookings.filter(b => b.email === 'back.qa@skyline.in').length === 1 && (await get('/__fake/state')).orders === orders);
     check(S, 'no page errors', !p.errors.length, p.errors);
     await p.close();
+  }
+
+  // S. Step 3 half filled, then finished on WhatsApp: one answer in the pop-up, the page is closed, the inbox sends the rest
+  {
+    const S = 'S half filled, then WhatsApp';
+    const p = await newPage(390, 844);
+    const email = 'half.qa@skyline.in';
+    const inbox = async () => (await get('/__fake/state')).inbox.filter(m => m.email === email);
+    await p.go('/'); await fillStep1(p, email, '9876500096');
+    await pay(p, 'ok');
+    await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000);
+    await bookFirst(p);
+    await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000);
+    const look = `document.getElementById('wizard-step-3').innerText`;
+    const before = await p.ev(look);
+    await p.ev(`document.querySelector('#choice-leads .choice-chip[data-value="3,000+"]').click(); true`);
+    await sleep(1200);
+    const one = await inbox();
+    check(S, 'one tap: that answer is at the inbox, signed, with the booking', one.length === 1 && one[0].signed && /^bk-qa-/.test(one[0].booking_uid) && one[0].phone === '+919876500096' && JSON.stringify(one[0].answers) === '{"leads":"3,000+"}', one);
+    check(S, 'nothing changed on the page', (await p.ev(look)) === before && (await step(p)) === 'wizard-step-3');
+    // typed but the box never left: saved when the page goes away
+    await p.ev(`document.getElementById('field-city').focus(); true`);
+    await p.send('Input.insertText', { text: 'Pune' });
+    await p.go('/thank-you');
+    const two = await inbox();
+    check(S, 'a half-typed page that closes: saved too', two.length === 2 && two[1].answers.city === 'Pune' && two[1].answers.leads === '3,000+', two);
+    // the thank-you page's form: an earlier answer is not lost
+    await p.waitFor(`!document.getElementById('ty-final').hidden`, 8000);
+    await p.ev(`document.getElementById('ty-final-btn').click(); true`);
+    await p.waitFor(`!!document.getElementById('td-company')`, 4000);
+    await p.ev(`document.getElementById('td-role').focus(); true`);
+    await p.send('Input.insertText', { text: 'Owner' });
+    await p.ev(`document.getElementById('td-company').focus(); true`);
+    await sleep(1200);
+    const three = await inbox();
+    check(S, 'the thank-you page\'s form: saved after leaving a box, the earlier answers stay', three.length === 3 && JSON.stringify(three[2].answers) === JSON.stringify({ leads: '3,000+', city: 'Pune', role: 'Owner' }), three);
+    await p.shot('S1-half-filled');
+    check(S, 'no page errors', !p.errors.length, p.errors);
+    await p.close();
+    const st = await get('/__fake/state');
+    const bk = st.bookings.find(b => b.email === email);
+    const company = (s) => s.meta.filter(m => m.name === 'CompanyFormDone' && m.id === bk.metadata.lead_event_id + '-company').length;
+    check(S, 'step 3 is not finished yet', company(st) === 0);
+    const wa = { booking_uid: bk.uid, email, phone: '+919876500096', answers: { company: 'Half Homes', problem: 'No-shows' }, missing: [], complete: true };
+    const r1 = await waHook(wa); const r2 = await waHook(wa);
+    await sleep(800);
+    await get('/__fake/tick');
+    const st2 = await get('/__fake/state');
+    check(S, 'WhatsApp sends the rest (twice): step 3 is done, CompanyFormDone once', r1.matched && r2.matched && company(st2) === 1, [r1, r2, company(st2)]);
+    check(S, 'no "Complete your details" email after that', !st2.mail.some(m => String(m.to).includes(email) && /One small step|details are still missing/.test(m.subject)), st2.mail.filter(m => String(m.to).includes(email)).map(m => m.subject));
   }
 
   const failed = results.filter(r => !r.ok);

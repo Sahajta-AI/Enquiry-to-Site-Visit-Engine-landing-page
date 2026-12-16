@@ -353,6 +353,50 @@ test('store counter: on Upstash the count and its expiry are set in one step (an
   }
 });
 
+test('store update: on Upstash a record that changed in between is read again, so neither write is lost', async () => {
+  const store = require('../lib/store');
+  const saved = { url: process.env.UPSTASH_REDIS_REST_URL, token: process.env.UPSTASH_REDIS_REST_TOKEN, fetch: global.fetch };
+  process.env.UPSTASH_REDIS_REST_URL = 'https://store.example.test';
+  process.env.UPSTASH_REDIS_REST_TOKEN = 'tok';
+  let value = '{"a":1}';
+  const evals = [];
+  global.fetch = async (url, opts) => {
+    const c = JSON.parse(opts.body);
+    let result = value;
+    if (c[0] === 'EVAL') {
+      evals.push(c);
+      if (evals.length === 1) value = '{"a":1,"other":true}'; // another request wrote first
+      result = c[4] === value ? 1 : 0;
+      if (result) value = c[5];
+    }
+    return new Response(JSON.stringify({ result }), { status: 200 });
+  };
+  try {
+    assert.deepStrictEqual(await store.update('pay:x', { b: 2 }), { a: 1, other: true, b: 2 });
+    assert.strictEqual(value, '{"a":1,"other":true,"b":2}');
+    assert.strictEqual(evals.length, 2);
+    assert.match(evals[0][1], /KEEPTTL/);
+    assert.deepStrictEqual(await store.update('pay:x', () => null), JSON.parse(value), 'nothing to write');
+    assert.strictEqual(evals.length, 2);
+    // The script itself fails: the plain write, with the expiry kept (a payment must still be written)
+    const plain = [];
+    global.fetch = async (url, opts) => {
+      const c = JSON.parse(opts.body);
+      if (c[0] === 'EVAL') return new Response(JSON.stringify({ error: 'ERR script' }), { status: 400 });
+      if (c[0] === 'SET') plain.push(c);
+      return new Response(JSON.stringify({ result: c[0] === 'SET' ? 'OK' : value }), { status: 200 });
+    };
+    assert.strictEqual((await store.update('pay:x', { c: 3 })).c, 3);
+    assert.strictEqual(plain.length, 1);
+    assert.strictEqual(JSON.parse(plain[0][2]).c, 3);
+    assert.ok(plain[0].includes('KEEPTTL'));
+  } finally {
+    global.fetch = saved.fetch;
+    if (saved.url === undefined) delete process.env.UPSTASH_REDIS_REST_URL; else process.env.UPSTASH_REDIS_REST_URL = saved.url;
+    if (saved.token === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN; else process.env.UPSTASH_REDIS_REST_TOKEN = saved.token;
+  }
+});
+
 // ---------- Short booking notice (Notion "Open Sundays… notice safe to change", 26 Nov, parts 3, 5 and 7) ----------
 test('notice grid: for a notice of 3, 5, 16 and 24 h, booked in the morning, afternoon, at 8:59 pm and 9:05 pm, in India, Dubai and the US: the second email is never after the call, never within 90 minutes of it, never in the lead\'s night unless it goes at once in Indian day hours, and skipped only for a close call', () => {
   const { secondPlan } = require('../lib/tasks');

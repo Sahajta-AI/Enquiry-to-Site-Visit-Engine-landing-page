@@ -1465,6 +1465,35 @@ document.addEventListener('DOMContentLoaded', () => {
 
   let savingCompany = false;
   let bookedDetailsCode = '';
+  const step3Answers = () => ({
+    company: companyInput.value.trim(), role: roleInput.value.trim(), city: cityInput.value.trim(),
+    gstin: gstinInput ? gstinInput.value.trim() : '', leads: companyChoice.leads, problem: companyChoice.problem
+  });
+  // Which booking step 3 is for: the details link, the "Pick your time" link or this visit
+  const step3Booking = () => {
+    const code = (resume && resume.detailsCode) || bookedDetailsCode;
+    return code ? { details_code: code } : (resume && resume.payCode) ? { pay_code: resume.payCode } : { lead_event_id: wizardState.lead_event_id };
+  };
+  // Half filled: the answers so far are saved quietly (after a tap, after leaving a box, when the page closes), so
+  // someone who never presses "Finish booking" isn't asked the same on WhatsApp. An emptied box is sent once, as empty.
+  let partialSaved = {};
+  function savePartial() {
+    if (savingCompany || !wizardState.booked) return;
+    const a = step3Answers();
+    if (!gstinOk(a.gstin)) a.gstin = '';
+    const keys = Object.keys(a).filter(k => a[k] || partialSaved[k]);
+    if (!keys.some(k => a[k] !== partialSaved[k])) return;
+    partialSaved = a;
+    const body = JSON.stringify(Object.assign(step3Booking(), Object.fromEntries(keys.map(k => [k, a[k]]))));
+    try { if (navigator.sendBeacon && navigator.sendBeacon('/api/company-partial', new Blob([body], { type: 'application/json' }))) return; } catch (e) {}
+    postJson('/api/company-partial', JSON.parse(body));
+  }
+  if (companyForm) {
+    companyForm.addEventListener('click', savePartial);
+    companyForm.addEventListener('focusout', savePartial);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') savePartial(); });
+    window.addEventListener('pagehide', savePartial);
+  }
   let companyFailures = 0;
   const companyError = document.getElementById('company-error');
   if (companyForm) companyForm.addEventListener('submit', async (e) => {
@@ -1486,18 +1515,12 @@ document.addEventListener('DOMContentLoaded', () => {
     savingCompany = true;
     const btn = document.getElementById('btn-company-submit');
     if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
-    const body = {
-      company, role: roleInput.value.trim(), city: cityInput.value.trim(),
-      gstin, leads: companyChoice.leads, problem: companyChoice.problem
-    };
-    const detailsCode = (resume && resume.detailsCode) || bookedDetailsCode;
-    if (detailsCode) body.details_code = detailsCode;
-    else if (resume && resume.payCode) body.pay_code = resume.payCode; else body.lead_event_id = wizardState.lead_event_id;
+    const body = Object.assign(step3Answers(), step3Booking());
     const { data } = await api('/api/company-details', body, 10000);
     // Review point 4: a save that failed stays on step 3 (the answers are kept in the form) with "Try again".
     // A second failure never traps them (5 Dec): Shubhang gets the answers, and on to the thank-you page (its box asks again)
     if ((!data || !data.ok) && ++companyFailures >= 2) {
-      api('/api/step3-failed', Object.assign({ answers: body }, detailsCode ? { details_code: detailsCode } : (resume && resume.payCode) ? { pay_code: resume.payCode } : { lead_event_id: wizardState.lead_event_id }), 5000);
+      api('/api/step3-failed', Object.assign({ answers: body }, step3Booking()), 5000);
       setTimeout(finishToThankYou, 400);
       return;
     }

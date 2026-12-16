@@ -1800,6 +1800,29 @@ test('Fee flow 11 (Shubhang, 2 Dec: no payment tags): paying adds the payment no
 });
 
 
+test('Step 3 half filled: Odoo gets only the answers there are, nothing is emptied; a new form question is in the note; a retry adds no second note', async () => {
+  v2on();
+  const b = leadBody({ whatsapp_number: '9811100019', company: '' });
+  await sendLead(b);
+  const l = leads[0];
+  const person = { email: b.email, phone: b.whatsapp_number, name: b.name, test: true };
+  await ol.onCompany(person, { company: 'Skyline Homes', role: 'Director', city: 'Pune', gstin: '', leads: '3,000+', problem: 'No-shows' }, 'Maharashtra');
+  const before = [l.name, l.partner_name, l.function, l.city, l.priority, l.state_id];
+  assert.deepStrictEqual(before.slice(0, 5), ['[TEST] Skyline Homes – Warm-Chain System', 'Skyline Homes', 'Director', 'Pune', '3']);
+
+  const o = { unfinished: true, whatsapp: ['problem', 'team_size'], noteKey: 'companynoted:test' };
+  const some = { company: '', role: '', city: '', gstin: '', leads: 'about 50', problem: 'calls <b>missed</b>', more: { team_size: '12' } };
+  assert.strictEqual(await ol.onCompany(person, some, '', o), 'done');
+  assert.deepStrictEqual([l.name, l.partner_name, l.function, l.city, l.priority, l.state_id], before, 'no field emptied, no stars from a free text');
+  const added = notes.filter(n => n.id === l.id && n.body.includes('not finished'));
+  assert.deepStrictEqual(added.map(n => n.body), ['Company details (step 3, not finished; answered on WhatsApp: Problem, Team size)<br>Paid leads a month: about 50<br>Biggest problem: calls &lt;b&gt;missed&lt;/b&gt;<br>Team size: 12']);
+  assert.strictEqual(await ol.onCompany(person, Object.assign({}, some, { role: 'Owner' }), '', o), 'done');
+  assert.strictEqual(l.function, 'Owner');
+  assert.strictEqual(notes.filter(n => n.id === l.id && n.body.includes('not finished')).length, 1);
+  assert.ok(!/undefined|null/.test(JSON.stringify(odooCalls)), 'never "undefined"');
+});
+
+
 test('Fee flow 11: the GST invoice is never made off production, with a test key, with ODOO_V2 off, or for a test payment', async () => {
   const inv = require(path.join(tmp, 'lib', 'odooinvoice.js'));
   const gst = require(path.join(tmp, 'lib', 'gststates.js'));
