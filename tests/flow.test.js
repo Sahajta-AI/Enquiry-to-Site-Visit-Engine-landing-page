@@ -45,6 +45,8 @@ const inboxPosts = [];     // step 3's answers sent to the WhatsApp inbox
 let inboxStatus = 200;     // what the inbox answers, or 'down'
 let publishDown = false;   // the queue refuses new jobs
 const calBookingPosts = [];
+const calCancels = [];      // bookings our code cancelled in Cal.com
+let calCancelFails = false;
 const metaCalls = [];      // events sent to Meta
 let calMode = 'ok';        // 'ok' | 'refuse' | 'timeout'
 let slotsMode = 'ok';      // 'ok' | 'fail'
@@ -108,6 +110,11 @@ global.fetch = async (url, opts) => {
     return json({ data: { status: calStatus[uid] || 'accepted', start: calStart[uid] || '2027-11-10T10:35:00.000Z', meetingUrl: calNoMeet.has(uid) ? '' : 'https://meet.google.com/live-link', eventTypeId: calEventType[uid] || 7785231, ...(calMeta[uid] ? { metadata: calMeta[uid] } : {}), ...(uid === 'bk-move' ? { attendees: [{ email: 'move@example.com' }] } : {}),
       // Fee flow 13 (6 Dec): who moved or cancelled it, as Cal.com's own record says (calWho), and the host
       rescheduledByEmail: (calWho[uid] || {}).moved || '', cancelledByEmail: (calWho[uid] || {}).cancelled || '', hosts: [{ email: 'shubhang@sahajta.com' }] } });
+  }
+  if (/api\.cal\.com\/v2\/bookings\/[^/?]+\/cancel$/.test(url) && opts.method === 'POST') {
+    if (calCancelFails) return json({ error: 'refused' }, 400);
+    calCancels.push({ uid: decodeURIComponent(url.split('/').slice(-2)[0]), reason: JSON.parse(opts.body).cancellationReason });
+    return json({ status: 'success' });
   }
   if (/api\.cal\.com\/v2\/bookings\/[^/?]+\/reschedule$/.test(url) && opts.method === 'POST') {
     const uid = decodeURIComponent(url.split('/').slice(-2)[0]);
@@ -309,7 +316,7 @@ async function runQueue(until) {
     results.push((await r.json()).result);
   }
 }
-const reset = () => { store._resetMemory(); sent.length = alertsSent.length = published.length = calBookingPosts.length = 0; for (const k of Object.keys(threads)) delete threads[k]; for (const k of Object.keys(calStatus)) delete calStatus[k]; for (const k of Object.keys(calEventType)) delete calEventType[k]; rescheduleCalls.length = 0; takenStarts.length = 0; refuseStarts.length = 0; noNewUid = false; for (const k of Object.keys(calStart)) delete calStart[k]; for (const k of Object.keys(calMeta)) delete calMeta[k]; for (const k of Object.keys(calWho)) delete calWho[k]; calDown.clear(); calWhoPinned.clear(); rescheduleTimesOut = false; calNoMeet.clear(); for (const k of Object.keys(calByEmail)) delete calByEmail[k]; gmailFailures = 0; gmailFailStatus = 500; gmailLateReply = false; publishDown = false; metaCalls.length = 0; calMode = 'ok'; slotsMode = 'ok'; calUpcoming.length = 0; calUpcomingDown = false; slotGone = false; phoneSearchDown = false; searchHangs = false; monthSlots = {}; eventNotice = 960; rzpOrders.length = 0; for (const k of Object.keys(rzpPayments)) delete rzpPayments[k]; rzpOrderDown = false; rzpMissingStatus = 400; metaDownFor = 0; metaDownStatus = 503; metaLeadDelay = 0; };
+const reset = () => { store._resetMemory(); sent.length = alertsSent.length = published.length = calBookingPosts.length = calCancels.length = 0; calCancelFails = false; for (const k of Object.keys(threads)) delete threads[k]; for (const k of Object.keys(calStatus)) delete calStatus[k]; for (const k of Object.keys(calEventType)) delete calEventType[k]; rescheduleCalls.length = 0; takenStarts.length = 0; refuseStarts.length = 0; noNewUid = false; for (const k of Object.keys(calStart)) delete calStart[k]; for (const k of Object.keys(calMeta)) delete calMeta[k]; for (const k of Object.keys(calWho)) delete calWho[k]; calDown.clear(); calWhoPinned.clear(); rescheduleTimesOut = false; calNoMeet.clear(); for (const k of Object.keys(calByEmail)) delete calByEmail[k]; gmailFailures = 0; gmailFailStatus = 500; gmailLateReply = false; publishDown = false; metaCalls.length = 0; calMode = 'ok'; slotsMode = 'ok'; calUpcoming.length = 0; calUpcomingDown = false; slotGone = false; phoneSearchDown = false; searchHangs = false; monthSlots = {}; eventNotice = 960; rzpOrders.length = 0; for (const k of Object.keys(rzpPayments)) delete rzpPayments[k]; rzpOrderDown = false; rzpMissingStatus = 400; metaDownFor = 0; metaDownStatus = 503; metaLeadDelay = 0; };
 
 test('8.1: a booking sends the first email at once; the same webhook twice sends one; a wrong secret sends none', async () => {
   reset();
@@ -2036,16 +2043,46 @@ test('Fee flow 07 emails: Shubhang\'s final 1 Dec copy word for word, the fee wr
   assert.strictEqual(inv.html, '<p>Hi Asha,</p><p>Your GST invoice for the Lead Conversion Clarity Call application fee is attached.</p><p>If we work together, this ₹299 comes off your first bill.</p><p>Shubhang</p>');
 });
 
-test('Fee flow 07 refund: marked refunded (it can no longer book), and if they already have a call, Shubhang decides (alert, never auto-cancelled)', async () => {
+test('Fee flow 07 refund (Shubhang, 17 Dec): marked refunded, and a call that is on is cancelled in Cal.com, once, with an email to Shubhang', async () => {
   reset();
   const b = step1({ email: 'refund@example.com', whatsapp_number: '9822233311' });
   const { p } = await payNow(b);
   await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id }));
-  const r = await (await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_1', payment_id: p.id, amount: 35282 } }, payment: { entity: p } } })).json();
+  const uid = (await store.get('pay:' + b.lead_event_id)).booking.uid;
+  const hook = { event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_1', payment_id: p.id, amount: 35282 } }, payment: { entity: p } } };
+  const r = await (await rzpHook(hook)).json();
   assert.strictEqual(r.result, 'refunded');
   await lafter._idle();
   assert.strictEqual((await store.get('pay:' + b.lead_event_id)).status, 'refunded');
-  assert.ok(sent.some(e => e.subject === 'Refunded, and they have a call booked'));
+  assert.deepStrictEqual(calCancels, [{ uid, reason: 'The application fee was refunded' }]);
+  assert.ok(sent.some(e => e.subject === 'Call cancelled after a full refund'));
+  assert.ok(!sent.some(e => e.subject === 'Refunded, and they have a call booked'));
+  await rzpHook(hook); await lafter._idle();
+  assert.strictEqual(calCancels.length, 1, 'Razorpay sending it again cancels nothing more');
+});
+
+test('Refund (17 Dec): the call is kept, with an alert, when they have another paid payment left or Cal.com refuses', async () => {
+  reset();
+  const b = step1({ email: 'keep@example.com', whatsapp_number: '9822233312' });
+  const { p } = await payNow(b);
+  await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id }));
+  const b2 = step1({ email: 'keep@example.com', whatsapp_number: '9822233312' });
+  await payNow(b2); // a second payment, not booked yet
+  await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_k1', payment_id: p.id, amount: 35282 } }, payment: { entity: p } } });
+  await lafter._idle();
+  assert.strictEqual(calCancels.length, 0);
+  const kept = sent.find(e => e.subject === 'Refunded, and they have a call booked');
+  assert.ok(kept && /another paid payment/.test(kept.text));
+
+  reset(); calCancelFails = true;
+  const c = step1({ email: 'refuse@example.com', whatsapp_number: '9822233313' });
+  const { p: pc } = await payNow(c);
+  await rawPost('/api/submit-lead', slotFor({ lead_event_id: c.lead_event_id }));
+  await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_k2', payment_id: pc.id, amount: 35282 } }, payment: { entity: pc } } });
+  await lafter._idle();
+  const refused = sent.find(e => e.subject === 'Refunded, and they have a call booked');
+  assert.ok(refused && /Cal\.com refused/.test(refused.text));
+  assert.ok(!sent.some(e => e.subject === 'Call cancelled after a full refund'));
 });
 
 test('Fee flow 09: "didn\'t book" acts on the payment: not paid -> nothing (row 12 covers it); paid, no time -> Shubhang\'s email but never the old nudges; booked -> nothing', async () => {
