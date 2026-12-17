@@ -99,7 +99,7 @@ function fakeOdoo(model, method, a) {
   if (model === 'res.country') return [{ id: 104 }];
   if (model === 'account.move') {
     if (method === 'search_read') return moves.filter(m => a.domain.every(d => match(m, d))).map(m => Object.assign({}, m));
-    if (method === 'create') { const now = new Date().toISOString().slice(0, 19).replace('T', ' '); const m = Object.assign({ id: ++seq, state: 'draft', payment_state: 'not_paid', name: '/', amount_total: moveTotal, posted_before: false, is_move_sent: false, create_date: now, write_date: now }, a.vals_list[0]); moves.push(m); return [m.id]; }
+    if (method === 'create') { const now = new Date().toISOString().slice(0, 19).replace('T', ' '); const m = Object.assign({ id: ++seq, state: 'draft', payment_state: 'not_paid', name: '/', journal_id: [1, 'Customer Invoices'], amount_total: moveTotal, posted_before: false, is_move_sent: false, create_date: now, write_date: now }, a.vals_list[0]); moves.push(m); return [m.id]; }
     if (method === 'unlink') { moves = moves.filter(m => !a.ids.includes(m.id)); return true; }
     if (method === 'action_post') { a.ids.forEach(id => { const m = moves.find(x => x.id === id); m.state = 'posted'; m.posted_before = true; m.write_date = new Date().toISOString().slice(0, 19).replace('T', ' '); m.write_uid = [ourUid || 2, 'Website']; m.name = (m.move_type === 'out_refund' ? 'RINV/' : 'INV/') + id; }); return true; }
   }
@@ -1875,7 +1875,8 @@ test('Fee flow 11: the GST invoice on production (live key, ODOO_V2): one per pa
     assert.strictEqual(await inv.creditNote(id, { id: 'rfnd_1', amount: 35282 }), 'credited', 'done once: nothing again');
     assert.strictEqual(moves.filter(x => x.move_type === 'out_refund').length, 1);
     const cn = moves.find(x => x.move_type === 'out_refund');
-    assert.ok(!('journal_id' in wizards.find(w => w.model === 'account.move.reversal').vals), 'no journal_id: false (Odoo picks it)');
+    const rv = wizards.find(w => w.model === 'account.move.reversal').vals;
+    assert.deepStrictEqual([rv.journal_id, rv.move_ids], [m.journal_id[0], [[6, 0, [m.id]]]], 'the invoice and its own journal are named');
     assert.deepStrictEqual([cn.state, cn.payment_state, cn.reversed_entry_id], ['posted', 'paid', m.id]);
   } finally { delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }
 });
