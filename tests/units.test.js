@@ -472,3 +472,19 @@ test('same-day call words: the booking email says "See you today / tomorrow / on
   assert.match(later, /\nSee you on Wednesday,\nShubhang$/);
   assert.match(later, /3\. Have three numbers from last month ready/);
 });
+
+test('Step 3 State box (21 Dec): the browser\'s state list and cities are the server\'s; the box is filled from a known city, keeps a hand pick, is empty for "Delhi NCR", and hides for a GSTIN that names a state', () => {
+  const browser = require('../public/js/gst-states.js');
+  const server = require('../lib/gststates');
+  assert.deepStrictEqual(browser.BY_CODE, server.BY_CODE, 'public/js/gst-states.js must match lib/gststates.js');
+  assert.deepStrictEqual(browser.CITY, server.CITY, 'public/js/gst-states.js must match lib/gststates.js');
+  assert.strictEqual(browser.STATES.length, Object.keys(server.BY_CODE).length);
+  for (const n of browser.STATES) assert.strictEqual(server.stateName(n), n, 'every choice is accepted by the server: ' + n);
+  const box = browser.stateBox;
+  assert.deepStrictEqual(box('  bengaluru ', '', ''), { show: true, value: 'Karnataka' }, 'from the city, spaces and case ignored');
+  assert.deepStrictEqual(box('Delhi NCR', '', ''), { show: true, value: '' }, 'not guessed: they must pick');
+  assert.deepStrictEqual(box('Gurgaon', '', ''), { show: true, value: 'Haryana' });
+  assert.deepStrictEqual(box('Pune', '', 'Karnataka'), { show: true, value: 'Karnataka' }, 'a hand pick wins over a later city');
+  assert.deepStrictEqual(box('Pune', '27AAPFU0939F1ZV', 'Karnataka'), { show: false, value: '' }, 'a GSTIN gives the state');
+  assert.deepStrictEqual(box('Pune', '97AAPFU0939F1ZO', ''), { show: true, value: 'Maharashtra' }, 'a GSTIN code that names no state: the box stays');
+});

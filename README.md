@@ -17,8 +17,12 @@ The flow, end to end:
 2. **Payment** checked on the server (signature + Razorpay's own record: captured, ₹352.82, INR, our order), counted
    once whether the page, the redirect or the webhook reports it first.
 3. **Step 2**: pick a time (7 days) → the server books Cal.com with `paid = yes` in the booking's metadata.
-4. **Step 3** (required; GSTIN is the only optional field): company, role, city, leads band, problem, GSTIN → Odoo lead
-   details (and the two Studio fields) and the GST invoice.
+4. **Step 3** (required; GSTIN is the only optional field): company, role, project city, business state, leads band,
+   problem, GSTIN → Odoo lead details (and the two Studio fields) and the GST invoice. The state box (under the city) is
+   filled from a city we know (`public/js/gst-states.js`, the browser's copy of `lib/gststates.js`; a test checks they
+   match) and can be changed; for a city we don't know (e.g. "Delhi NCR") it is empty and must be picked; it is hidden
+   while a whole GSTIN gives the state. Place of supply: the GSTIN's state, else the chosen state, else (older records)
+   the city's, else the invoice is held for Shubhang. The project city is never written as the customer's address.
 5. **/thank-you**: "Payment received", confirm on WhatsApp, the briefing video; moving the call is limited to 2 moves,
    counted on our server.
 

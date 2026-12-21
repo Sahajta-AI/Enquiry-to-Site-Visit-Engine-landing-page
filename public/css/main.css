@@ -2535,6 +2535,15 @@ html.hero-zoomed .cta-box .cta-fee { font-size: 0.875rem; }
 /* Step 2 (8 Dec): the button already says the day and time, so the same line above it is not shown */
 #cal-embed-container .selected-slot-badge { display: none; }
 
+/* Step 3's State box (21 Dec): a native list that looks like the text boxes, with its own arrow */
+select.form-input {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 2.5rem;
+  text-overflow: ellipsis;
+  background: #FFFFFF url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%23666' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 1rem center;
+}
+
 .field-hint {
   display: block;
   margin-top: 0.35rem;

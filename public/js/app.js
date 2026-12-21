@@ -1452,6 +1452,28 @@ document.addEventListener('DOMContentLoaded', () => {
   [companyInput, roleInput, cityInput].forEach(el => el && el.addEventListener('input', () => {
     if (el.closest('.form-group').classList.contains('has-error')) el.closest('.form-group').classList.toggle('has-error', !el.value.trim());
   }));
+  // The State box (Shubhang, 21 Dec): where their business is, for the GST invoice. Filled from a city we know and they
+  // can change it; once picked by hand, a later city never overwrites it. Hidden while a whole GSTIN gives the state.
+  // No /js/gst-states.js (a failed load): no box, and the server falls back to the city as before.
+  const G = window.SVGst;
+  const stateGroup = document.getElementById('group-state');
+  const stateInput = G && stateGroup ? document.getElementById('field-state') : null;
+  let statePicked = '';
+  const gstinValue = () => (gstinInput ? gstinInput.value.trim() : '');
+  function syncState() {
+    const v = G.stateBox(cityInput.value, gstinOk(gstinValue()) ? gstinValue() : '', statePicked);
+    stateGroup.hidden = !v.show;
+    stateInput.value = v.value;
+    if (stateGroup.classList.contains('has-error')) stateGroup.classList.toggle('has-error', v.show && !v.value);
+  }
+  if (stateInput) {
+    G.STATES.forEach(n => stateInput.add(new Option(n, n)));
+    stateInput.addEventListener('change', () => { statePicked = stateInput.value; syncState(); });
+    cityInput.addEventListener('input', syncState);
+    if (gstinInput) gstinInput.addEventListener('input', syncState);
+    syncState();
+  }
+  const stateAnswer = () => (stateInput && !stateGroup.hidden ? stateInput.value : '');
   document.querySelectorAll('.choice-chip').forEach(chip => chip.addEventListener('click', () => {
     const g = chip.closest('.choice-group'); if (g) g.classList.remove('has-error');
   }));
@@ -1466,8 +1488,8 @@ document.addEventListener('DOMContentLoaded', () => {
   let savingCompany = false;
   let bookedDetailsCode = '';
   const step3Answers = () => ({
-    company: companyInput.value.trim(), role: roleInput.value.trim(), city: cityInput.value.trim(),
-    gstin: gstinInput ? gstinInput.value.trim() : '', leads: companyChoice.leads, problem: companyChoice.problem
+    company: companyInput.value.trim(), role: roleInput.value.trim(), city: cityInput.value.trim(), state: stateAnswer(),
+    gstin: gstinValue(), leads: companyChoice.leads, problem: companyChoice.problem
   });
   // Which booking step 3 is for: the details link, the "Pick your time" link or this visit
   const step3Booking = () => {
@@ -1500,10 +1522,11 @@ document.addEventListener('DOMContentLoaded', () => {
     e.preventDefault();
     if (savingCompany) return;
     const company = companyInput.value.trim();
-    const gstin = gstinInput ? gstinInput.value.trim() : '';
+    const gstin = gstinValue();
     const checks = [
-      [companyInput, !!company], [roleInput, !!roleInput.value.trim()], [cityInput, !!cityInput.value.trim()], [gstinInput, gstinOk(gstin)]
-    ];
+      [companyInput, !!company], [roleInput, !!roleInput.value.trim()], [cityInput, !!cityInput.value.trim()],
+      [stateInput, !stateInput || stateGroup.hidden || !!stateInput.value], [gstinInput, gstinOk(gstin)]
+    ].filter(([el]) => el);
     checks.forEach(([el, ok]) => el.closest('.form-group').classList.toggle('has-error', !ok));
     const leadsGroup = document.getElementById('group-leads');
     const problemGroup = document.getElementById('group-problem');

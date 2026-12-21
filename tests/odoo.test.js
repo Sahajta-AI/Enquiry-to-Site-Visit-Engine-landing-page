@@ -1990,6 +1990,33 @@ test('Fee flow 11 review (3 Dec): step 3 after the 1-hour invoice went out alert
   } finally { delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }
 });
 
+test('Step 3 State box (Shubhang, 21 Dec): place of supply = the GSTIN\'s state, else the chosen state, else the project city (older records), else held; the project city is never the customer\'s address', async () => {
+  v2on();
+  const inv = require(path.join(tmp, 'lib', 'odooinvoice.js'));
+  const gst = require(path.join(tmp, 'lib', 'gststates.js'));
+  assert.strictEqual(gst.stateFor({ gstin: '27AAPFU0939F1ZV', state: 'Karnataka', city: 'Bengaluru' }), 'Maharashtra', 'the GSTIN beats the chosen state');
+  assert.strictEqual(gst.stateFor({ gstin: '', state: ' karnataka ', city: 'Pune' }), 'Karnataka', 'the chosen state beats the city');
+  assert.strictEqual(gst.stateFor({ gstin: '', state: 'Atlantis', city: 'Pune' }), 'Maharashtra', 'not a state: the city, as before');
+  for (const city of ['Delhi NCR', 'NCR']) assert.strictEqual(gst.stateFor({ gstin: '', city }), '', city + ' spans states: never guessed');
+  const noCity = (id) => assert.ok(!('city' in partners.find(x => x.id === id)), 'no project city on the customer');
+  // the chosen state (no GSTIN): Karnataka, though the project is in "Delhi NCR"
+  const chosen = await inv.billTo({ name: 'Pritam', email: 'pritam@ncr.in', company: { company: 'NCR Homes', city: 'Delhi NCR', state: 'Karnataka', gstin: '' } });
+  assert.deepStrictEqual([chosen.state, chosen.stateKnown, partners.find(x => x.id === chosen.id).state_id], ['Karnataka', true, 593]);
+  noCity(chosen.id);
+  // a GSTIN: its state (Maharashtra), whatever the box said
+  const withGstin = await inv.billTo({ name: 'Pritam', email: 'pritam@gst.in', company: { company: 'GST Homes', city: 'Bengaluru', state: 'Karnataka', gstin: '27AAPFU0939F1ZV' } });
+  assert.deepStrictEqual([withGstin.state, partners.find(x => x.id === withGstin.id).state_id], ['Maharashtra', 600]);
+  noCity(withGstin.id);
+  // an older record (no state) with a city we know: the city's state, still no city as the address
+  const old = await inv.billTo({ name: 'Asha', email: 'asha@old.in', company: { company: 'Old Homes', city: 'Pune', gstin: '' } });
+  assert.deepStrictEqual([old.state, old.stateKnown], ['Maharashtra', true]);
+  noCity(old.id);
+  // no GSTIN, no state, a city we don't know: no state guessed (the invoice is then held, see the Fee flow 15 test)
+  const none = await inv.billTo({ name: 'Ravi', email: 'ravi@ncr.in', company: { company: 'Unknown Homes', city: 'Delhi NCR', gstin: '' } });
+  assert.deepStrictEqual([none.state, none.stateKnown, partners.find(x => x.id === none.id).state_id], ['', false, undefined]);
+  noCity(none.id);
+});
+
 test('Fee flow 11 review (4 Dec): partners are reused only with the payer\'s email: a typed GSTIN + legal name of another customer makes a new partner; with a GSTIN the company is billed, never the lead\'s person contact; same GSTIN + same email is reused; a person contact (step 3 skipped) is completed', async () => {
   v2on();
   const inv = require(path.join(tmp, 'lib', 'odooinvoice.js'));

@@ -3660,6 +3660,28 @@ test('WhatsApp inbox: step 3 is sent there signed, with the booking and a new fo
   });
 });
 
+test('Step 3 State box (Shubhang, 21 Dec): a state Odoo has is kept by its Odoo name, anything else is dropped (never refused); a GSTIN that names a state wins, so the box is not kept; Odoo gets the chosen state', async () => {
+  const st = (extra) => lpay.validateCompany(Object.assign({ gstin: '' }, ANSWERS, { city: 'Delhi NCR' }, extra));
+  assert.deepStrictEqual([st({ state: '  haryana ' }).ok, st({ state: '  haryana ' }).c.state], [true, 'Haryana']);
+  for (const bad of ['NCR', 'Delhi NCR', 'Atlantis', '<b>Goa</b>', ['Goa', 'Kerala'], { name: 'Goa' }, 42, null]) {
+    assert.deepStrictEqual([st({ state: bad }).ok, st({ state: bad }).c.state], [true, ''], JSON.stringify(bad));
+  }
+  assert.deepStrictEqual([st({}).ok, st({}).c.state], [true, ''], 'an older page sends no state');
+  assert.strictEqual(st({ gstin: GSTIN.toLowerCase(), state: 'Haryana' }).c.state, '', 'the GSTIN (Maharashtra) wins');
+  assert.strictEqual(st({ gstin: '97AAPFU0939F1ZO', state: 'goa' }).c.state, 'Goa', 'a GSTIN whose code names no state: the box is used');
+
+  await withInbox('wi9s@example.com', '9822244419', async (v) => {
+    await v.partial({ state: 'Atlantis' });
+    const form = ((await v.rec()).answers || {}).form || {};
+    assert.ok(!('state' in form), 'a made-up state is not kept');
+    assert.strictEqual((await v.submit(Object.assign({ state: 'haryana' }, ANSWERS, { city: 'Delhi NCR' }))).ok, true);
+    assert.deepStrictEqual([(await v.rec()).company.state, v.odoo.at(-1).state, v.odoo.at(-1).c.city], ['Haryana', 'Haryana', 'Delhi NCR']);
+    assert.strictEqual(inboxPosts.at(-1).body.answers.state, 'Haryana');
+    assert.strictEqual((await v.submit(Object.assign({ state: 'Haryana', gstin: GSTIN }, ANSWERS, { city: 'Delhi NCR' }))).ok, true);
+    assert.deepStrictEqual([(await v.rec()).company.state, v.odoo.at(-1).state], ['', 'Maharashtra'], 'the GSTIN state, and the box is not kept');
+  });
+});
+
 test('WhatsApp inbox down: the visitor sees nothing, it is tried again with the newest answers, with a limit and one alert; a refusal (401, 400) is not tried again', async () => {
   await withInbox('wi2@example.com', '9822244402', async (v) => {
     const alerted = () => sent.filter(e => e.subject === 'Form answers did not reach the WhatsApp inbox').length;

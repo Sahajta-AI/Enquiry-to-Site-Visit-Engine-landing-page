@@ -34,10 +34,15 @@
           '<input type="text" id="td-role" class="form-input" placeholder="Founder, Sales Head" aria-required="true" maxlength="60" autocomplete="organization-title" enterkeyhint="next">' +
           '<span class="error-msg">Please enter your role.</span></div>' +
       '</div>' +
-      '<div class="form-row">' +
+      '<div class="form-row"><div>' +
         '<div class="form-group"><label class="form-label" for="td-city">Project <span class="nowrap">city <span class="req" aria-hidden="true">★</span></span></label>' +
           '<input type="text" id="td-city" class="form-input" placeholder="Pune" aria-required="true" maxlength="60" autocomplete="address-level2" enterkeyhint="next">' +
           '<span class="error-msg">Please enter your project’s city.</span></div>' +
+        '<div class="form-group td-state-group" hidden><label class="form-label" for="td-state">Business <span class="nowrap">state <span class="req" aria-hidden="true">★</span></span></label>' +
+          '<select id="td-state" class="form-input" aria-required="true" aria-describedby="td-state-hint" autocomplete="address-level1"><option value="">Choose a state</option></select>' +
+          '<span class="field-hint" id="td-state-hint">Where your business is registered. It goes on your GST invoice.</span>' +
+          '<span class="error-msg">Please choose the state where your business is registered.</span></div>' +
+      '</div>' +
         '<div class="form-group"><label class="form-label" for="td-gstin">GSTIN <span class="label-optional">(optional)</span></label>' +
           '<input type="text" id="td-gstin" class="form-input" placeholder="29ABCDE1234F1Z5" maxlength="15" autocapitalize="characters" spellcheck="false" enterkeyhint="next">' +
           '<span class="field-hint">Add it to get a GST invoice in your company’s name.</span>' +
@@ -56,6 +61,12 @@
     var form = container.querySelector('form');
     var q = function (id) { return container.querySelector('#' + id); };
     var company = q('td-company'), role = q('td-role'), city = q('td-city'), gstin = q('td-gstin');
+    // The State box (Shubhang, 21 Dec), as in the pop-up (app.js): filled from a city we know, a hand pick is kept,
+    // hidden while a whole GSTIN gives the state. No /js/gst-states.js: no box (the server uses the city as before).
+    var G = window.SVGst;
+    var stateGroup = container.querySelector('.td-state-group');
+    var state = G ? q('td-state') : null;
+    var statePicked = '';
     var errorBox = container.querySelector('.td-error');
     var btn = container.querySelector('.td-submit');
     var choice = { leads: '', problem: '' };
@@ -81,9 +92,23 @@
         if (el.closest('.form-group').classList.contains('has-error')) el.closest('.form-group').classList.toggle('has-error', !el.value.trim());
       });
     });
+    function syncState() {
+      var g = gstin.value.trim();
+      var v = G.stateBox(city.value, gstinOk(g) ? g : '', statePicked);
+      stateGroup.hidden = !v.show;
+      state.value = v.value;
+      if (stateGroup.classList.contains('has-error')) stateGroup.classList.toggle('has-error', v.show && !v.value);
+    }
+    if (state) {
+      G.STATES.forEach(function (n) { state.add(new Option(n, n)); });
+      state.addEventListener('change', function () { statePicked = state.value; syncState(); });
+      city.addEventListener('input', syncState);
+      gstin.addEventListener('input', syncState);
+      syncState();
+    }
 
     function answers() {
-      return { company: company.value.trim(), role: role.value.trim(), city: city.value.trim(), gstin: gstin.value.trim(), leads: choice.leads, problem: choice.problem };
+      return { company: company.value.trim(), role: role.value.trim(), city: city.value.trim(), state: state && !stateGroup.hidden ? state.value : '', gstin: gstin.value.trim(), leads: choice.leads, problem: choice.problem };
     }
 
     // Half filled: the same quiet save as the pop-up's (app.js savePartial)
@@ -111,6 +136,7 @@
       if (saving) return;
       var a = answers();
       var checks = [[company, !!a.company], [role, !!a.role], [city, !!a.city], [gstin, gstinOk(a.gstin)]];
+      if (state) checks.splice(3, 0, [state, stateGroup.hidden || !!a.state]);
       checks.forEach(function (c) { c[0].closest('.form-group').classList.toggle('has-error', !c[1]); });
       var leadsGroup = container.querySelector('[data-for="leads"]'), problemGroup = container.querySelector('[data-for="problem"]');
       leadsGroup.classList.toggle('has-error', !a.leads);
