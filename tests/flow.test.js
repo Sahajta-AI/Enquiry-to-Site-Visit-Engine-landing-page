@@ -27,6 +27,8 @@ Object.assign(process.env, {
 });
 // Razorpay (Fee flow 06): orders made, payments by id
 const rzpOrders = [];
+let rzpPaymentsDown = false; // Razorpay doesn't answer "was this order paid?"
+let rzpDuringOrder = null;   // something that happens while a new order is being made
 const rzpPayments = {};
 let rzpN = 0;
 let rzpOrderDown = false;
@@ -189,11 +191,13 @@ global.fetch = async (url, opts) => {
       const b = JSON.parse(opts.body);
       const o = Object.assign({ id: 'order_T' + String(++rzpN).padStart(6, '0'), status: 'created' }, b);
       rzpOrders.push(o);
+      if (rzpDuringOrder) { const f = rzpDuringOrder; rzpDuringOrder = null; await f(); }
       return json(o);
     }
     let m = path1.match(/^\/payments\/([^/]+)$/);
     if (m) return rzpPayments[m[1]] ? json(rzpPayments[m[1]]) : json({ error: { description: 'not found' } }, rzpMissingStatus);
     m = path1.match(/^\/orders\/([^/]+)\/payments$/);
+    if (m && rzpPaymentsDown) return json({ error: { description: 'down' } }, 500);
     if (m) return json({ items: Object.values(rzpPayments).filter(p => p.order_id === m[1]) });
   }
   if (url === 'https://sahajta-whatsapp-inbox.vercel.app/api/bookings/answers') {
@@ -1358,7 +1362,7 @@ test('11 test page: Lead, Schedule and QualifiedBooking go to the Sandbox from t
   // Fee flow 08: Purchase is the ₹299 fee (value 299 INR); QualifiedBooking is gone
   await tt({ action: 'send', event: 'Purchase', eventId: id + '-pay', target: 'sandbox' });
   assert.strictEqual(metaCalls[1].event.event_id, id + '-pay');
-  assert.deepStrictEqual(metaCalls[1].event.custom_data, { content_name: 'Application fee', value: 352.82, currency: 'INR' });
+  assert.deepStrictEqual(metaCalls[1].event.custom_data, { content_name: 'Application fee', value: 299, currency: 'INR' });
   for (const ev of ['InitiateCheckout', 'PaymentFailed', 'CompanyFormDone']) assert.strictEqual((await (await tt({ action: 'send', event: ev, eventId: id, target: 'sandbox' })).json()).ok, true, ev);
   assert.strictEqual((await (await tt({ action: 'send', event: 'QualifiedBooking', eventId: id, target: 'sandbox' })).json()).ok, false);
 });
@@ -1428,7 +1432,7 @@ const step1 = (over) => Object.assign({
 const payOrder = async (b, headers) => { const r = await rawPost('/api/pay/order', b, headers); return { status: r.status, body: await r.json() }; };
 function capture(orderId, over) {
   const id = 'pay_T' + String(++rzpN).padStart(8, '0');
-  rzpPayments[id] = Object.assign({ id, order_id: orderId, status: 'captured', amount: 35282, currency: 'INR', method: 'upi' }, over || {});
+  rzpPayments[id] = Object.assign({ id, order_id: orderId, status: 'captured', amount: 29900, currency: 'INR', method: 'upi' }, over || {});
   return rzpPayments[id];
 }
 const verifyPay = async (id, p, sig) => (await rawPost('/api/pay/verify', { lead_event_id: id, order_id: p.order_id, payment_id: p.id, signature: sig || rzpSign(p.order_id, p.id) })).json();
@@ -1467,26 +1471,120 @@ test('Fee flow 06.1 order: no tick, bad details and other sites are refused (no 
   assert.strictEqual(r.body.paid, false);
   const c = r.body.checkout;
   assert.strictEqual(c.key, 'rzp_test_abc123');
-  assert.strictEqual(c.amount, 35282);
+  assert.strictEqual(c.amount, 29900);
   assert.strictEqual(c.currency, 'INR');
   assert.strictEqual(c.contact, '+919822233344');
   assert.strictEqual(c.callbackUrl, 'https://preview.example.test/api/pay/callback');
   assert.strictEqual(c.email, 'pay@example.com', 'Shubhang, 2 Dec: the step-1 email goes to Razorpay prefilled and locked');
-  assert.deepStrictEqual(rzpOrders[0], { id: c.orderId, status: 'created', amount: 35282, currency: 'INR', receipt: b.lead_event_id, notes: { lead_event_id: b.lead_event_id, email: 'pay@example.com' } });
+  assert.deepStrictEqual(rzpOrders[0], { id: c.orderId, status: 'created', amount: 29900, currency: 'INR', receipt: b.lead_event_id, notes: { lead_event_id: b.lead_event_id, email: 'pay@example.com' } });
   const rec = await store.get('pay:' + b.lead_event_id);
   assert.strictEqual(rec.status, 'created');
-  assert.strictEqual(rec.termsVersion, '2026-11-30');
+  assert.strictEqual(rec.termsVersion, '2026-12-26');
   assert.ok(rec.consentAt && rec.ip && rec.ua);
-  assert.deepStrictEqual(await store.get('order:' + c.orderId), { id: b.lead_event_id });
+  assert.deepStrictEqual(await store.get('order:' + c.orderId), { id: b.lead_event_id, amount: 29900 });
   await lafter._idle();
   const ic = metaCalls.find(m => m.event.event_name === 'InitiateCheckout');
   assert.strictEqual(ic.event.event_id, b.lead_event_id + '-checkout');
-  assert.deepStrictEqual(ic.event.custom_data, { value: 352.82, currency: 'INR', order_id: c.orderId });
+  assert.deepStrictEqual(ic.event.custom_data, { value: 299, currency: 'INR', order_id: c.orderId });
 
   // the same visit again (Back, "Try again", a second tab): the same order, never a second
   const again = await payOrder(b);
   assert.strictEqual(again.body.checkout.orderId, c.orderId);
   assert.strictEqual(rzpOrders.length, 1);
+});
+
+// 26 Dec: the fee went from ₹352.82 (₹299 + GST) to ₹299, GST included. An order as the old version saved it: no amount
+async function oldOrder(over) {
+  const b = step1(over);
+  const o = await payOrder(b);
+  const orderId = o.body.checkout.orderId;
+  const rec = await store.get('pay:' + b.lead_event_id);
+  delete rec.amount;
+  await store.set('pay:' + b.lead_event_id, rec, { ttl: 3600 });
+  await store.set('order:' + orderId, { id: b.lead_event_id }, { ttl: 3600 });
+  rzpOrders.find(x => x.id === orderId).amount = 35282;
+  await lafter._idle();
+  rzpOrders.length = metaCalls.length = sent.length = 0;
+  return { b, orderId };
+}
+const captured = (p) => ({ event: 'payment.captured', payload: { payment: { entity: p } } });
+
+test('26 Dec ₹299: an unpaid ₹352.82 order is never opened again: Razorpay is asked, then one new ₹299 order, also from two tabs at once', async () => {
+  reset();
+  const { b, orderId } = await oldOrder({ email: 'old1@example.com', whatsapp_number: '9822244401' });
+  const both = await Promise.all([payOrder(b), payOrder(b)]);
+  await lafter._idle();
+  assert.strictEqual(rzpOrders.length, 1, 'one new order');
+  for (const r of both) {
+    assert.notStrictEqual(r.body.checkout.orderId, orderId);
+    assert.deepStrictEqual([r.body.checkout.orderId, r.body.checkout.amount, r.body.feeValue], [rzpOrders[0].id, 29900, 299]);
+  }
+  assert.strictEqual(metaCalls.find(m => m.event.event_name === 'InitiateCheckout').event.custom_data.value, 299);
+  // Each order only at its own amount
+  const bad = capture(rzpOrders[0].id, { amount: 35282 });
+  assert.strictEqual((await (await rzpHook(captured(bad))).json()).result, 'ignored:amount');
+  delete rzpPayments[bad.id];
+  assert.strictEqual((await verifyPay(b.lead_event_id, capture(rzpOrders[0].id))).status, 'paid');
+  assert.strictEqual((await store.get('pay:' + b.lead_event_id)).amount, 29900);
+});
+
+test('26 Dec ₹299: a ₹352.82 order paid after the change counts at ₹352.82 (record, Purchase, page, refund), also when a ₹299 order was made meanwhile; their emails name no amount', async () => {
+  for (const replaced of [false, true]) {
+    reset();
+    metaCalls.length = 0;
+    const { b, orderId } = await oldOrder({ email: 'old2@example.com', whatsapp_number: '9822244402' });
+    if (replaced) await payOrder(b);
+    const wrong = capture(orderId, { amount: 29900 });
+    assert.strictEqual((await (await rzpHook(captured(wrong))).json()).result, 'ignored:amount');
+    delete rzpPayments[wrong.id];
+    const p = capture(orderId, { amount: 35282 });
+    if (replaced) assert.strictEqual(await require(path.join(tmp, 'lib', 'payments.js')).checkOrder(b.lead_event_id, orderId, 1), 'paid:counted');
+    else assert.strictEqual((await (await rzpHook(captured(p))).json()).result, 'paid');
+    await lafter._idle();
+    const rec = await store.get('pay:' + b.lead_event_id);
+    assert.deepStrictEqual([rec.status, rec.amount, rec.orderId], ['paid', 35282, orderId]);
+    assert.strictEqual(metaCalls.find(m => m.event.event_name === 'Purchase').event.custom_data.value, 352.82);
+    assert.strictEqual((await payStatus('lead_event_id=' + b.lead_event_id)).feeValue, 352.82);
+    await runQueue(() => sent.filter(e => e.to === 'old2@example.com').length >= 2);
+    const mails = sent.filter(e => e.to === 'old2@example.com');
+    assert.deepStrictEqual(mails.map(e => e.subject), ['Got your fee. Next: pick a time', 'Your call still needs a time']);
+    mails.forEach(e => assert.ok(!/₹|299|352/.test(e.subject + e.text)));
+    // ₹299 of their ₹352.82 is a part refund; all of it is a full one
+    const refund = (id, amount) => rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id, payment_id: p.id, amount } }, payment: { entity: p } } }).then(r => r.json());
+    assert.strictEqual((await refund('rfnd_part', 29900)).result, 'noted:partial');
+    assert.strictEqual((await refund('rfnd_full', 35282)).result, 'refunded');
+    await lafter._idle();
+  }
+});
+
+test('26 Dec ₹299: "Pay" again on a ₹352.82 order that was paid -> step 2, no second order; paid while the new order is made -> the same; Razorpay not answering -> no new order', async () => {
+  reset();
+  const one = await oldOrder({ email: 'old3@example.com', whatsapp_number: '9822244403' });
+  capture(one.orderId, { amount: 35282 });
+  assert.deepStrictEqual((await payOrder(one.b)).body, { ok: true, paid: true, feeValue: 352.82 });
+  assert.strictEqual(rzpOrders.length, 0);
+
+  const two = await oldOrder({ email: 'old4@example.com', whatsapp_number: '9822244404' });
+  rzpDuringOrder = () => rzpHook(captured(capture(two.orderId, { amount: 35282 })));
+  assert.deepStrictEqual((await payOrder(two.b)).body, { ok: true, paid: true, feeValue: 352.82 });
+  const rec = await store.get('pay:' + two.b.lead_event_id);
+  assert.deepStrictEqual([rec.status, rec.amount, rec.orderId], ['paid', 35282, two.orderId]);
+
+  const three = await oldOrder({ email: 'old5@example.com', whatsapp_number: '9822244405' });
+  rzpPaymentsDown = true;
+  try {
+    const r = await payOrder(three.b);
+    assert.deepStrictEqual([r.status, r.body.code, rzpOrders.length], [502, 'unavailable', 0]);
+  } finally { rzpPaymentsDown = false; }
+  await lafter._idle();
+  assert.ok(sent.some(e => e.subject === 'A payment could not start' && /order open at ₹352\.82/.test(e.text)));
+});
+
+test('26 Dec ₹299: the booking email thanks a ₹352.82 payer without an amount', () => {
+  const mail = (over) => emailsLib.bookingEmail(Object.assign({ first: 'Asha', d: { time: '11:00 am', zone: 'IST', dayLong: 'Monday', dayShort: 'Mon' }, paid: true }, over)).text;
+  assert.ok(mail({}).includes('We’ve received your ₹299 (incl. GST) application fee. If we work together, the ₹299 comes off your first bill.'));
+  assert.ok(mail({ oldFee: true }).includes('We’ve received your application fee. If we work together, it comes off your first bill.'));
+  assert.ok(!mail({ oldFee: true }).includes('₹'));
 });
 
 test('Fee flow 06: a live Razorpay key on a preview is refused (never a live fallback): no order, one alert; Razorpay down: no order, the page says try again', async () => {
@@ -1529,7 +1627,7 @@ test('Fee flow 06.3 verify: a bad signature, another order or a wrong amount is 
   assert.strictEqual(purchases.length, 1);
   const pe = purchases[0].event;
   assert.strictEqual(pe.event_id, b.lead_event_id + '-pay');
-  assert.deepStrictEqual(pe.custom_data, { content_name: 'Application fee', value: 352.82, currency: 'INR', order_id: orderId });
+  assert.deepStrictEqual(pe.custom_data, { content_name: 'Application fee', value: 299, currency: 'INR', order_id: orderId });
   assert.strictEqual(pe.event_time, Math.floor(rec.paidAt / 1000));
   assert.strictEqual(pe.user_data.client_ip_address, rec.ip);
   assert.strictEqual(pe.user_data.fbp, 'fb.1.555');
@@ -1541,9 +1639,9 @@ test('Fee flow 06.3 verify: a bad signature, another order or a wrong amount is 
   await verifyPay(b.lead_event_id, p);
   await lafter._idle();
   assert.strictEqual(metaCalls.filter(m => m.event.event_name === 'Purchase').length, 1);
-  assert.deepStrictEqual(await payStatus('lead_event_id=' + b.lead_event_id), { ok: true, status: 'paid', booked: false, test: true });
+  assert.deepStrictEqual(await payStatus('lead_event_id=' + b.lead_event_id), { ok: true, status: 'paid', booked: false, test: true, feeValue: 299 });
   // paid: the order step goes straight to step 2
-  assert.deepStrictEqual((await payOrder(b)).body, { ok: true, paid: true });
+  assert.deepStrictEqual((await payOrder(b)).body, { ok: true, paid: true, feeValue: 299 });
 });
 
 test('Fee flow 07 webhook: a bad signature is refused; another account order is ignored; payment.captured alone marks paid; a repeated event id does nothing; payment.failed gives PaymentFailed {id}-fail-n and never downgrades paid', async () => {
@@ -1626,7 +1724,7 @@ test('Fee flow 05.3 (Shubhang, 4 Dec): the same person (email OR WhatsApp number
   assert.deepStrictEqual(r1.body, { ok: false, code: 'already-paid', error: 'You’ve already paid. We’ve just emailed you a link to pick your time.' });
   assert.strictEqual(rzpOrders.length, 1, 'no second order');
   await lafter._idle();
-  const links = sent.filter(e => e.subject === 'Got your ₹299 + GST. Next: pick a time');
+  const links = sent.filter(e => e.subject === 'Got your ₹299 (incl. GST). Next: pick a time');
   assert.strictEqual(links.length, 1);
   assert.strictEqual(links[0].to, 'pay@example.com', 'only the payer\'s own email');
   assert.ok(!sent.some(e => e.to === 'other-address@example.com'));
@@ -1634,7 +1732,7 @@ test('Fee flow 05.3 (Shubhang, 4 Dec): the same person (email OR WhatsApp number
   // the same email again a minute later: still no order, no second email within 10 minutes
   assert.strictEqual((await payOrder(step1({ whatsapp_number: '9822299999' }))).body.code, 'already-paid');
   await lafter._idle();
-  assert.strictEqual(sent.filter(e => e.subject === 'Got your ₹299 + GST. Next: pick a time').length, 1);
+  assert.strictEqual(sent.filter(e => e.subject === 'Got your ₹299 (incl. GST). Next: pick a time').length, 1);
   // the other visit can't book with it
   assert.strictEqual((await rawPost('/api/submit-lead', slotFor({ lead_event_id: v2.lead_event_id }))).status, 402);
   assert.strictEqual(calBookingPosts.length, 0);
@@ -1662,14 +1760,14 @@ test('Fee flow 07 recovery: 30 minutes after paying with no booking, a "Pick you
   await payNow(b);
   await runQueue(() => sent.some(e => e.to === 'late@example.com'));
   const mail = sent.find(e => e.to === 'late@example.com');
-  assert.strictEqual(mail.subject, 'Got your ₹299 + GST. Next: pick a time');
-  assert.ok(mail.text.startsWith('Hi Late, this is Shubhang from Sahajta AI.\n\nI got your ₹299 + GST fee. Thank you.\n\nYour call is not booked yet. Please pick a time here:\n'));
+  assert.strictEqual(mail.subject, 'Got your ₹299 (incl. GST). Next: pick a time');
+  assert.ok(mail.text.startsWith('Hi Late, this is Shubhang from Sahajta AI.\n\nI got your ₹299 (incl. GST) fee. Thank you.\n\nYour call is not booked yet. Please pick a time here:\n'));
   assert.ok(!/slot is held/i.test(mail.text));
   const code = mail.text.match(/\?p=([A-Za-z0-9_-]{22})/)[1];
   assert.ok(sent.some(e => e.subject === 'Paid but didn’t pick a time' && /https:\/\/wa\.me\/919822233377\?text=/.test(e.text)));
   const waAlert = sent.find(e => e.subject === 'Paid but didn’t pick a time');
   const waMsg = decodeURIComponent(waAlert.text.match(/wa\.me\/919822233377\?text=(\S+)/)[1]);
-  assert.match(waMsg, /Your ₹299 \+ GST payment came through\./);
+  assert.match(waMsg, /Your ₹299 \(incl\. GST\) payment came through\./);
   assert.ok(!waMsg.includes('352.82'));
   assert.deepStrictEqual(await (await rawPost('/api/pay/resume', { code })).json(), { ok: true, firstName: 'Late' });
   assert.deepStrictEqual(await (await rawPost('/api/pay/resume', { code: 'B'.repeat(22) })).json(), { ok: false, reason: 'invalid' });
@@ -1944,10 +2042,10 @@ test('Fee flow 07 reminder: paid, no time picked: email 2 (24 h later) is its ow
   await payNow(b);
   await runQueue(() => sent.filter(e => e.to === 'thread7@example.com').length >= 2);
   const [first, second] = sent.filter(e => e.to === 'thread7@example.com');
-  assert.strictEqual(first.subject, 'Got your ₹299 + GST. Next: pick a time');
+  assert.strictEqual(first.subject, 'Got your ₹299 (incl. GST). Next: pick a time');
   assert.strictEqual(second.subject, 'Your call still needs a time');
   assert.ok(!first.inReplyTo && !second.inReplyTo);
-  assert.ok(second.text.startsWith('Hi Tara, Shubhang here.\n\nThanks again for paying the ₹299 + GST fee.'));
+  assert.ok(second.text.startsWith('Hi Tara, Shubhang here.\n\nThanks again for paying the ₹299 (incl. GST) fee.'));
 });
 
 test('Fee flow 13: a paid booking can be moved twice (counted on our server from Cal.com\'s webhook, once per move); the third move is refused by /api/reschedule; a move through Cal.com\'s own link past the limit alerts Shubhang; the payment follows the moved booking', async () => {
@@ -2023,14 +2121,14 @@ test('Fee flow 13 (4 Dec night): only the lead\'s moves count (Shubhang\'s own m
   assert.strictEqual(res.slot, 1, 'the count starts again');
 });
 
-test('Fee flow 07 emails: Shubhang\'s final 1 Dec copy word for word, the fee written "₹299 + GST"; never "Your slot is still waiting"; a blank first name reads "there", never "Hi ,"', () => {
+test('Fee flow 07 emails: Shubhang\'s final 1 Dec copy word for word, the fee written "₹299 (incl. GST)"; never "Your slot is still waiting"; a blank first name reads "there", never "Hi ,"', () => {
   const emails = require(path.join(tmp, 'lib', 'emails.js'));
   const r = emails.payRecoveryEmail({ first: '', link: 'https://x/?p=abc' });
-  assert.strictEqual(r.subject, 'Got your ₹299 + GST. Next: pick a time');
-  assert.strictEqual(r.text, 'Hi there, this is Shubhang from Sahajta AI.\n\nI got your ₹299 + GST fee. Thank you.\n\nYour call is not booked yet. Please pick a time here:\nhttps://x/?p=abc\n\nIt takes about a minute.\n\nOn the call, we will:\n1. See how your leads come in\n2. Find where they go cold\n3. Make a plan to fix it\n\nLink not working? Or no time suits you? Just reply with a time. I will book it or send you the closest one.\n\nTalk soon,\nShubhang');
+  assert.strictEqual(r.subject, 'Got your ₹299 (incl. GST). Next: pick a time');
+  assert.strictEqual(r.text, 'Hi there, this is Shubhang from Sahajta AI.\n\nI got your ₹299 (incl. GST) fee. Thank you.\n\nYour call is not booked yet. Please pick a time here:\nhttps://x/?p=abc\n\nIt takes about a minute.\n\nOn the call, we will:\n1. See how your leads come in\n2. Find where they go cold\n3. Make a plan to fix it\n\nLink not working? Or no time suits you? Just reply with a time. I will book it or send you the closest one.\n\nTalk soon,\nShubhang');
   const r2 = emails.payReminderEmail({ first: 'Asha', link: 'https://x/?p=abc' });
   assert.strictEqual(r2.subject, 'Your call still needs a time');
-  assert.strictEqual(r2.text, 'Hi Asha, Shubhang here.\n\nThanks again for paying the ₹299 + GST fee.\n\nYour call is not booked yet. Please pick a time here:\nhttps://x/?p=abc\n\nIt takes about a minute.\n\nOn the call, we will find where your leads go cold. Then we will plan how to fix it.\n\nLink not working? Or no time suits you? Just reply with a time. I will book it or send you the closest one.\n\nTalk soon,\nShubhang');
+  assert.strictEqual(r2.text, 'Hi Asha, Shubhang here.\n\nThanks again for paying the ₹299 (incl. GST) fee.\n\nYour call is not booked yet. Please pick a time here:\nhttps://x/?p=abc\n\nIt takes about a minute.\n\nOn the call, we will find where your leads go cold. Then we will plan how to fix it.\n\nLink not working? Or no time suits you? Just reply with a time. I will book it or send you the closest one.\n\nTalk soon,\nShubhang');
   for (const t of [r.text, r2.text]) assert.ok(!/slot/i.test(t), 'nothing is held');
   // the HTML shows the link as short text "Pick your time" (like the other emails); the plain copy keeps the address
   for (const t of [r, r2]) {
@@ -2039,7 +2137,7 @@ test('Fee flow 07 emails: Shubhang\'s final 1 Dec copy word for word, the fee wr
     assert.ok(!/>https:\/\/x\/\?p=abc</.test(html), 'no raw address as the link text');
   }
   const inv = emails.invoiceEmail({ first: 'Asha' });
-  assert.strictEqual(inv.subject, 'Your GST invoice for the ₹299 + GST application fee');
+  assert.strictEqual(inv.subject, 'Your GST invoice for the ₹299 (incl. GST) application fee');
   assert.strictEqual(inv.html, '<p>Hi Asha,</p><p>Your GST invoice for the Lead Conversion Clarity Call application fee is attached.</p><p>If we work together, this ₹299 comes off your first bill.</p><p>Shubhang</p>');
 });
 
@@ -2049,7 +2147,7 @@ test('Fee flow 07 refund (Shubhang, 17 Dec): marked refunded, and a call that is
   const { p } = await payNow(b);
   await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id }));
   const uid = (await store.get('pay:' + b.lead_event_id)).booking.uid;
-  const hook = { event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_1', payment_id: p.id, amount: 35282 } }, payment: { entity: p } } };
+  const hook = { event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_1', payment_id: p.id, amount: 29900 } }, payment: { entity: p } } };
   const r = await (await rzpHook(hook)).json();
   assert.strictEqual(r.result, 'refunded');
   await lafter._idle();
@@ -2068,7 +2166,7 @@ test('Refund (17 Dec): the call is kept, with an alert, when they have another p
   await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id }));
   const b2 = step1({ email: 'keep@example.com', whatsapp_number: '9822233312' });
   await payNow(b2); // a second payment, not booked yet
-  await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_k1', payment_id: p.id, amount: 35282 } }, payment: { entity: p } } });
+  await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_k1', payment_id: p.id, amount: 29900 } }, payment: { entity: p } } });
   await lafter._idle();
   assert.strictEqual(calCancels.length, 0);
   const kept = sent.find(e => e.subject === 'Refunded, and they have a call booked');
@@ -2078,7 +2176,7 @@ test('Refund (17 Dec): the call is kept, with an alert, when they have another p
   const c = step1({ email: 'refuse@example.com', whatsapp_number: '9822233313' });
   const { p: pc } = await payNow(c);
   await rawPost('/api/submit-lead', slotFor({ lead_event_id: c.lead_event_id }));
-  await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_k2', payment_id: pc.id, amount: 35282 } }, payment: { entity: pc } } });
+  await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_k2', payment_id: pc.id, amount: 29900 } }, payment: { entity: pc } } });
   await lafter._idle();
   const refused = sent.find(e => e.subject === 'Refunded, and they have a call booked');
   assert.ok(refused && /Cal\.com refused/.test(refused.text));
@@ -2136,7 +2234,7 @@ test('Fee flow 05.4 + 05.5 + 05.9 (Shubhang, 4 Dec): status says whether the ord
   await payStatus('lead_event_id=' + b.lead_event_id);
   capture(orderId);
   const again = await payOrder(b);
-  assert.deepStrictEqual(again.body, { ok: true, paid: true });
+  assert.deepStrictEqual(again.body, { ok: true, paid: true, feeValue: 299 });
   assert.strictEqual(rzpOrders.length, 1);
 
   // "Order already paid" inside Razorpay's window: the failure report finds the order paid -> step 2
@@ -2178,7 +2276,7 @@ test('Fee flow 05 (4 Dec night) point b: after a refund the same browser gets a 
   reset();
   const b = step1({ email: 'refund-again@example.com', whatsapp_number: '9822233379' });
   const { p } = await payNow(b);
-  await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_x', payment_id: p.id, amount: 35282 } }, payment: { entity: Object.assign({}, p, { refund_status: 'full', amount_refunded: 35282 }) } } });
+  await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_x', payment_id: p.id, amount: 29900 } }, payment: { entity: Object.assign({}, p, { refund_status: 'full', amount_refunded: 29900 }) } } });
   await lafter._idle();
   const again = await payOrder(b);
   assert.ok(again.body.checkout);
@@ -2201,7 +2299,7 @@ test('Fee flow 05 points 10 + 13 (4 Dec): the "already paid" email goes at most 
     msgs.push(r.body.error);
   }
   await lafter._idle();
-  assert.strictEqual(sent.filter(e => e.subject === 'Got your ₹299 + GST. Next: pick a time').length, 1, 'one email in the hour');
+  assert.strictEqual(sent.filter(e => e.subject === 'Got your ₹299 (incl. GST). Next: pick a time').length, 1, 'one email in the hour');
   // point d: the screen says what happened
   assert.deepStrictEqual(msgs, ['You’ve already paid. We’ve just emailed you a link to pick your time.', 'You’ve already paid. Check your email for the link to pick your time.', 'You’ve already paid. Check your email for the link to pick your time.']);
   // point 2: another email than the payer's -> Shubhang gets both emails and the link
@@ -2432,12 +2530,12 @@ test('Fee flow 08 (4 Dec night): a server Purchase that fails is retried with th
 
   // 6. the fee value for the browser
   const conf = await (await realFetch(base + '/api/config')).json();
-  assert.strictEqual(conf.feeValue, 352.82);
+  assert.strictEqual(conf.feeValue, 299);
 });
 
 test('Fee flow 07 (4 Dec night): the "already paid" email and the 5-minute "Pick your time" email never both go within an hour; a 24-hour reminder that fails alerts Shubhang and is tried once more', async () => {
   const payments = require(path.join(tmp, 'lib', 'payments.js'));
-  const SUBJ = 'Got your ₹299 + GST. Next: pick a time';
+  const SUBJ = 'Got your ₹299 (incl. GST). Next: pick a time';
   // "already paid" first, then the 5-minute job: one email
   reset();
   const a = step1({ email: 'once@example.com', whatsapp_number: '9822233384' });
@@ -2572,7 +2670,7 @@ test('Fee flow 07 refund fix (3 Dec): refunding a double charge or a part of the
   await rzpHook({ event: 'payment.captured', payload: { payment: { entity: p2 } } });
   await lafter._idle();
   assert.ok(sent.some(e => e.subject === 'Charged twice: please refund one payment'));
-  let r = await (await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_d1', payment_id: p2.id, amount: 35282 } }, payment: { entity: p2 } } })).json();
+  let r = await (await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_d1', payment_id: p2.id, amount: 29900 } }, payment: { entity: p2 } } })).json();
   assert.strictEqual(r.result, 'noted:other-payment');
   await lafter._idle();
   let rec = await store.get('pay:' + b.lead_event_id);
@@ -2681,7 +2779,7 @@ test('Fee flow 12: the booking email thanks them for the ₹299 when the booking
   const t0 = require(path.join(tmp, 'lib', 'time.js'));
   const d = t0.describe(new Date(Date.now() + 3 * 86400000), 'Asia/Kolkata');
   const base = { first: 'Asha', d, meetLink: 'https://meet.google.com/x', rel: 'later', reschedLink: 'r', preCallLink: 'p', waLink: 'w', videoSet: true };
-  assert.match(emailsLib.bookingEmail(Object.assign({ paid: true }, base)).text, /Thanks for booking your Lead Conversion Clarity Call\.\n\nWe’ve received your ₹299 \+ GST application fee\. If we work together, the ₹299 comes off your first bill\.\n\nIt’s scheduled for/);
+  assert.match(emailsLib.bookingEmail(Object.assign({ paid: true }, base)).text, /Thanks for booking your Lead Conversion Clarity Call\.\n\nWe’ve received your ₹299 \(incl\. GST\) application fee\. If we work together, the ₹299 comes off your first bill\.\n\nIt’s scheduled for/);
   assert.match(emailsLib.bookingEmail(Object.assign({ paid: true }, base)).text, /turn into site visits\.\n\nJust so you know, this call isn’t a free consultation\. The setup and the work start once we start working together\.\n\nBefore we meet:/);
   assert.ok(!/₹299|free consultation/.test(emailsLib.bookingEmail(base).text));
 });
@@ -2777,7 +2875,7 @@ test('Fee flow 15 browser: the event ID reaches fbq (Meta counts browser + serve
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'sv-core.js'), 'utf8'), ctx);
   await win.SVTrack.config();
   win.SVTrack.standard('Lead', { content_name: 'Step 1: details' }, 'lead-1');
-  win.SVTrack.newEvent('Purchase', { value: 352.82, currency: 'INR' }, false, 'lead-1-pay');
+  win.SVTrack.newEvent('Purchase', { value: 299, currency: 'INR' }, false, 'lead-1-pay');
   // (the page's objects come from another realm: compared as JSON)
   assert.strictEqual(JSON.stringify(calls.find(c => c[1] === 'Lead')[3]), '{"eventID":"lead-1"}');
   const purchase = calls.find(c => c[1] === 'Purchase');
@@ -2848,13 +2946,13 @@ test('Fee flow 06 (5 Dec) points 3 + 4: a refund webhook whose payment Razorpay 
   const keep = rzpPayments[p.id];
   delete rzpPayments[p.id];
   rzpMissingStatus = 503; // Razorpay can't be asked (a 4xx is final: Fee flow 07, 6 Dec)
-  let res = await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_f1', payment_id: p.id, amount: 35282 } } } });
+  let res = await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_f1', payment_id: p.id, amount: 29900 } } } });
   assert.strictEqual(res.status, 500);
   rzpMissingStatus = 400;
   assert.strictEqual((await store.get('pay:' + b.lead_event_id)).status, 'paid');
   // Razorpay's retry, once it can answer: counted
   rzpPayments[p.id] = keep;
-  res = await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_f1', payment_id: p.id, amount: 35282 } } } });
+  res = await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_f1', payment_id: p.id, amount: 29900 } } } });
   assert.strictEqual(res.status, 200);
   assert.strictEqual((await res.json()).result, 'refunded');
   // a refund with no payment at all: nothing to retry
@@ -2865,7 +2963,7 @@ test('Fee flow 06 (5 Dec) points 3 + 4: a refund webhook whose payment Razorpay 
   const pc = (await payNow(c)).p;
   const p2 = capture(pc.order_id);
   await rzpHook({ event: 'payment.captured', payload: { payment: { entity: p2 } } });
-  await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_f3', payment_id: p2.id, amount: 35282 } }, payment: { entity: p2 } } });
+  await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_f3', payment_id: p2.id, amount: 29900 } }, payment: { entity: p2 } } });
   await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_f4', payment_id: pc.id, amount: 10000 } }, payment: { entity: Object.assign({}, pc, { refund_status: 'partial' }) } } });
   await lafter._idle();
   const dbl = sent.find(e => e.subject === 'A refund that changed nothing' && e.text.includes(p2.id));
@@ -3097,7 +3195,7 @@ test('Fee flow 07 (6 Dec) point 3: the recovery or invoice job can\'t be queued 
 
 test('Fee flow 07 (6 Dec) point 4: a refund whose payment fetch gets a 4xx is final (200, alert); 429 and 5xx still retry', async () => {
   reset();
-  const ev = (id) => ({ event: 'refund.processed', payload: { refund: { entity: { id, payment_id: 'pay_gone123', amount: 35282 } } } });
+  const ev = (id) => ({ event: 'refund.processed', payload: { refund: { entity: { id, payment_id: 'pay_gone123', amount: 29900 } } } });
   rzpMissingStatus = 400;
   let res = await rzpHook(ev('rfnd_4xx'));
   assert.deepStrictEqual([res.status, (await res.json()).result], [200, 'ignored:payment-fetch-400']);

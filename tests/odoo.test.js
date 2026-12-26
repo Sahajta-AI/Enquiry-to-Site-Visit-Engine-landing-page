@@ -94,7 +94,7 @@ function fakeOdoo(model, method, a) {
   }
   if (model === 'res.country.state') return a.domain[1][2] === 'Ladakh' ? [] : [{ id: a.domain[1][2] === 'Karnataka' ? 593 : 600 }]; // Fee flow 17 point 13: Odoo has no 'Ladakh'
   // Fee flow 11: the invoice chain (product 17, the Razorpay journal 9, invoices, and Odoo's three wizards)
-  if (model === 'product.product') return [{ id: 17 }];
+  if (model === 'product.product') return [{ id: a.domain[0][2] === 'Warm-Chain System Application Fee (incl. GST)' ? 19 : 17 }];
   if (model === 'account.journal') return [{ id: 9 }];
   if (model === 'res.country') return [{ id: 104 }];
   if (model === 'account.move') {
@@ -1897,8 +1897,8 @@ test('Fee flow 15 invoice: the 1-hour job issues it (and finds it on a second ru
     const buyer = partners.find(x => x.id === m.partner_id);
     assert.deepStrictEqual([buyer.name, buyer.l10n_in_gst_treatment, buyer.state_id], ['Kiran Rao', 'consumer', 593]);
     const mail = wizards.find(w => w.model === 'account.move.send.wizard' && w.ctx.active_ids[0] === m.id).vals;
-    assert.strictEqual(mail.subject, 'Your GST invoice for the ₹299 + GST application fee');
-    assert.strictEqual(mail.body, '<p>Hi Kiran,</p><p>Your GST invoice for the Lead Conversion Clarity Call application fee is attached.</p><p>If we work together, this ₹299 comes off your first bill.</p><p>Shubhang</p>');
+    assert.strictEqual(mail.subject, 'Your GST invoice for the application fee');
+    assert.strictEqual(mail.body, '<p>Hi Kiran,</p><p>Your GST invoice for the Lead Conversion Clarity Call application fee is attached.</p><p>If we work together, it comes off your first bill.</p><p>Shubhang</p>');
     // the job runs again (a queue retry): the claim stops it, nothing doubles
     assert.strictEqual(await tasks.runJob({ kind: 'pay-invoice', payload: { key: a } }), 'exists');
     assert.strictEqual(moves.filter(x => x.ref === 'pay_SKIP3').length, 1);
@@ -1925,6 +1925,33 @@ test('Fee flow 15 invoice: the 1-hour job issues it (and finds it on a second ru
   } finally { delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }
 });
 
+
+test('26 Dec ₹299: a ₹299 payment is invoiced with the "(incl. GST)" product, paid and refunded at ₹299; its Odoo note takes ₹253.39 off the first invoice', async () => {
+  v2on();
+  const inv = require(path.join(tmp, 'lib', 'odooinvoice.js'));
+  process.env.RAZORPAY_KEY_ID = 'rzp_live_x'; process.env.VERCEL_ENV = 'production';
+  try {
+    const id = crypto.randomUUID();
+    await seedLive(id, 'pay_NEW299', { amount: 29900, email: 'new299@example.in' });
+    assert.strictEqual(await inv.issue(id, 'step 3'), 'held:amount', 'a ₹352.82 invoice is not a ₹299 payment');
+    moves = []; moveTotal = 299;
+    assert.strictEqual(await inv.issue(id, 'step 3'), 'issued');
+    assert.deepStrictEqual(moves[0].invoice_line_ids, [[0, 0, { product_id: 19, quantity: 1 }]]);
+    assert.strictEqual(payments[0].amount, 299);
+    const mail = wizards.find(w => w.model === 'account.move.send.wizard').vals;
+    assert.strictEqual(mail.subject, 'Your GST invoice for the ₹299 (incl. GST) application fee');
+    assert.ok(mail.body.includes('this ₹299 comes off your first bill.'));
+    await store.update('pay:' + id, { status: 'refunded', refundId: 'rfnd_N1', refundPaise: 29900 });
+    assert.strictEqual(await inv.creditNote(id), 'credited');
+    assert.strictEqual(payments[1].amount, 299);
+  } finally { moveTotal = 352.82; delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }
+  const rzp = require(path.join(tmp, 'lib', 'razorpay.js'));
+  assert.deepStrictEqual([rzp.baseRupees(29900), rzp.baseRupees(35282)], [253.39, 299]);
+  const person = { email: 'note299@example.in', phone: '9876500299' };
+  await ol.onLead({ leadEventId: crypto.randomUUID(), name: 'Note Person', company: '', email: person.email, phone: person.phone, attrib: {} });
+  assert.strictEqual(await ol.onPaid(person, { amount: 299, base: rzp.baseRupees(29900), paymentId: 'pay_N299', paidAt: Date.now() }), 'done');
+  assert.ok(notes.some(n => /^₹299 application fee paid \(₹253\.39 \+ ₹45\.61 GST\) · Razorpay pay_N299 · .+ · deduct ₹253\.39 from the first invoice$/.test(n.body)));
+});
 
 test('Fee flow 11 review (3 Dec): a draft whose total is not exactly ₹352.82 stays a draft (no post, no payment, no email) and Shubhang is told once; fixed later, the draft is used', async () => {
   v2on();

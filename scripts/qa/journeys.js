@@ -82,15 +82,15 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
   {
     const S = 'A desktop happy path'; const p = await newPage(1366, 768);
     await p.go('/');
-    check(S, 'every fee line says ₹299 + GST, nothing says "incl. GST"', await p.ev(`!/incl\\.? *GST|including GST/i.test(document.body.innerText) && document.querySelectorAll('.cta-fee').length>0 && [...document.querySelectorAll('.cta-fee')].every(e=>/₹299 \\+ GST/.test(e.textContent))`));
+    check(S, 'every fee line says ₹299 (incl. GST), nothing says "+ GST"', await p.ev(`!/\\+ *GST/i.test(document.body.innerText) && document.querySelectorAll('.cta-fee').length>0 && [...document.querySelectorAll('.cta-fee')].every(e=>/₹299 \\(incl\\. GST\\)/.test(e.textContent))`));
     await fillStep1(p, 'asha.qa@skyline.in', '9876500001');
-    check(S, 'step 1 button "Pay ₹299 + GST and pick a time"', await p.ev(`/Pay ₹299 \\+ GST and pick a time/.test(document.getElementById('btn-pay').textContent)`));
+    check(S, 'step 1 button "Pay ₹299 and pick a time"', await p.ev(`/Pay ₹299 and pick a time/.test(document.getElementById('btn-pay').textContent)`));
     await p.shot('A1-step1');
     await pay(p, 'ok');
     const at2 = await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000);
     check(S, 'paid -> step 2', at2, await step(p));
     const o = await p.ev(`({amount:__rzpOpts.amount,prefill:__rzpOpts.prefill,readonly:__rzpOpts.readonly,redirect:!!__rzpOpts.redirect})`);
-    check(S, 'Razorpay gets 35282 paise, email + number filled in and locked, no redirect on desktop', o && o.amount === 35282 && o.prefill.email === 'asha.qa@skyline.in' && o.readonly.email && o.readonly.contact && !o.redirect, o);
+    check(S, 'Razorpay gets 29900 paise, email + number filled in and locked, no redirect on desktop', o && o.amount === 29900 && o.prefill.email === 'asha.qa@skyline.in' && o.readonly.email && o.readonly.contact && !o.redirect, o);
     check(S, 'step 2 banner "✓ Payment received. Now pick your time."', await p.ev(`document.getElementById('wizard-step-2').innerText.includes('Payment received. Now pick your time.')`));
     await p.waitFor(`document.querySelectorAll('#cal-embed-container .week-day').length>0`, 8000);
     check(S, 'step 2: only the next 7 days (no month calendar, no month arrows)', await p.ev(`document.querySelectorAll('#cal-embed-container .week-day').length===7 && !document.querySelector('#cal-prev-month,#cal-next-month,.calendar-days-grid')`), await p.ev(`document.querySelectorAll('#cal-embed-container .week-day').length`));
@@ -114,7 +114,7 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
       check(S, `server event ${name}${eid ? ' ' + eid.replace(id, '{id}') : ''}`, !!s, st.meta.map(m => m.name));
     }
     const purch = st.meta.find(m => m.name === 'Purchase' && m.id === id + '-pay');
-    check(S, 'server Purchase value 352.82', purch && purch.value === 352.82, purch);
+    check(S, 'server Purchase value 299', purch && purch.value === 299, purch);
     void srv;
     p.ids = { id, uid: bk.uid, email: 'asha.qa@skyline.in' };
     check(S, 'no page errors', !p.errors.length, p.errors);
@@ -132,7 +132,7 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     const byName = (n) => px.filter(e => e.name === n);
     check(S, 'browser Lead / InitiateCheckout / Purchase fire once each, each with an event ID', ['Lead', 'InitiateCheckout', 'Purchase'].every(n => byName(n).length === 1 && byName(n)[0].id), px);
     const ic = byName('InitiateCheckout')[0] || {}, pu = byName('Purchase')[0] || {};
-    check(S, 'browser InitiateCheckout + Purchase value 352.82, IDs {id}-checkout / {id}-pay', ic.value === 352.82 && pu.value === 352.82 && /-checkout$/.test(ic.id) && /-pay$/.test(pu.id), { ic, pu, leadId });
+    check(S, 'browser InitiateCheckout + Purchase value 299, IDs {id}-checkout / {id}-pay', ic.value === 299 && pu.value === 299 && /-checkout$/.test(ic.id) && /-pay$/.test(pu.id), { ic, pu, leadId });
     const st = await get('/__fake/state');
     check(S, 'the server sent the same Purchase ID (deduplicated by Meta)', st.meta.some(m => m.name === 'Purchase' && m.id === pu.id), st.meta.filter(m => m.name === 'Purchase'));
     await bookFirst(p);
@@ -242,12 +242,12 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     const payRes = await p.ev(`window.__lastPay`); const order = await p.ev(`__rzpOpts.order_id`);
     await p.close();
     const pst = await (await fetch(BASE + '/__fake/state')).json(); void pst;
-    const ent = { id: payRes.razorpay_payment_id, order_id: order, status: 'captured', amount: 35282, currency: 'INR', method: 'upi' };
+    const ent = { id: payRes.razorpay_payment_id, order_id: order, status: 'captured', amount: 29900, currency: 'INR', method: 'upi' };
     const w = await (await rzpHook({ event: 'payment.captured', payload: { payment: { entity: ent } } }, 'evt-qa-f')).json();
     check(S, 'Razorpay webhook marks it paid', w.result === 'paid', w);
     await get('/__fake/tick');
     const mail = (await get('/__fake/state')).mail.filter(m => /closed\.qa/.test(m.to));
-    check(S, 'recovery email "Got your ₹299 + GST. Next: pick a time", then "Your call still needs a time"', mail.length >= 1 && mail[0].subject === 'Got your ₹299 + GST. Next: pick a time' && (!mail[1] || mail[1].subject === 'Your call still needs a time'), mail);
+    check(S, 'recovery email "Got your ₹299 (incl. GST). Next: pick a time", then "Your call still needs a time"', mail.length >= 1 && mail[0].subject === 'Got your ₹299 (incl. GST). Next: pick a time' && (!mail[1] || mail[1].subject === 'Your call still needs a time'), mail);
   }
 
   // G. A paid person comes back (Shubhang, 4 Dec): same browser -> step 2; another device (same email or number) ->

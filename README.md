@@ -7,14 +7,14 @@
 ## 🌟 Overview
 
 The **Enquiry-to-Site-Visit Engine** is the booking site for Sahajta AI's Lead Conversion Clarity Call. A visitor
-gives their details, pays the application fee (₹299 + GST = ₹352.82) through Razorpay, picks a time (Cal.com, booked
+gives their details, pays the application fee (₹299, GST included) through Razorpay, picks a time (Cal.com, booked
 by our server only after a confirmed payment), and can add company details. Every step lands in Odoo CRM and on Meta
 (Pixel + Conversions API, one event ID each), with automatic emails from Shubhang's Gmail.
 
 The flow, end to end:
 
 1. **Step 1** (pop-up): name, work email, WhatsApp, the tick box → Razorpay checkout (email and number filled in and locked).
-2. **Payment** checked on the server (signature + Razorpay's own record: captured, ₹352.82, INR, our order), counted
+2. **Payment** checked on the server (signature + Razorpay's own record: captured, its order's own amount, INR, our order), counted
    once whether the page, the redirect or the webhook reports it first.
 3. **Step 2**: pick a time (7 days) → the server books Cal.com with `paid = yes` in the booking's metadata.
 4. **Step 3** (required; GSTIN is the only optional field): company, role, project city, business state, leads band,
@@ -40,7 +40,7 @@ credit note.
   - Step 2: pick a time (7 days); only with a payment the server has checked with Razorpay
   - Step 3: company details (required to finish: it can't be closed; if the save fails twice they go on to `/thank-you`,
     whose top box asks again, and the details emails remind them), then `/thank-you`
-- **Emails (Shubhang's words, in `lib/emails.js`)**: booking email (with "We’ve received your ₹299 + GST application fee"
+- **Emails (Shubhang's words, in `lib/emails.js`)**: booking email (with "We’ve received your ₹299 (incl. GST) application fee"
   and "not a free consultation"), unpaid follow-up #1–#4 (`NUDGES_ENABLED`), paid-but-no-time #1–#2 (two separate
   emails, the second is not a reply), the GST invoice email (sent by Odoo with the PDF)
 - **Reschedule limit (Fee flow 13)**: 2 moves per paid booking, the lead's moves only (a move Shubhang makes himself in
@@ -52,7 +52,7 @@ credit note.
   - Creates new Contact records when needed and links `partner_id` to `crm.lead`.
   - Posts clean HTML Log Notes to the right-side Chatter feed (also: paid, refunded, company details, paid but no time picked).
 - **Meta events (Fee flow 08; names exactly as listed)**:
-  - Browser + server, one event ID: `Lead` ({lead_event_id}, "Step 1: details"), `InitiateCheckout` ({id}-checkout, ₹352.82), `PaymentFailed` ({id}-fail-{n}), `Purchase` ({id}-pay, ₹352.82 = ₹299 + GST, "Application fee"), `Schedule` ("Clarity Call booked"), `CompanyFormDone` ({id}-company)
+  - Browser + server, one event ID: `Lead` ({lead_event_id}, "Step 1: details"), `InitiateCheckout` ({id}-checkout, ₹299), `PaymentFailed` ({id}-fail-{n}), `Purchase` ({id}-pay, what they paid: ₹299, "Application fee"), `Schedule` ("Clarity Call booked"), `CompanyFormDone` ({id}-company)
   - Browser only: `PageView`, `VSLStart`, `VSLProgress`, `TestimonialPlay`, `BookMyCallClick`, `PopupOpen`, `CalendarView`, `FollowUpPayClick`, `FollowUpSlotClick`, `ConfirmWhatsApp`, `PreCallVideoStart`, `PreCallVideo90`, `RescheduleOpen`, `Rescheduled`, `DemoTap`
   - Server only (from Odoo): `QualifiedAfterCall` ({id}-qualified), `DealClosed` ({id}-won; was "Purchase", an old "Purchase" mark counts as sent)
   - Removed: `FormStep`, `QualifiedBooking`
@@ -100,7 +100,7 @@ Environment variables (Vercel, per environment; test keys on Preview and local, 
 live fallback: a `rzp_live_` key on a preview is refused, and a `rzp_test_` key on Production is refused too: nobody can pay there until the live key is set). Keys come from Shubhang through 1Password, never chat or email.
 
 - `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`
-- `APPLICATION_FEE_PAISE` (optional, default `35282` = ₹299 + 18% GST = ₹352.82; leave it unset, or set it to 35282)
+- `APPLICATION_FEE_PAISE` (optional, default `29900` = ₹299, GST included; leave it unset). Before 26 Dec 2026 the fee was ₹352.82: each order and pay record keeps its own `amount`, and one without an amount means ₹352.82 (it keeps the old Odoo product, and its emails name no amount). An unpaid ₹352.82 order is never opened again: Razorpay is asked if it was paid, and if not a new ₹299 order is made
 
 Razorpay dashboard:
 
@@ -182,8 +182,7 @@ Refunds: only a full refund of the payment the booking was made with marks it re
 note in Odoo). Refunding a double charge, or a part of the fee, changes nothing: an Odoo note and an alert to Shubhang.
 A captured payment that can't be matched to a visit alerts Shubhang once ("Money taken but not counted").
 
-GST invoice safety (Fee flow 11 review): the draft is posted only if its total is exactly the fee (APPLICATION_FEE_PAISE,
-₹352.82), else it stays a draft and Shubhang is alerted. A draft made before step 3 is made again with the step-3
+GST invoice safety (Fee flow 11 review): the draft is posted only if its total is exactly what they paid, else it stays a draft and Shubhang is alerted. A draft made before step 3 is made again with the step-3
 company, GSTIN and state (only our own untouched draft is deleted; one edited by hand, or posted once and reset, is left
 and Shubhang is alerted); once the invoice is sent, later step-3 details only alert Shubhang to re-issue it. A partner
 is reused only when its email is the payer's (with a GSTIN: a company with that GSTIN; never a person, never by GSTIN
@@ -202,10 +201,10 @@ Before `fee-flow` is merged to `main` (only after the row 17 QA passes, Shubhang
    `rzp_test_` key on Production is refused); a **live-mode** webhook to `https://warmchain.sahajta.com/api/razorpay-webhook`
    with `payment.captured`, `payment.failed`, `payment.authorized`, `order.paid`, `refund.processed` and the live
    `RAZORPAY_WEBHOOK_SECRET`; **auto-capture on in Live mode** (Settings → Payment capture). `APPLICATION_FEE_PAISE`
-   unset or `35282`.
+   unset.
 2. **Cal.com**: the Lead Conversion Clarity Call event **hidden** (no booking around the payment); the test event's
    webhook pointed back at Production.
-3. **Odoo**: `ODOO_V2` on; one real ₹352.82 payment end to end with Shubhang (invoice → email → refund → credit
+3. **Odoo**: `ODOO_V2` on; one real ₹299 payment end to end with Shubhang (invoice → email → refund → credit
    note), checking `res.users` `context_get` and the send wizard fields on the real Odoo.
 4. **Emails**: `NUDGES_ENABLED=1` in Production. `NUDGE_DAILY_LIMIT` set for the expected ad traffic (Fee flow 12;
    unset means 200 new unpaid sequences a day; Gmail sends up to 2,000 a day). Raise it if the "daily limit reached"
@@ -239,7 +238,7 @@ Before `fee-flow` is merged to `main` (only after the row 17 QA passes, Shubhang
      copy); `TEST_EMAILS` for test bookings on the live site
    - The site: `WHATSAPP_NUMBER` (every WhatsApp button), `FROM_EMAIL` (the Resend backup alerts' sender), `CAL_BOOKING_PAGE`, `DEMO_WHATSAPP_NUMBER`
      (empty hides the demo), `CLARITY_PROJECT_ID` (Clarity loads only with it and `NEW_TRACKING=on`),
-     `APPLICATION_FEE_PAISE` (unset or `35282`)
+     `APPLICATION_FEE_PAISE` (leave it unset)
    - Videos: `SALES_VIDEO_URL` (unset = the Mux stream in `lib/config.js`; set it only to use another stream),
      `SALES_VIDEO_POSTER`, `SALES_VIDEO_CAPTIONS`, `BRIEFING_VIDEO_URL`, `BRIEFING_VIDEO_POSTER`,
      `BRIEFING_VIDEO_CAPTIONS` (all unset = the files shipped with the site; an old value pointing at the old videos

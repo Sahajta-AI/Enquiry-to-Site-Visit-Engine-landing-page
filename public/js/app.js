@@ -4,9 +4,9 @@
  */
 
 document.addEventListener('DOMContentLoaded', () => {
-  // The fee as Meta gets it: ₹299 + 18% GST (Shubhang, 3 Dec). Fee flow 08 point 6: the amount comes from the server
-  // (APPLICATION_FEE_PAISE, via /api/config and the order's checkout amount); 352.82 only until it has answered.
-  let FEE_VALUE = 352.82;
+  // The fee as Meta gets it: ₹299, GST included (Shubhang, 26 Dec). Fee flow 08 point 6: the amount comes from the server
+  // (APPLICATION_FEE_PAISE, in its payment replies); 299 only until it has answered.
+  let FEE_VALUE = 299;
   // State. lead_event_id: this visit's id. It ties the lead record, the payment and the booking together, and stays in
   // sessionStorage from the payment until the booking (Fee flow 06 point 9).
   const wizardState = {
@@ -95,6 +95,7 @@ document.addEventListener('DOMContentLoaded', () => {
         signal: ctrl ? ctrl.signal : undefined
       });
       const data = await res.json().catch(() => null);
+      if (data && Number(data.feeValue) > 0) FEE_VALUE = Number(data.feeValue); // their order's amount, or what they paid
       return { res, data };
     } catch (err) {
       return { res: null, data: null };
@@ -309,7 +310,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (el) el.focus();
   }
 
-  // "Pay ₹299 + GST and pick a time" stays off until the details are valid and the box is ticked
+  // "Pay ₹299 and pick a time" stays off until the details are valid and the box is ticked
   let paying = false;
   let submitBusy = false; // Fee flow 05 point 7: from the first tap until step 1 is done
   // From an unpaid follow-up's link (/?u=): the details are already saved on the server; only the tick box is asked
@@ -418,7 +419,6 @@ document.addEventListener('DOMContentLoaded', () => {
     wizardState.payTest = !!data.test;
     if (!firedOnce.InitiateCheckout) {
       firedOnce.InitiateCheckout = true;
-      if (data.checkout && Number(data.checkout.amount) > 0) FEE_VALUE = Number(data.checkout.amount) / 100;
       trackPay('InitiateCheckout', { value: FEE_VALUE, currency: 'INR' }, false, wizardState.lead_event_id + '-checkout', data.test);
     }
     openCheckout(data.checkout);
@@ -587,7 +587,7 @@ document.addEventListener('DOMContentLoaded', () => {
     keep.set('sv_lead_event_id', wizardState.lead_event_id);
   }
 
-  // "Pay ₹299 + GST and pick a time": the email check, /api/lead, then /api/pay/order, then Razorpay.
+  // "Pay ₹299 and pick a time": the email check, /api/lead, then /api/pay/order, then Razorpay.
   // Fee flow 05 point 7: the button goes off at the first tap (before the email check), so two taps can never send two
   // /api/lead or /api/pay/order calls; the server's per-visit lock is the second guard.
   async function submitStep1() {
@@ -663,7 +663,6 @@ document.addEventListener('DOMContentLoaded', () => {
     // InitiateCheckout: the order is made and checkout opens (ID shared with the server)
     if (!firedOnce.InitiateCheckout) {
       firedOnce.InitiateCheckout = true;
-      if (data.checkout && Number(data.checkout.amount) > 0) FEE_VALUE = Number(data.checkout.amount) / 100;
       trackPay('InitiateCheckout', { value: FEE_VALUE, currency: 'INR' }, false, wizardState.lead_event_id + '-checkout', data.test);
     }
     openCheckout(data.checkout);
@@ -1792,8 +1791,6 @@ document.addEventListener('DOMContentLoaded', () => {
       goToStep('1');
     });
   }
-
-  if (window.SVTrack && window.SVTrack.config) window.SVTrack.config().then(c => { if (c && Number(c.feeValue) > 0) FEE_VALUE = Number(c.feeValue); }).catch(() => {});
 
   // Booked in this tab already (back on the page after /thank-you): the button goes to the thank-you page, never
   // step 1's Pay button (Fee flow 05 point 11). A link with a code (/?d=, /?p=, /?r=) still opens its own step.
