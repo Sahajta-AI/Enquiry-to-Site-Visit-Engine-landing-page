@@ -238,7 +238,7 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
   {
     const S = 'F tab closed after paying'; const p = await newPage(390, 844);
     await p.go('/'); await fillStep1(p, 'closed.qa@skyline.in', '9876500007');
-    await pay(p, 'silent'); await sleep(1500);
+    await pay(p, 'silent'); await p.waitFor(`!!window.__lastPay`, 15000);
     const payRes = await p.ev(`window.__lastPay`); const order = await p.ev(`__rzpOpts.order_id`);
     await p.close();
     const pst = await (await fetch(BASE + '/__fake/state')).json(); void pst;
