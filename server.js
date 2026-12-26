@@ -593,6 +593,17 @@ app.post('/api/pay/failed', async (req, res) => {
   }
 });
 
+// Back from Razorpay without trying to pay (the page tells us, once per visit)
+app.post('/api/pay/back', async (req, res) => {
+  if (!lleads.originAllowed(req)) return res.status(403).json({ ok: false });
+  try {
+    res.json(await lpayments.cameBack(req.body || {}));
+  } catch (err) {
+    console.error('⚠️ [/api/pay/back]:', logsafe.safe(err.message));
+    res.status(200).json({ ok: false });
+  }
+});
+
 // created | pending | paid | failed | refunded | none, and whether the payment has booked
 app.get('/api/pay/status', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');

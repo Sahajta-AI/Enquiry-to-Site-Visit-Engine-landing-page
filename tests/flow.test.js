@@ -3867,3 +3867,64 @@ test('Step 3 from everywhere at the same moment: no answer is lost and it is fin
     assert.strictEqual(v.done().length, 1);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Payment log (26 Dec): why a payment failed, who came back from Razorpay without paying, and a wrong secret
+// ---------------------------------------------------------------------------
+test('Payment log: Razorpay\'s failure reason goes on the record and the lead once; "came back" or "did not" is noted by the 15-minute check; never on a paid visit', async () => {
+  reset();
+  const payments = require(path.join(tmp, 'lib', 'payments.js'));
+  const ol = require(path.join(tmp, 'lib', 'odooleads.js'));
+  const real = ol.notePerson;
+  const notes = [];
+  ol.notePerson = async (p, html) => { notes.push([p.email, html]); return 'noted'; };
+  const back = async (id, headers) => (await rawPost('/api/pay/back', { lead_event_id: id }, headers)).json();
+  try {
+    const a = step1({ email: 'fail26@example.com', whatsapp_number: '9822244401' });
+    const oa = await payOrder(a);
+    const f = capture(oa.body.checkout.orderId, { status: 'failed', error_description: 'Payment was <declined> by the bank', error_source: 'bank', error_reason: 'payment_failed' });
+    await rzpHook({ event: 'payment.failed', payload: { payment: { entity: f } } });
+    await rawPost('/api/pay/failed', { lead_event_id: a.lead_event_id, payment_id: f.id }); // the page reports the same try
+    await lafter._idle();
+    assert.deepStrictEqual(notes, [['fail26@example.com', 'Payment try 1 failed. Razorpay\'s reason: Payment was &lt;declined&gt; by the bank (upi, bank, payment_failed)']]);
+    assert.match((await store.get('pay:' + a.lead_event_id)).failReason, /declined/);
+
+    notes.length = 0;
+    const b = step1({ email: 'back26@example.com', whatsapp_number: '9822244402' });
+    const ob = await payOrder(b);
+    await store.update('pay:' + b.lead_event_id, { openedAt: Date.now() - 9000 });
+    assert.deepStrictEqual(await back(b.lead_event_id), { ok: true });
+    await store.update('pay:' + b.lead_event_id, { openedAt: Date.now() - 90000 });
+    await back(b.lead_event_id); // a second return keeps the first time
+    assert.strictEqual(await payments.checkOrder(b.lead_event_id, ob.body.checkout.orderId, 1), 'ok:none');
+    const c = step1({ email: 'gone26@example.com', whatsapp_number: '9822244403' });
+    const oc = await payOrder(c);
+    assert.strictEqual(await payments.checkOrder(c.lead_event_id, oc.body.checkout.orderId, 1), 'ok:none');
+    assert.deepStrictEqual(notes, [
+      ['back26@example.com', 'Went to the Razorpay page but did not try to pay. Came back to our page after 9 seconds.'],
+      ['gone26@example.com', 'Went to the Razorpay page but did not try to pay. Had not come back to our page 15 minutes later.']
+    ]);
+
+    const d = step1({ email: 'paid26@example.com', whatsapp_number: '9822244404' });
+    await payNow(d);
+    assert.deepStrictEqual(await back(d.lead_event_id), { ok: false });
+    assert.deepStrictEqual(await back(crypto.randomUUID()), { ok: false });
+    assert.strictEqual(await store.get('payback:' + d.lead_event_id), null);
+  } finally { ol.notePerson = real; }
+});
+
+test('Payment log: a bad signature on a payment Razorpay confirms tells Shubhang the secret looks wrong, once a day; a made-up payment does not; neither is "paid" here', async () => {
+  reset();
+  const b = step1({ email: 'sig26@example.com', whatsapp_number: '9822244405' });
+  const o = await payOrder(b);
+  const bad = async (paymentId) => (await rawPost('/api/pay/verify', { lead_event_id: b.lead_event_id, order_id: o.body.checkout.orderId, payment_id: paymentId, signature: 'f'.repeat(64) })).status;
+  const mails = () => sent.filter(e => e.subject === 'The Razorpay secret on our site looks wrong').length;
+  assert.strictEqual(await bad('pay_madeup0001'), 400);
+  await lafter._idle();
+  assert.strictEqual(mails(), 0);
+  const p = capture(o.body.checkout.orderId);
+  assert.deepStrictEqual([await bad(p.id), await bad(p.id)], [400, 400]);
+  await lafter._idle();
+  assert.strictEqual(mails(), 1);
+  assert.strictEqual((await store.get('pay:' + b.lead_event_id)).status, 'created');
+});

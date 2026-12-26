@@ -845,7 +845,11 @@ document.addEventListener('DOMContentLoaded', () => {
     pollTimer = setTimeout(poll, 5000);
   }
 
+  // For the Odoo lead: they came back from Razorpay and had not tried to pay. Nothing on the page waits for it.
+  function reportBack() { api('/api/pay/back', { lead_event_id: wizardState.lead_event_id }, 8000); }
+
   function closedWithoutPaying() {
+    reportBack();
     clearTimeout(pollTimer);
     pollTimer = 0;
     keep.del('sv_paying');
@@ -1703,7 +1707,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (data.status === 'refunded') { keep.del('sv_paying'); return; }
       const pending = data.status === 'pending' || data.attempt === 'pending';
       if (!wasPaying && !pending) return;
-      if (data.attempt === 'none') { keep.del('sv_paying'); return; } // checkout was opened, nothing was paid
+      if (data.attempt === 'none') { keep.del('sv_paying'); reportBack(); return; } // checkout was opened, nothing was paid
       if (data.attempt === 'failed' && !pending) {
         keep.del('sv_paying');
         if (!modalOpen) openModal(null);
