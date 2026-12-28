@@ -66,6 +66,12 @@ async function fillStep1(p, email, phone, name) {
 const pay = async (p, mode) => { await p.ev(`window.__qaMode=${JSON.stringify(mode)}`); await p.ev(`document.getElementById('btn-pay').click()`); };
 const pixel = (p) => p.ev(`(window.fbq&&window.fbq.queue||[]).map(a=>Array.from(a)).filter(a=>a[0]==='track'||a[0]==='trackCustom').map(a=>({name:a[1],value:(a[2]||{}).value,id:(a[3]||{}).eventID}))`);
 async function bookFirst(p) { await p.waitFor(`!!document.getElementById('btn-confirm-final-slot')&&!document.getElementById('btn-confirm-final-slot').disabled`, 10000); await p.ev(`document.getElementById('btn-confirm-final-slot').click()`); }
+// Step 3's form, the same in the pop-up and on the thank-you page
+const SET = `const s=(id,v)=>{const e=document.getElementById('td-'+id);e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}))};const t=(g,v)=>document.querySelector('.choice-chip[data-group="'+g+'"][data-value="'+v+'"]').click();`;
+const screen1 = (p, company, city) => p.ev(`(function(){${SET}s('company',${JSON.stringify(company)});t('business','Broker');s('city',${JSON.stringify(city || 'Pune')});s('leads','450');document.querySelector('.td-next').click();})()`);
+const screen2 = (p) => p.ev(`(function(){${SET}t('lead_sources','Meta ads');t('crm','LeadRat');t('first_call','Under 5 min');document.querySelector('.td-submit').click();})()`);
+const onScreen = (n) => `!!document.querySelector('.sf-screen[data-screen="${n}"]') && !document.querySelector('.sf-screen[data-screen="${n}"]').hidden`;
+const INSTAGRAM = 'Mozilla/5.0 (Linux; Android 11; SM-A125F Build/RP1A.200720.012; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/126.0.6478.71 Mobile Safari/537.36 Instagram 334.0.0.42.95 Android (30/11; 280dpi; 720x1431; samsung; SM-A125F; a12; mt6765; en_IN; 607103887)';
 function signCal(raw) { return crypto.createHmac('sha256', 'calwh').update(raw).digest('hex'); }
 async function calHook(body) { const raw = JSON.stringify(body); return fetch(BASE + '/api/cal-webhook', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-cal-signature-256': signCal(raw) }, body: raw }); }
 async function waHook(body) { const raw = JSON.stringify(body); return (await fetch(BASE + '/api/whatsapp-answers', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-sahajta-signature': crypto.createHmac('sha256', 'inboxfake').update(raw).digest('hex') }, body: raw })).json(); }
@@ -98,9 +104,8 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     await p.shot('A2-step2');
     await bookFirst(p);
     check(S, 'booked -> step 3', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000), await step(p));
-    check(S, 'step 3: one button, "Finish booking", no Skip', await p.ev(`!document.getElementById('btn-company-skip') && document.querySelectorAll('#wizard-step-3 .wizard-footer button').length===1 && document.getElementById('btn-company-submit').textContent.trim()==='Finish booking'`));
-    await p.ev(`(function(){const s=(id,v)=>{const e=document.getElementById(id);e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}))};s('field-company','Skyline Homes');s('field-role','Director');s('field-city','Pune');s('field-gstin','27AAPFU0939F1ZV');document.querySelector('#choice-leads .choice-chip').click();document.querySelector('#choice-problem .choice-chip').click();})()`);
-    await p.ev(`document.getElementById('btn-company-submit').click()`);
+    check(S, 'step 3: "Next" on the first screen, "Finish booking" on the second, no Skip', await p.ev(`document.querySelector('#wizard-step-3 .td-next').textContent==='Next' && document.querySelector('#wizard-step-3 .td-submit').textContent==='Finish booking' && !/skip/i.test(document.getElementById('wizard-step-3').textContent)`));
+    await screen1(p, 'Skyline Homes'); await screen2(p);
     check(S, 'step 3 sent -> /thank-you: no "Payment received", no line under the video, no "One last step" box (step 3 done)', await p.waitFor(`location.pathname==='/thank-you' && !document.getElementById('ty-paid') && !/Payment received/.test(document.body.innerText) && !document.querySelector('.ty-video-title') && document.getElementById('ty-final').hidden`, 10000));
     await p.shot('A3-thankyou');
     const st = await get('/__fake/state');
@@ -141,7 +146,6 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     const sch = (await pixel(p)).filter(e => e.name === 'Schedule');
     const st2 = await get('/__fake/state');
     check(S, 'Schedule: once in the browser, and the server sent the same ID', sch.length === 1 && st2.meta.some(m => m.name === 'Schedule' && m.id === sch[0].id), { sch });
-    await p.ev(`document.getElementById('btn-company-submit').disabled=false`);
     await p.close();
   }
 
@@ -157,8 +161,8 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     await p.shot('B1b-step2-phone');
     await bookFirst(p);
     await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000);
-    // Step 3 (5 Dec): "✓ Slot saved: {day, date, time}", the new heading and line; no ×, Escape and a tap outside don't close it
-    check(S, 'step 3: "✓ Slot saved: …", "Almost done", "A few quick details, so I come to your call ready."', await p.ev(`(function(){const t=document.getElementById('wizard-step-3').innerText;return /Slot saved: [A-Z][a-z][a-z], [0-9]+ [A-Z][a-z][a-z] at [0-9]+:[0-9][0-9] [ap]m IST/.test(t) && t.includes('Almost done') && t.includes('A few quick details, so I come to your call ready.') && !t.includes('Your call is booked')})()`), await p.ev(`document.getElementById('wizard-step-3').innerText.slice(0,200)`));
+    // Step 3 (28 Dec): its own bar in place of "Step 3 of 3"; no ×, Escape and a tap outside don't close it
+    check(S, 'step 3: "Your time is booked. You are halfway there", Paid and Booked ticked, no "Step 3 of 3"', await p.waitFor(`(function(){const t=document.getElementById('intake-modal').innerText;return t.includes('Your time is booked. You are halfway there') && !/Step 3 of 3/i.test(t) && document.querySelectorAll('.sf-steps .is-done').length===2})()`, 3000), await p.ev(`document.getElementById('intake-modal').innerText.slice(0,200)`));
     check(S, 'step 3: no × button', await p.ev(`getComputedStyle(document.getElementById('modal-close-btn')).display==='none'`));
     await p.ev(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})); document.getElementById('intake-modal').dispatchEvent(new MouseEvent('click',{bubbles:true})); true`);
     await sleep(400);
@@ -171,8 +175,7 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     await p.shot('B3-thankyou-box-phone');
     await p.ev(`document.getElementById('ty-final-btn').click()`);
     check(S, '"Complete your details" opens the form on the thank-you page itself', await p.waitFor(`location.pathname==='/thank-you' && !document.getElementById('ty-final-form').hidden && !!document.getElementById('td-company')`, 4000));
-    await p.ev(`(function(){const s=(id,v)=>{const e=document.getElementById(id);e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}))};s('td-company','Phone Homes');s('td-role','Owner');s('td-city','Pune');document.querySelector('#ty-final-form .choice-chip[data-group="leads"]').click();document.querySelector('#ty-final-form .choice-chip[data-group="problem"]').click();})()`);
-    await p.ev(`document.querySelector('#ty-final-form .td-submit').click()`);
+    await screen1(p, 'Phone Homes'); await screen2(p);
     check(S, 'saved: the box says "✓ Details received."', await p.waitFor(`!document.getElementById('ty-final-done').hidden && /Details received\./.test(document.getElementById('ty-final-done').innerText)`, 8000));
     await p.shot('B4-thankyou-done-phone');
     // the emailed link opens the thank-you page with the form open (a fresh browser, another booking)
@@ -301,8 +304,7 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     check(S, 'the link opens step 2 with "Welcome back, Priya."', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2' && /Welcome back, Priya/.test(document.getElementById('wizard-step-2').innerText)`, 10000), await step(p));
     await bookFirst(p);
     check(S, 'pick a time -> step 3 (company form)', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000), await step(p));
-    await p.ev(`(function(){const s=(id,v)=>{const e=document.getElementById(id);e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}))};s('field-company','Link Homes');s('field-role','Owner');s('field-city','Pune');document.querySelector('#choice-leads .choice-chip').click();document.querySelector('#choice-problem .choice-chip').click();})()`);
-    await p.ev(`document.getElementById('btn-company-submit').click()`);
+    await screen1(p, 'Link Homes'); await screen2(p);
     check(S, 'step 3 sent -> the thank-you page, booked', await p.waitFor(`location.pathname==='/thank-you' && /You’re booked, Priya/.test(document.body.innerText)`, 10000), await p.ev(`location.pathname`));
     const bookings = (await get('/__fake/state')).bookings.filter(b => b.email === 'plink.qa@skyline.in');
     check(S, 'one booking, paid = yes, one payment', bookings.length === 1 && bookings[0].metadata && bookings[0].metadata.paid === 'yes' && (await get('/__fake/state')).orders === orders, bookings.length);
@@ -499,7 +501,7 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     check(S, 'point 7: reload on step 3 -> /thank-you, the box at the top with the form open', await p.waitFor(`location.pathname==='/thank-you' && !document.getElementById('ty-final').hidden && !document.getElementById('ty-final-form').hidden && !!document.getElementById('td-company')`, 10000), await p.ev('location.href'));
     // point 8: two failures keep the form and the answers, with a message (and a 10 s timeout)
     await p.ev(`(function(){window.__realFetch=window.fetch;window.__cdCalls=0;window.fetch=function(u,o){if(String(u).indexOf('/api/company-details')>=0){window.__cdCalls++; if(window.__cdCalls===1) return new Promise(function(r,j){ if(o&&o.signal) o.signal.addEventListener('abort',function(){j(new Error('aborted'))}); }); return Promise.resolve(new Response('{}',{status:503}));} return window.__realFetch(u,o);};})(); true`);
-    await p.ev(`(function(){const s=(id,v)=>{const e=document.getElementById(id);e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}))};s('td-company','N1 Homes');s('td-role','Owner');s('td-city','Pune');document.querySelector('[data-group="leads"]').click();document.querySelector('[data-group="problem"]').click();document.querySelector('.td-submit').click();})()`);
+    await screen1(p, 'N1 Homes'); await screen2(p);
     check(S, 'point 8: a hung save gives up after 10 s ("Saving…" never hangs)', await p.waitFor(`document.querySelector('.td-submit').textContent==='Finish booking' && !document.querySelector('.td-error').hidden`, 13000), await p.ev(`document.querySelector('.td-submit').textContent`));
     await p.ev(`document.querySelector('.td-submit').click()`);
     check(S, 'point 8: second failure: the form and the answers stay, with a message', await p.waitFor(`!!document.getElementById('td-company') && document.getElementById('td-company').value==='N1 Homes' && /We’ve sent your answers to our team/.test(document.querySelector('.td-error').textContent)`, 5000), await p.ev(`(document.querySelector('.td-error')||{}).textContent`));
@@ -539,7 +541,10 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     await p.waitFor(`document.querySelectorAll('.js-time-slot').length>1`, 8000);
     await p.ev(`document.querySelectorAll('.js-time-slot')[1].click(); true`); await sleep(400);
     await bookFirst(p);
-    check(S, 'point 11: "already booked" for its own booking -> step 3 opens, with that booking\'s time', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3' && document.getElementById('slot-saved-when').textContent.length>5`, 10000), await step(p));
+    check(S, 'point 11: "already booked" for its own booking -> step 3 opens', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000), await step(p));
+    const istTime = new Date(firstSlot.start).toLocaleTimeString('en-US', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' }).toLowerCase();
+    await screen1(p, 'N3 Homes'); await screen2(p);
+    check(S, 'point 11: the last screen says that booking\'s time', await p.waitFor(`/^[A-Z][a-z][a-z], [0-9]+ [A-Z][a-z][a-z] at ${istTime} IST$/.test((document.querySelector('.sf-win-when')||{}).textContent)`, 5000), [istTime, await p.ev(`(document.querySelector('.sf-win-when')||{}).textContent`)]);
     check(S, 'no second booking', (await get('/__fake/state')).bookings.filter(b => b.email === 'n3.qa@skyline.in').length === 1, firstSlot);
     await p.close();
   }
@@ -707,29 +712,28 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000);
     await bookFirst(p);
     await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000);
-    const look = `document.getElementById('wizard-step-3').innerText`;
-    const before = await p.ev(look);
-    await p.ev(`document.querySelector('#choice-leads .choice-chip[data-value="3,000+"]').click(); true`);
+    await p.ev(`document.querySelector('.choice-chip[data-group="business"][data-value="Broker"]').click(); true`);
     await sleep(1200);
     const one = await inbox();
-    check(S, 'one tap: that answer is at the inbox, signed, with the booking', one.length === 1 && one[0].signed && /^bk-qa-/.test(one[0].booking_uid) && one[0].phone === '+919876500096' && JSON.stringify(one[0].answers) === '{"leads":"3,000+"}', one);
-    check(S, 'nothing changed on the page', (await p.ev(look)) === before && (await step(p)) === 'wizard-step-3');
+    check(S, 'one tap: that answer is at the inbox, signed, with the booking', one.length === 1 && one[0].signed && /^bk-qa-/.test(one[0].booking_uid) && one[0].phone === '+919876500096' && JSON.stringify(one[0].answers) === '{"business":"Broker"}', one);
+    check(S, 'the quiet save shows nothing; the line under the bar counts the answer', await p.ev(`document.querySelector('.sf-line').textContent==='1 of 4 done. 3 to go' && document.querySelector('.td-error').hidden`) && (await step(p)) === 'wizard-step-3', await p.ev(`document.querySelector('.sf-line').textContent`));
     // typed but the box never left: saved when the page goes away
-    await p.ev(`document.getElementById('field-city').focus(); true`);
+    await p.ev(`document.getElementById('td-city').focus(); true`);
     await p.send('Input.insertText', { text: 'Pune' });
     await p.go('/thank-you');
     const two = await inbox();
-    check(S, 'a half-typed page that closes: saved too', two.length === 2 && two[1].answers.city === 'Pune' && two[1].answers.leads === '3,000+', two);
-    // the thank-you page's form: an earlier answer is not lost
+    check(S, 'a half-typed page that closes: saved too', two.length === 2 && two[1].answers.city === 'Pune' && two[1].answers.business === 'Broker', two);
+    // the thank-you page's form: what was typed in the pop-up is there
     await p.waitFor(`!document.getElementById('ty-final').hidden`, 8000);
-    await p.ev(`document.getElementById('ty-final-btn').click(); true`);
+    await p.ev(`document.getElementById('ty-final-form').hidden && document.getElementById('ty-final-btn').click(); true`);
     await p.waitFor(`!!document.getElementById('td-company')`, 4000);
-    await p.ev(`document.getElementById('td-role').focus(); true`);
-    await p.send('Input.insertText', { text: 'Owner' });
+    check(S, 'the thank-you page\'s form has what was typed in the pop-up', await p.ev(`document.getElementById('td-city').value==='Pune' && document.querySelector('.choice-chip[data-value="Broker"]').getAttribute('aria-pressed')==='true'`));
+    await p.ev(`document.getElementById('td-leads').focus(); true`);
+    await p.send('Input.insertText', { text: '1,200' });
     await p.ev(`document.getElementById('td-company').focus(); true`);
     await sleep(1200);
     const three = await inbox();
-    check(S, 'the thank-you page\'s form: saved after leaving a box, the earlier answers stay', three.length === 3 && JSON.stringify(three[2].answers) === JSON.stringify({ leads: '3,000+', city: 'Pune', role: 'Owner' }), three);
+    check(S, 'the thank-you page\'s form: saved after leaving a box, the earlier answers stay', three.length === 3 && JSON.stringify(three[2].answers) === JSON.stringify({ business: 'Broker', city: 'Pune', state: 'Maharashtra', leads: '1200' }), three);
     await p.shot('S1-half-filled');
     check(S, 'no page errors', !p.errors.length, p.errors);
     await p.close();
@@ -737,13 +741,134 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     const bk = st.bookings.find(b => b.email === email);
     const company = (s) => s.meta.filter(m => m.name === 'CompanyFormDone' && m.id === bk.metadata.lead_event_id + '-company').length;
     check(S, 'step 3 is not finished yet', company(st) === 0);
-    const wa = { booking_uid: bk.uid, email, phone: '+919876500096', answers: { company: 'Half Homes', problem: 'No-shows' }, missing: [], complete: true };
+    const wa = { booking_uid: bk.uid, email, phone: '+919876500096', answers: { company: 'Half Homes', crm: 'Zoho' }, missing: [], complete: true };
     const r1 = await waHook(wa); const r2 = await waHook(wa);
     await sleep(800);
     await get('/__fake/tick');
     const st2 = await get('/__fake/state');
     check(S, 'WhatsApp sends the rest (twice): step 3 is done, CompanyFormDone once', r1.matched && r2.matched && company(st2) === 1, [r1, r2, company(st2)]);
     check(S, 'no "Complete your details" email after that', !st2.mail.some(m => String(m.to).includes(email) && /One small step|details are still missing/.test(m.subject)), st2.mail.filter(m => String(m.to).includes(email)).map(m => m.subject));
+  }
+
+  // T. The new form (28 Dec) in the pop-up, a small phone in Instagram's browser: errors, "Other", GSTIN, back and forth, the last screen
+  {
+    const S = 'T new form, pop-up, Instagram 360x740';
+    const p = await newPage(360, 740, INSTAGRAM);
+    const email = 'newform.qa@skyline.in';
+    const noSideways = `document.querySelector('.modal-body').scrollWidth<=document.querySelector('.modal-body').clientWidth && document.documentElement.scrollWidth<=innerWidth`;
+    const barAt = () => p.ev(`+(/translateX\\((-?[0-9.]+)%/.exec(document.querySelector('.sf-fill').style.transform)||[])[1]+100`);
+    await p.go('/'); await fillStep1(p, email, '9876500097', 'Amit Shah');
+    await pay(p, 'ok');
+    await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000);
+    await bookFirst(p);
+    await p.waitFor(onScreen(1), 10000); await sleep(1200);
+    check(S, 'the bar starts half full', (await barAt()) === 50, await barAt());
+    await p.shot('T1-screen1-360');
+    check(S, 'screen 1: no sideways scroll, every tap target at least 44 px high', await p.ev(noSideways) && await p.ev(`[...document.querySelectorAll('.sf-screen[data-screen="1"] button, .sf-screen[data-screen="1"] input')].filter(e=>e.offsetParent).every(e=>e.getBoundingClientRect().height>=44)`), await p.ev(`[...document.querySelectorAll('.sf-screen[data-screen="1"] button, .sf-screen[data-screen="1"] input')].filter(e=>e.offsetParent).map(e=>[e.id||e.textContent,e.getBoundingClientRect().height])`));
+    // Next with nothing filled: the errors, the first box in focus and in sight
+    await p.ev(`document.querySelector('.td-next').click(); true`); await sleep(900);
+    check(S, 'nothing filled: 5 errors (with the State box), the first box has the focus and is in sight', await p.ev(`(function(){const e=[...document.querySelectorAll('.sf .has-error')].filter(x=>x.offsetParent);const r=document.getElementById('td-company').getBoundingClientRect();return e.length===5&&document.activeElement.id==='td-company'&&r.top>0&&r.bottom<innerHeight&&document.getElementById('td-company').getAttribute('aria-describedby')==='td-company-err'})()`), await p.ev(`[document.querySelectorAll('.sf .has-error').length, document.activeElement.id]`));
+    await p.shot('T2-errors1-360');
+    // Other opens a box in focus, and the box must be filled
+    await p.ev(`(function(){${SET}s('company','Skyline Homes');t('business','Other');})()`); await sleep(300);
+    check(S, '"Other" opens a box and puts the cursor in it', await p.ev(`document.activeElement.id==='td-business-other'`));
+    await p.ev(`(function(){${SET}s('city','Delhi NCR');s('leads','1,2a50');document.querySelector('.sf-add-gstin').click();s('gstin','29abc');})()`); await sleep(300);
+    check(S, 'leads keeps digits only; a city we don’t know shows the State box; the GSTIN box is open', await p.ev(`document.getElementById('td-leads').value==='1250' && !document.querySelector('.td-state-group').hidden && document.activeElement.id==='td-gstin' && document.getElementById('td-gstin').value==='29ABC'`));
+    await p.ev(`document.querySelector('.td-next').click(); true`); await sleep(900);
+    check(S, 'an empty "Other", no state and a wrong GSTIN stop "Next"', await p.ev(`${onScreen(1)} && [...document.querySelectorAll('.sf .has-error')].map(e=>(e.querySelector('input,select')||{}).id).join()==='td-business-other,td-state,td-gstin' && document.activeElement.id==='td-business-other'`), await p.ev(`[...document.querySelectorAll('.sf .has-error')].map(e=>(e.querySelector('input,select')||{}).id)`));
+    await p.shot('T3-errors1b-360');
+    await p.ev(`(function(){${SET}s('business-other','Channel partner');const st=document.getElementById('td-state');st.value='Haryana';st.dispatchEvent(new Event('input',{bubbles:true}));s('gstin','');})()`); await sleep(300);
+    check(S, 'errors go as they are put right; "All 4 done. Tap Next"', await p.ev(`!document.querySelector('.sf .has-error') && document.querySelector('.sf-line').textContent==='All 4 done. Tap Next'`), await p.ev(`document.querySelector('.sf-line').textContent`));
+    check(S, 'the bar moved with every answer', (await barAt()) === 76, await barAt());
+    await p.ev(`document.querySelector('.td-next').click(); true`); await sleep(900);
+    check(S, 'screen 2: its heading has the focus, 3 ticks, no sideways scroll, all logos loaded', await p.ev(`${onScreen(2)} && document.activeElement.textContent==='Your leads' && document.querySelectorAll('.sf-steps .is-done').length===3 && document.querySelector('.sf-line').offsetHeight<40 && [...document.querySelectorAll('.sf-tiles img')].filter(i=>i.complete&&i.naturalWidth>0).length===10 && ${noSideways}`), await p.ev(`[document.activeElement.textContent, document.querySelectorAll('.sf-tiles img').length]`));
+    await p.shot('T4-screen2-360');
+    await p.ev(`document.querySelector('.td-submit').click(); true`); await sleep(900);
+    check(S, 'nothing picked: 3 errors, nothing sent', await p.ev(`[...document.querySelectorAll('.sf .has-error')].filter(x=>x.offsetParent).length===3`));
+    await p.shot('T5-errors2-360');
+    await p.ev(`(function(){${SET}t('lead_sources','Other');s('lead_sources-other','Hoardings');t('lead_sources','99acres');t('lead_sources','Meta ads');t('lead_sources','Housing');t('lead_sources','Housing');t('crm','Zoho');t('crm','Other');s('crm-other','My CRM');})()`); await sleep(400);
+    check(S, '"2 of 3 done. Just 1 more tap"', await p.ev(`document.querySelector('.sf-line').textContent==='2 of 3 done. Just 1 more tap'`), await p.ev(`document.querySelector('.sf-line').textContent`));
+    // back and forth
+    await p.ev(`document.querySelector('.td-back').click(); true`); await sleep(700);
+    check(S, 'Back: screen 1 with everything typed', await p.ev(`${onScreen(1)} && document.activeElement.textContent==='Your company' && document.getElementById('td-company').value==='Skyline Homes' && document.getElementById('td-business-other').value==='Channel partner' && document.getElementById('td-state').value==='Haryana'`));
+    await p.ev(`document.querySelector('.td-next').click(); true`); await sleep(700);
+    check(S, 'and Next again: screen 2 with everything picked', await p.ev(`${onScreen(2)} && document.getElementById('td-crm-other').value==='My CRM' && [...document.querySelectorAll('.choice-chip[aria-pressed="true"]')].map(c=>c.dataset.value).join()==='Other,Meta ads,99acres,Other,Other'`), await p.ev(`[...document.querySelectorAll('.choice-chip[aria-pressed="true"]')].map(c=>c.dataset.value)`));
+    await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    check(S, 'reduced motion: nothing keeps moving', await p.ev(`document.getAnimations().filter(a=>a.playState==='running'&&document.querySelector('.sf').contains(a.effect.target)).length===0`));
+    await p.send('Emulation.setEmulatedMedia', { features: [] });
+    await p.ev(`(function(){${SET}t('first_call','1 hour to 1 day');})()`); await sleep(500);
+    await p.shot('T6-screen2-filled-360');
+    await p.ev(`document.querySelector('.td-submit').click(); true`);
+    check(S, 'saved: "You are all set, Amit" with the time, "All 4 steps done"', await p.waitFor(`document.querySelector('.sf-win-title').textContent==='You are all set, Amit' && / at .* IST$/.test(document.querySelector('.sf-win-when').textContent) && document.querySelector('.sf-line').textContent==='All 4 steps done' && document.querySelectorAll('.sf-steps .is-done').length===4`, 5000));
+    await sleep(700); await p.shot('T7-finish-360');
+    check(S, 'then the thank-you page, step 3 done', await p.waitFor(`location.pathname==='/thank-you' && document.getElementById('ty-final').hidden && /You’re booked, Amit/.test(document.body.innerText)`, 6000), await p.ev(`location.href`));
+    const st = await get('/__fake/state');
+    const last = st.inbox.filter(m => m.email === email).at(-1).answers;
+    check(S, 'the saved answers', JSON.stringify(last, Object.keys(last).sort()) === JSON.stringify({ business: 'Channel partner', city: 'Delhi NCR', company: 'Skyline Homes', crm: 'My CRM', first_call: '1 hour to 1 day', lead_sources: 'Meta ads, 99acres, Hoardings', leads: '1250', state: 'Haryana' }), last);
+    check(S, 'CompanyFormDone once', st.meta.filter(m => m.name === 'CompanyFormDone' && m.id.startsWith(st.bookings.find(b => b.email === email).metadata.lead_event_id)).length === 1);
+    check(S, 'no page errors', !p.errors.length, p.errors);
+    await p.close();
+  }
+
+  // U. The new form on the thank-you page (Instagram's browser): half filled on screen 2, a reload, then finished in the box
+  {
+    const S = 'U new form, thank-you page, Instagram 360x740';
+    const p = await newPage(360, 740, INSTAGRAM);
+    await p.go('/'); await fillStep1(p, 'newform2.qa@skyline.in', '9876500098', 'Amit Shah');
+    await pay(p, 'ok');
+    await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000);
+    await bookFirst(p);
+    await p.waitFor(onScreen(1), 10000);
+    await p.send('Page.reload', {});
+    await p.waitFor(`location.pathname==='/thank-you' && ${onScreen(1)}`, 10000); await sleep(1500);
+    check(S, 'no sideways scroll; the line under the bar is one line', await p.ev(`document.documentElement.scrollWidth<=innerWidth && document.querySelector('.sf-line').offsetHeight<40`));
+    await p.shot('U1-thankyou-screen1-360');
+    await screen1(p, 'Phone Homes'); await sleep(500);
+    await p.ev(`(function(){${SET}t('crm','Kylas');})()`); await sleep(500);
+    await p.send('Page.reload', {});
+    await p.waitFor(`location.pathname==='/thank-you' && !document.getElementById('ty-final').hidden`, 10000);
+    await p.ev(`document.getElementById('ty-final-btn').click(); true`); await sleep(1500);
+    check(S, 'half filled, then a reload: screen 2 again, with the answers of both screens', await p.ev(`${onScreen(2)} && document.getElementById('td-company').value==='Phone Homes' && document.getElementById('td-leads').value==='450' && document.querySelector('.choice-chip[data-value="Kylas"]').getAttribute('aria-pressed')==='true' && document.querySelector('.sf-line').textContent==='1 of 3 done. 2 more taps'`), await p.ev(`(document.querySelector('.sf-line')||{}).textContent`));
+    await p.shot('U2-thankyou-screen2-360');
+    await p.ev(`(function(){${SET}t('lead_sources','Website');t('first_call','Over 1 day');document.querySelector('.td-submit').click();})()`);
+    check(S, 'the last screen shows inside the box', await p.waitFor(`!document.getElementById('ty-final-ask').hidden && document.getElementById('ty-final-done').hidden && document.querySelector('.sf-win-title').textContent==='You are all set, Amit' && / at .* IST$/.test(document.querySelector('.sf-win-when').textContent)`, 4000), await p.ev(`document.querySelector('.sf-win-when').textContent`));
+    await sleep(700); await p.shot('U3-thankyou-finish-360');
+    check(S, 'then "✓ Details received."', await p.waitFor(`!document.getElementById('ty-final-done').hidden && document.getElementById('ty-final-ask').hidden`, 4000));
+    check(S, 'no page errors', !p.errors.length, p.errors);
+    await p.close();
+  }
+
+  // V. The save fails twice in the pop-up: on to the thank-you page with the answers kept, Shubhang gets them; and the old form's answers still save
+  {
+    const S = 'V save fails twice in the pop-up; the old form';
+    const p = await newPage(1366, 768);
+    const email = 'newform3.qa@skyline.in';
+    await p.go('/'); await fillStep1(p, email, '9876500099', 'Amit Shah');
+    await pay(p, 'ok');
+    await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000);
+    await bookFirst(p);
+    await p.waitFor(onScreen(1), 10000); await sleep(1200);
+    check(S, 'desktop: the cursor is in "Company name"', await p.ev(`document.activeElement.id==='td-company'`), await p.ev(`document.activeElement.id`));
+    await p.shot('V1-screen1-desktop');
+    await p.ev(`(function(){var rf=window.fetch;window.fetch=function(u,o){return String(u).indexOf('/api/company-details')>=0?Promise.resolve(new Response('{}',{status:503})):rf(u,o);};})(); true`);
+    await screen1(p, 'Fail Homes'); await sleep(900);
+    await p.shot('V2-screen2-desktop');
+    await screen2(p); await sleep(600);
+    check(S, 'first failure: the message, the form and the answers stay', await p.ev(`${onScreen(2)} && !document.querySelector('.td-error').hidden && document.querySelector('.td-error').textContent==='We couldn’t save this. Please try again.' && !document.querySelector('.td-submit').disabled && document.querySelector('.td-error').getBoundingClientRect().top>70 && document.querySelector('.td-submit').getBoundingClientRect().bottom<=innerHeight`));
+    await p.shot('V3-save-failed-desktop');
+    await p.ev(`document.querySelector('.td-submit').click(); true`);
+    check(S, 'second failure: the thank-you page, its form has the answers', await p.waitFor(`location.pathname==='/thank-you' && !document.getElementById('ty-final').hidden`, 10000) && await p.ev(`document.getElementById('ty-final-btn').click(); ${onScreen(2)} && document.getElementById('td-company').value==='Fail Homes' && document.querySelector('.choice-chip[data-value="LeadRat"]').getAttribute('aria-pressed')==='true'`), await p.ev(`location.href`));
+    await sleep(1200); await p.shot('V4-thankyou-desktop');
+    const alert = (await get('/__fake/state')).mail.filter(m => m.subject === 'Step 3 could not be saved');
+    check(S, 'Shubhang gets one alert', alert.length === 1, alert.length);
+    const post = (body) => p.ev(`fetch('/api/company-details',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({details_code:JSON.parse(sessionStorage.getItem('sv_booked')).detailsCode},${JSON.stringify(body)}))}).then(r=>r.status)`);
+    const old = { company: 'Old Homes', role: 'Owner', city: 'Pune', state: '', gstin: '', leads: '3,000+', problem: 'No-shows' };
+    check(S, 'the old form\'s answers: refused when one is missing, else saved', (await post(Object.assign({}, old, { role: '' }))) === 400 && (await post(old)) === 200);
+    await p.ev(`document.querySelector('.td-submit').click(); true`); await sleep(800);
+    await p.shot('V5-thankyou-finish-desktop');
+    check(S, 'and the new form saves after it', await p.waitFor(`!document.getElementById('ty-final-done').hidden`, 5000));
+    check(S, 'no page errors', !p.errors.length, p.errors);
+    await p.close();
   }
 
   const failed = results.filter(r => !r.ok);
