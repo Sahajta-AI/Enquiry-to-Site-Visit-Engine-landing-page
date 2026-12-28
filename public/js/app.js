@@ -151,17 +151,31 @@ document.addEventListener('DOMContentLoaded', () => {
   let lastOpener = null;
 
   // Razorpay's checkout script, loaded once, only when the pop-up first opens (Fee flow 04)
+  // On a bad network it can hang without an error: 10 seconds, one more try, then false (the next tap tries again)
+  const RAZORPAY_WAIT_MS = 10000;
   let razorpayLoading = null;
   function loadRazorpay() {
     if (window.Razorpay) return Promise.resolve(true);
     if (razorpayLoading) return razorpayLoading;
     razorpayLoading = new Promise((resolve) => {
-      const s = document.createElement('script');
-      s.src = 'https://checkout.razorpay.com/v1/checkout.js';
-      s.async = true;
-      s.onload = () => resolve(!!window.Razorpay);
-      s.onerror = () => { razorpayLoading = null; s.remove(); resolve(false); }; // tried again on the next open
-      document.head.appendChild(s);
+      let tries = 0;
+      let timer = 0;
+      const end = (ok) => { clearTimeout(timer); razorpayLoading = null; resolve(ok); };
+      const tryOnce = () => {
+        clearTimeout(timer);
+        if (window.Razorpay || tries === 2) { end(!!window.Razorpay); return; }
+        const n = ++tries;
+        timer = setTimeout(tryOnce, RAZORPAY_WAIT_MS);
+        const s = document.createElement('script');
+        // Another address for the new try: the browser joins the same one to the request that hangs
+        s.src = 'https://checkout.razorpay.com/v1/checkout.js' + (n === 1 ? '' : '?retry=1');
+        s.async = true;
+        // A slow first try stays in the page: whichever try arrives first is used, however late
+        s.onload = () => { if (window.Razorpay) end(true); else if (n === tries) tryOnce(); };
+        s.onerror = () => { s.remove(); if (n === tries) tryOnce(); };
+        document.head.appendChild(s);
+      };
+      tryOnce();
     });
     return razorpayLoading;
   }
@@ -313,7 +327,8 @@ document.addEventListener('DOMContentLoaded', () => {
   // "Pay ₹299 and pick a time" stays off until the details are valid and the box is ticked
   let paying = false;
   let submitBusy = false; // Fee flow 05 point 7: from the first tap until step 1 is done
-  // From an unpaid follow-up's link (/?u=): the details are already saved on the server; only the tick box is asked
+  // From an unpaid follow-up's link (/?u=), or back in this browser with this visit's details saved ('saved'): the
+  // details are already on the server; only the tick box is asked
   let followCode = '';
   function updatePayButton() {
     if (!payBtn) return;
@@ -372,15 +387,19 @@ document.addEventListener('DOMContentLoaded', () => {
   // Trap and bot timer: a filled trap field, or a form sent in under 3 seconds since step 1, counts as a bot.
   const trapInput = document.getElementById('field-hp-note');
   const formMs = () => (formShownAt ? Date.now() - formShownAt : 0);
-  const looksLikeBot = () => !!(trapInput && trapInput.value) || formMs() < 3000;
+  // Read from what the last tap on Pay sent (step1Body), so the page and the server always agree
+  let leadBody = {};
+  const looksLikeBot = () => !!leadBody.hp_note || leadBody.form_ms < 3000;
 
-  // Lead (content_name "Step 1: details"), with the event ID shared with the server, after /api/lead says ok
+  // Lead (content_name "Step 1: details"), with the event ID shared with the server, after /api/lead or /api/pay/order
+  // says ok (whichever is first: both save the lead)
   let leadHeldAsBot = false; // Fee flow 08 point 5: a very fast form's Lead waits until they pay (then it fires, same ID)
   // Fee flow 08 (5 Dec, point 1): the "Lead owed at payment" flag is kept with the visit (sessionStorage + 24 h
   // localStorage, like the visit id), so a reload or a UPI app's return still fires it once they pay
   function onLeadAccepted(data) {
+    if (firedOnce.Lead) return; // the other reply came first
     if (looksLikeBot()) { leadHeldAsBot = true; keep.set('sv_lead_owed', wizardState.lead_event_id); }
-    if (firedOnce.Lead || looksLikeBot() || !window.SVTrack) return;
+    if (looksLikeBot() || !window.SVTrack) return;
     const id = wizardState.lead_event_id;
     window.SVTrack.config().then(cfg => {
       if (data.test && cfg.pixelKind === 'live') return; // on production a test never reaches the live Pixel
@@ -415,6 +434,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (data && data.code === 'already-booked') { setPaying(false); showAlreadyBookedOnStep1(data); return; }
     if (data && data.code === 'already-paid') { setPaying(false); showAlreadyPaid(data.error); return; }
     if (data && data.code === 'cancel-pending') { setPaying(false); onCancelPending(data.error); return; }
+    // The saved details are gone (24 hours), or this visit's call is over: the normal empty step 1
+    if (followCode === 'saved' && data && (data.code === 'invalid' || data.code === 'used')) { setPaying(false); endFollowUp(); return; }
     if (!res || !data || !data.ok || !data.checkout) { setPaying(false); showPayErrorWithWa(res && res.status === 429 ? 'Too many tries. Please wait a few minutes.' : msg('msgPayError'), 'Or WhatsApp us.'); return; }
     wizardState.payTest = !!data.test;
     if (!firedOnce.InitiateCheckout) {
@@ -440,13 +461,14 @@ document.addEventListener('DOMContentLoaded', () => {
     };
   }
 
-  // POST /api/lead (the lead record, Odoo, the server's Lead). The first try is awaited (up to 4 s) before the order;
-  // on no reply or an error it tries again in the background (up to twice), with the same ID.
-  async function sendLeadRecord(attempt) {
-    const { res, data } = await api('/api/lead', step1Body(), 4000);
-    if (res && res.ok && data && data.ok) { onLeadAccepted(data); return; }
+  // POST /api/lead (the lead record, Odoo, the server's Lead). Never waited for: /api/pay/order saves the same lead if
+  // this one doesn't arrive. On no reply or an error it tries again in the background (up to twice), with the same body.
+  async function sendLeadRecord(attempt, body) {
+    const { res, data } = await api('/api/lead', body, 4000);
+    if (res && res.ok && data && data.ok) { if (leadBody === body) onLeadAccepted(data); return; }
     if (res && res.status === 400) return; // the server refused the details themselves: retrying won't help
-    if (attempt < 2) setTimeout(() => sendLeadRecord(attempt + 1), 3000 + attempt * 2000);
+    // A newer tap or a new visit sends its own: an old try must not put a corrected email back
+    if (attempt < 2) setTimeout(() => { if (leadBody === body) sendLeadRecord(attempt + 1, body); }, 3000 + attempt * 2000);
   }
 
   // The email check (Notion, 26 Nov): typos and domains that can't take mail. It never blocks on its own failure.
@@ -454,26 +476,20 @@ document.addEventListener('DOMContentLoaded', () => {
   const errEmailDefault = errEmail ? errEmail.textContent : '';
   const emailHint = document.getElementById('email-hint');
   let emailCheckedFor = '';
-  let checkingEmail = false;
 
-  async function checkEmail(email, waitMs) {
-    const { data } = await api('/api/check-email', { email }, waitMs || 3500);
-    return data && typeof data.ok === 'boolean' ? data : { ok: true, suggestion: '', noAnswer: true };
+  // Started when they leave the email box ('change' too: a phone's autofill fills it without entering it). Pay only
+  // looks at an answer that is already here; a late one is there for their next tap.
+  let emailCheck = { email: '', answer: null };
+  async function startEmailCheck(email) {
+    if (emailCheck.email === email) return;
+    const mine = emailCheck = { email, answer: null };
+    const { data } = await api('/api/check-email', { email }, 3500);
+    if (data && typeof data.ok === 'boolean') mine.answer = data;
+    else if (emailCheck === mine) emailCheck = { email: '', answer: null }; // no answer: asked again next time
   }
-
-  let emailCheck = { email: '', promise: null };
-  function startEmailCheck(email, retryNoAnswer) {
-    if (emailCheck.email === email && emailCheck.promise) {
-      if (!retryNoAnswer) return emailCheck.promise;
-      return emailCheck.promise.then(r => (r && r.noAnswer ? (emailCheck = { email, promise: checkEmail(email, 2000) }).promise : r));
-    }
-    emailCheck = { email, promise: checkEmail(email) };
-    return emailCheck.promise;
-  }
-  emailInput.addEventListener('blur', () => {
-    const v = emailInput.value.trim();
-    if (validators.email()) startEmailCheck(v, false);
-  });
+  ['blur', 'change'].forEach(ev => emailInput.addEventListener(ev, () => {
+    if (validators.email()) startEmailCheck(emailInput.value.trim());
+  }));
 
   function hideEmailHint() {
     if (emailHint) { emailHint.hidden = true; emailHint.textContent = ''; }
@@ -587,19 +603,20 @@ document.addEventListener('DOMContentLoaded', () => {
     keep.set('sv_lead_event_id', wizardState.lead_event_id);
   }
 
-  // "Pay ₹299 and pick a time": the email check, /api/lead, then /api/pay/order, then Razorpay.
-  // Fee flow 05 point 7: the button goes off at the first tap (before the email check), so two taps can never send two
+  // "Pay ₹299 and pick a time": /api/pay/order, then Razorpay. Nothing else is waited for (the email check, /api/lead).
+  // Fee flow 05 point 7: the button goes off at the first tap, so two taps can never send two
   // /api/lead or /api/pay/order calls; the server's per-visit lock is the second guard.
   async function submitStep1() {
-    if (submitBusy || checkingEmail || paying) return;
+    if (submitBusy || paying) return;
     submitBusy = true;
     if (payBtn) payBtn.disabled = true;
+    loadRazorpay(); // if it failed when the pop-up opened: again now, beside the order
     try { await submitStep1Now(); } finally { submitBusy = false; updatePayButton(); }
   }
 
   let usedRetry = false;
   async function submitStep1Now() {
-    if (checkingEmail || paying) return;
+    if (paying) return;
     if (followCode) { await submitFollowUp(); return; }
     const order = ['name', 'email', 'whatsapp'];
     let firstInvalid = null;
@@ -608,12 +625,9 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!consentInput.checked) { consentInput.focus(); return; }
 
     const typedEmail = emailInput.value.trim();
-    if (emailCheckedFor !== typedEmail) {
-      checkingEmail = true;
-      setPaying(true);
-      let r;
-      try { r = await startEmailCheck(typedEmail, true); } finally { checkingEmail = false; setPaying(false); }
-      if (emailInput.value.trim() !== typedEmail) return; // they changed it meanwhile: wait for the next press
+    startEmailCheck(typedEmail); // does nothing when leaving the box started it
+    const r = emailCheck.email === typedEmail ? emailCheck.answer : null;
+    if (r && emailCheckedFor !== typedEmail) {
       // Review point 3 (4 Dec): warn once, never block. The next tap on Pay goes ahead with the email as typed.
       emailCheckedFor = typedEmail;
       if (!r.ok || r.suggestion) { showEmailProblem(r, typedEmail); return; }
@@ -630,8 +644,9 @@ document.addEventListener('DOMContentLoaded', () => {
     keepStep1();
 
     setPaying(true);
-    await sendLeadRecord(0);
-    const { res, data } = await api('/api/pay/order', Object.assign(step1Body(), { consent: true }), 15000);
+    const body = leadBody = step1Body(); // the same for both, so they agree on "possible bot"
+    sendLeadRecord(0, body);
+    const { res, data } = await api('/api/pay/order', Object.assign({}, body, { consent: true }), 15000);
     if (data && data.ok && data.paid) {
       setPaying(false);
       onPaid({ carried: !!data.carried });
@@ -660,6 +675,7 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
     wizardState.payTest = !!data.test;
+    onLeadAccepted(data); // before Razorpay opens: in-app browsers leave the page then
     // InitiateCheckout: the order is made and checkout opens (ID shared with the server)
     if (!firedOnce.InitiateCheckout) {
       firedOnce.InitiateCheckout = true;
@@ -700,8 +716,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const inAppBrowser = () => /FBAN|FBAV|FB_IAB|Instagram/i.test(navigator.userAgent || '');
 
   async function openCheckout(c) {
-    const ok = await loadRazorpay();
-    if (!ok || !window.Razorpay) {
+    if (!(await loadRazorpay())) {
       setPaying(false);
       showPayErrorWithWa('We couldn’t open the payment page. Please check your connection and try again.', 'Or WhatsApp us.');
       return;
@@ -739,13 +754,14 @@ document.addEventListener('DOMContentLoaded', () => {
       options.callback_url = c.callbackUrl;
     }
     keep.set('sv_paying', '1');
-    let rzp;
-    try { rzp = new window.Razorpay(options); } catch (err) {
+    const cantOpen = () => {
+      checkoutOpen = false;
       setPaying(false);
       keep.del('sv_paying');
       showPayErrorWithWa(msg('msgPayError'), 'Or WhatsApp us.');
-      return;
-    }
+    };
+    let rzp;
+    try { rzp = new window.Razorpay(options); } catch (err) { cantOpen(); return; }
     activeRzp = rzp;
     checkoutOpen = true;
     rzp.on('payment.failed', (r) => {
@@ -754,7 +770,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const pid = r && r.error && r.error.metadata && r.error.metadata.payment_id;
       reportFailure(pid || '');
     });
-    rzp.open();
+    try { rzp.open(); } catch (err) { cantOpen(); }
   }
 
   // Our own close of Razorpay's window (the order turned out paid): not a dismiss
@@ -762,6 +778,11 @@ document.addEventListener('DOMContentLoaded', () => {
   let checkoutOpen = false;
   let closingOurselves = false;
   let dismissNeedsReport = false;
+  // Back from Razorpay's page (redirect mode) can restore this page as it was left: the button must work again, and
+  // checkPayment (below, on the same event) says what happened to the payment
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted && checkoutOpen && inAppBrowser()) { checkoutOpen = false; setPaying(false); }
+  });
   function closeCheckout() {
     if (!checkoutOpen || !activeRzp) return;
     closingOurselves = true;
@@ -964,6 +985,7 @@ document.addEventListener('DOMContentLoaded', () => {
     wizardState.booked = false;
     wizardState.lead_event_id = newId();
     keep.set('sv_lead_event_id', wizardState.lead_event_id);
+    leadBody = {};
     firedOnce.InitiateCheckout = false;
     if (payBtn) payBtn.textContent = msg('msgPay');
     if (wizardState.step === '2' || wizardState.step === 'paying') goToStep('1');
@@ -1635,7 +1657,14 @@ document.addEventListener('DOMContentLoaded', () => {
     wizardState.lead_event_id = id;
     restoreStep1();
     lastPaymentCheck = 0;
+    // An in-app browser closed and reopened: the visit id is still here (localStorage), step 1's details are not. The
+    // server has them for 24 hours: while unpaid, step 1 is ready with them when they open it (it never opens itself)
+    const saved = ss.get('sv_step1') || ss.get('sv_followup') ? null : api('/api/pay/followup', { lead_event_id: id }, 8000);
     await checkPayment();
+    const { data } = (await saved) || {};
+    if (!data || !data.ok || wizardState.paid || wizardState.lead_event_id !== id || submitBusy || paying) return;
+    if (nameInput.value || emailInput.value || phoneInput.value || phoneIntlInput.value) return; // already typing
+    showFollowUp('saved', data.firstName);
   }
 
   // "Complete your details" (/?d=, Fee flow 05 point 5): step 3 for that booking, from the thank-you page or the email
@@ -1648,6 +1677,33 @@ document.addEventListener('DOMContentLoaded', () => {
     return true;
   }
 
+  // Step 1 with the details saved on the server: "Welcome back", the tick box and Pay
+  function showFollowUp(code, firstName) {
+    followCode = code;
+    contactForm.classList.add('is-follow-up');
+    const hello = document.createElement('p');
+    hello.className = 'follow-up-line';
+    hello.textContent = `Welcome back, ${firstName || 'there'}. Your details are saved.`;
+    const again = document.createElement('button');
+    again.type = 'button';
+    again.className = 'link-btn follow-up-again';
+    again.textContent = 'Not you? Start again';
+    again.addEventListener('click', () => { if (!paying) endFollowUp(); });
+    contactForm.prepend(hello, again);
+    updatePayButton();
+  }
+  // The empty step 1 as a new visit: nothing of the last one stays (its tick, its messages, its once-only events)
+  function endFollowUp() {
+    followCode = '';
+    contactForm.classList.remove('is-follow-up');
+    contactForm.querySelectorAll('.follow-up-line, .follow-up-again').forEach(el => el.remove());
+    consentInput.checked = false;
+    showPayError('');
+    delete firedOnce.Lead;
+    startNewVisit();
+    updatePayButton();
+  }
+
   // An unpaid follow-up's link (/?u=): the pop-up opens at step 1
   // An unpaid follow-up's link (/?u=): step 1 with the saved details (only the first name shows) and the tick box
   async function tryFollowUp() {
@@ -1658,22 +1714,9 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!res) return false; // no connection: keep the code for a reload
     ss.del('sv_followup');
     if (!data || !data.ok) { openModal(null); return true; } // used or expired: the normal step 1
-    followCode = code;
     wizardState.lead_event_id = data.lead_event_id;
     keep.set('sv_lead_event_id', data.lead_event_id);
-    const form = document.getElementById('intake-contact-form');
-    form.classList.add('is-follow-up');
-    const hello = document.createElement('p');
-    hello.className = 'follow-up-line';
-    hello.textContent = `Welcome back, ${data.firstName || 'there'}. Your details are saved.`;
-    const again = document.createElement('button');
-    again.type = 'button';
-    again.className = 'link-btn';
-    again.textContent = 'Not you? Start again';
-    again.addEventListener('click', () => { followCode = ''; form.classList.remove('is-follow-up'); hello.remove(); again.remove(); wizardState.lead_event_id = ''; keep.del('sv_lead_event_id'); ensureLeadId(); updatePayButton(); });
-    form.prepend(again);
-    form.prepend(hello);
-    updatePayButton();
+    showFollowUp(code, data.firstName);
     openModal(null);
     return true;
   }

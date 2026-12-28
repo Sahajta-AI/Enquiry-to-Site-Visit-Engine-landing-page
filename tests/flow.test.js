@@ -2766,6 +2766,134 @@ test('Fee flow 12: not paid after 15 min -> 4 emails (+15 min, +8 h, +24 h, +48 
   });
 });
 
+// The page doesn't wait for /api/lead before Razorpay: /api/pay/order makes sure the lead is on the server
+const eventsOf = (name, id) => metaCalls.filter(m => m.event.event_name === name && m.event.event_id === id).length;
+async function withOdooSpy(run) {
+  const odl = require(path.join(tmp, 'lib', 'odooleads.js'));
+  const real = odl.onLead;
+  const toOdoo = [];
+  odl.onLead = async (l) => { toOdoo.push(l); return 'off'; };
+  try { await run(toOdoo); } finally { odl.onLead = real; }
+}
+
+test('/api/pay/order alone saves the lead as /api/lead does: the record, Odoo, one Lead with the visit\'s ID, the unpaid follow-up; "Pay" again changes nothing', async () => {
+  reset();
+  await withOdooSpy(async (toOdoo) => {
+    const b = step1({ email: 'only-order@example.com', whatsapp_number: '9811113301' });
+    for (let i = 0; i < 2; i++) {
+      assert.ok((await payOrder(b)).body.checkout);
+      await lafter._idle();
+    }
+    const rec = await store.get('lead:' + b.lead_event_id);
+    assert.deepStrictEqual([rec.lead.name, rec.lead.email, rec.lead.whatsapp_number, rec.booked], [b.name, b.email, b.whatsapp_number, false]);
+    assert.deepStrictEqual(toOdoo.map(l => [l.leadEventId, l.email]), [[b.lead_event_id, b.email]]);
+    assert.strictEqual(eventsOf('Lead', b.lead_event_id), 1);
+    assert.strictEqual((await jobsOf('unpaid')).length, 1);
+  });
+});
+
+test('/api/lead and /api/pay/order together, and in both orders: one Lead, one unpaid follow-up; a corrected email still reaches Odoo when only the order arrives', async () => {
+  const ways = {
+    'lead first': async (b) => { await rawPost('/api/lead', b); await payOrder(b); },
+    'order first': async (b) => { await payOrder(b); await lafter._idle(); await rawPost('/api/lead', b); },
+    together: async (b) => { await Promise.all([payOrder(b), rawPost('/api/lead', b)]); }
+  };
+  for (const [way, run] of Object.entries(ways)) {
+    reset();
+    await withOdooSpy(async (toOdoo) => {
+      const b = step1({ email: 'race@example.com', whatsapp_number: '9811113302' });
+      await run(b);
+      await lafter._idle();
+      assert.strictEqual(eventsOf('Lead', b.lead_event_id), 1, way);
+      assert.strictEqual(metaCalls.filter(m => m.event.event_name === 'Lead').length, 1, way + ': no other ID');
+      assert.strictEqual((await jobsOf('unpaid')).length, 1, way);
+      assert.ok(toOdoo.length >= 1 && toOdoo.every(l => l.leadEventId === b.lead_event_id), way);
+      const fixed = Object.assign({}, b, { email: 'race.fixed@example.com' });
+      await payOrder(fixed);
+      await lafter._idle();
+      assert.strictEqual(toOdoo[toOdoo.length - 1].email, 'race.fixed@example.com', way);
+      assert.strictEqual((await store.get('lead:' + b.lead_event_id)).lead.email, 'race.fixed@example.com', way);
+    });
+  }
+});
+
+test('/api/pay/order keeps /api/lead\'s rules: a possible bot gets no Lead and no emails until a normal tap; over the IP limit no emails, also on the second request; bad details save nothing', async () => {
+  reset();
+  const bot = step1({ email: 'bot-order@example.com', whatsapp_number: '9811113303', form_ms: 500 });
+  await payOrder(bot);
+  await lafter._idle();
+  assert.strictEqual((await store.get('lead:' + bot.lead_event_id)).possibleBot, true);
+  assert.deepStrictEqual([eventsOf('Lead', bot.lead_event_id), (await jobsOf('unpaid')).length], [0, 0]);
+  await payOrder(Object.assign({}, bot, { form_ms: 9000 }));
+  await lafter._idle();
+  assert.strictEqual((await store.get('lead:' + bot.lead_event_id)).possibleBot, false);
+  assert.deepStrictEqual([eventsOf('Lead', bot.lead_event_id), (await jobsOf('unpaid')).length], [1, 1]);
+
+  reset();
+  const ip = { 'X-Forwarded-For': '10.7.7.21' };
+  for (let i = 0; i < 20; i++) await rawPost('/api/lead', step1({ email: `lim${i}@example.com`, whatsapp_number: '98112' + String(10000 + i) }), ip);
+  const over = step1({ email: 'lim21@example.com', whatsapp_number: '9811290021' });
+  await rawPost('/api/lead', over, ip);
+  await lafter._idle();
+  await payOrder(Object.assign({}, over, { email: 'lim21b@example.com' }), ip);
+  await lafter._idle();
+  assert.strictEqual((await store.get('lead:' + over.lead_event_id)).ipLimited, true);
+  assert.strictEqual(await store.get('unpaidseq:' + over.lead_event_id), null);
+
+  reset();
+  const bad = step1({ email: 'not-an-email' });
+  assert.strictEqual((await payOrder(bad)).status, 400);
+  await lafter._idle();
+  assert.strictEqual(await store.get('lead:' + bad.lead_event_id), null);
+});
+
+test('back in the same browser, unpaid: the visit id gives the first name only and pays with the saved details, also with the unpaid emails off; same event IDs', async () => {
+  reset();
+  const nudges = process.env.NUDGES_ENABLED;
+  process.env.NUDGES_ENABLED = '0';
+  try {
+  const b = step1({ name: 'Meera Nair', email: 'back1@example.com', whatsapp_number: '9811113304' });
+  await payOrder(b);
+  await lafter._idle();
+  const saved = async (id, headers) => { const r = await rawPost('/api/pay/followup', { lead_event_id: id }, headers); return { status: r.status, body: await r.json() }; };
+  assert.deepStrictEqual((await saved(b.lead_event_id)).body, { ok: true, firstName: 'Meera', lead_event_id: b.lead_event_id });
+  const o = await payOrder({ lead_event_id: b.lead_event_id, consent: true, follow_code: 'saved' });
+  await lafter._idle();
+  assert.deepStrictEqual([o.body.checkout.orderId, o.body.checkout.email], [rzpOrders[0].id, 'back1@example.com']);
+  assert.strictEqual(rzpOrders.length, 1, 'the order they already had');
+  assert.strictEqual(eventsOf('Lead', b.lead_event_id), 1);
+  assert.strictEqual(metaCalls.filter(m => m.event.event_name === 'InitiateCheckout' && m.event.event_id !== b.lead_event_id + '-checkout').length, 0);
+
+  // nobody else: an unknown id, no id, an email, another website
+  for (const id of [crypto.randomUUID(), '', undefined, 'back1@example.com']) assert.deepStrictEqual((await saved(id)).body, { ok: false });
+  assert.strictEqual((await saved(b.lead_event_id, { Origin: 'https://evil.example' })).status, 403);
+  assert.strictEqual((await payOrder({ lead_event_id: crypto.randomUUID(), consent: true, follow_code: 'saved' })).body.code, 'invalid');
+  assert.strictEqual((await payOrder({ lead_event_id: b.lead_event_id, follow_code: 'saved' })).body.code, 'consent');
+
+  // paid: no "Welcome back" any more, and no second payment
+  await verifyPay(b.lead_event_id, capture(rzpOrders[0].id));
+  assert.deepStrictEqual((await saved(b.lead_event_id)).body, { ok: false });
+  assert.strictEqual((await payOrder({ lead_event_id: b.lead_event_id, consent: true, follow_code: 'saved' })).body.paid, true);
+  await store.update('pay:' + b.lead_event_id, { status: 'refunded' });
+  assert.deepStrictEqual((await saved(b.lead_event_id)).body, { ok: false });
+  // the details are gone (24 hours)
+  await store.del('lead:' + b.lead_event_id);
+  assert.strictEqual((await payOrder({ lead_event_id: b.lead_event_id, consent: true, follow_code: 'saved' })).body.code, 'invalid');
+
+  const ip = { 'X-Forwarded-For': '10.7.7.22' };
+  for (let i = 0; i < 20; i++) assert.strictEqual((await saved(crypto.randomUUID(), ip)).status, 200);
+  assert.strictEqual((await saved(crypto.randomUUID(), ip)).status, 429);
+  } finally { if (nudges === undefined) delete process.env.NUDGES_ENABLED; else process.env.NUDGES_ENABLED = nudges; }
+});
+
+test('back in the same browser after the 26 Dec change: an unpaid ₹352.82 order is replaced by one ₹299 order', async () => {
+  reset();
+  const { b, orderId } = await oldOrder({ email: 'back2@example.com', whatsapp_number: '9811113305' });
+  const o = await payOrder({ lead_event_id: b.lead_event_id, consent: true, follow_code: 'saved' });
+  assert.notStrictEqual(o.body.checkout.orderId, orderId);
+  assert.deepStrictEqual([rzpOrders.length, o.body.checkout.amount], [1, 29900]);
+});
+
 test('Fee flow 12: stops at send time: paid (even on another visit), a reply in the thread, or a second sequence for the same person', async () => {
   reset();
   await withCopy(async () => {
