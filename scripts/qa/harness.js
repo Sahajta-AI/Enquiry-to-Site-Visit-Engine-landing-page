@@ -47,6 +47,8 @@ global.fetch = async (url, opts) => {
   }
   m = url.match(/api\.cal\.com\/v2\/bookings\/([^/?]+)\/reschedule$/);
   if (m) { const b = S.bookings.find(x => x.uid === m[1]); const nb = Object.assign({}, b, { uid: b.uid + '-m', start: JSON.parse(opts.body).start }); b.status = 'cancelled'; S.bookings.push(nb); return J({ data: { uid: nb.uid, start: nb.start } }); }
+  m = url.match(/api\.cal\.com\/v2\/bookings\/([^/?]+)\/cancel$/);
+  if (m) { const b = S.bookings.find(x => x.uid === m[1]); if (!b) return J({}, 404); b.status = 'cancelled'; return J({ data: calBooking(b) }); }
   m = url.match(/api\.cal\.com\/v2\/bookings\/([^/?]+)$/);
   if (m && S.calDown.has(m[1])) return J({ error: 'down' }, 503); // Fee flow 05 (6 Dec): Cal.com not answering who cancelled
   if (m) { const b = S.bookings.find(x => x.uid === m[1]); return b ? J({ data: calBooking(b) }) : J({}, 404); }
@@ -56,6 +58,7 @@ global.fetch = async (url, opts) => {
     for (const [e, start] of Object.entries(S.upcoming)) if (!email || e === email) list.push({ uid: 'bk-up-' + e, start, name: 'Up', email: e });
     return J({ data: list.map(calBooking) });
   }
+  if (url === 'https://sahajta-whatsapp-inbox.vercel.app/api/follow-ups') return J({ ok: true, plan: null }); // never changed: the built-in emails
   if (url.startsWith('https://sahajta-whatsapp-inbox.vercel.app/')) { S.inbox.push(Object.assign({ signed: opts.headers['x-sahajta-signature'] === crypto.createHmac('sha256', 'inboxfake').update(opts.body).digest('hex') }, JSON.parse(opts.body))); return J({ ok: true }); }
   if (url.startsWith('https://graph.facebook.com/')) { const b = JSON.parse(opts.body); S.meta.push({ name: b.data[0].event_name, id: b.data[0].event_id, value: (b.data[0].custom_data || {}).value }); return J({ events_received: 1 }); }
   if (url.startsWith('https://oauth2.googleapis.com/token')) return J({ access_token: 't', expires_in: 3600 });
