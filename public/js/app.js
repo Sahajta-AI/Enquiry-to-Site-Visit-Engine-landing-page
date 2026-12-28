@@ -1626,7 +1626,7 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       const { data } = await api('/api/pay/status?lead_event_id=' + encodeURIComponent(id), undefined, 8000);
       // No answer (bad internet) right after paying: keep asking, never the landing page
-      if ((!data || !data.ok) && covered()) { wizardState.lead_event_id = id; openModal(null); startPolling('check'); return; }
+      if ((!data || !data.ok) && covered() && !wizardState.paid) { wizardState.lead_event_id = id; openModal(null); startPolling('check'); return; }
       if (!data || !data.ok || data.status === 'none') return;
       wizardState.lead_event_id = id;
       if (typeof data.test === 'boolean') wizardState.payTest = data.test; // Fee flow 08 point 2: after a reload, new tab or redirect
@@ -1660,7 +1660,7 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
       // Point 1 (6 Dec): once "still checking" has shown, never "Checking your payment…" again (Pay stays): background only
-      if (stillShown(id)) { backgroundCheck(); return; }
+      if (stillShown(id) && !covered()) { backgroundCheck(); return; }
       if (!modalOpen) openModal(null);
       startPolling('check'); // created / pending (or not known yet): "Confirming", asked again every 2 s
     } finally {
@@ -1690,6 +1690,8 @@ document.addEventListener('DOMContentLoaded', () => {
     // server has them for 24 hours: while unpaid, step 1 is ready with them when they open it (it never opens itself)
     const saved = ss.get('sv_step1') || ss.get('sv_followup') ? null : api('/api/pay/followup', { lead_event_id: id }, 8000);
     await checkPayment();
+    starting = false; // the next step is open: don't wait for the saved details
+    uncover();
     const { data } = (await saved) || {};
     if (!data || !data.ok || wizardState.paid || wizardState.lead_event_id !== id || submitBusy || paying) return;
     if (nameInput.value || emailInput.value || phoneInput.value || phoneIntlInput.value) return; // already typing

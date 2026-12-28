@@ -1080,6 +1080,18 @@ var m=document.getElementById('intake-modal');return e&&e.closest('.pay-cover')?
       await p.close();
     }
     {
+      const S = 'R "still checking" was shown before, a second try is not confirmed yet';
+      const p = await newPage(360, 740, INSTAGRAM);
+      await p.go('/'); await fillStep1(p, 'return6.qa@skyline.in', '9876500206'); await pay(p, 'stay');
+      await p.waitFor(`window.__opens===1`, 8000); await watch(p);
+      await p.ev(`localStorage.setItem('sv_still',localStorage.getItem('sv_lead_event_id'));window.__backMode='pending';true`); await back(p);
+      check(S, 'the pop-up says it is checking', await p.waitFor(`document.querySelector('.wizard-step.active')&&document.querySelector('.wizard-step.active').id==='wizard-step-paying'&&document.getElementById('intake-modal').classList.contains('active')`, 12000), await step(p));
+      await sleep(800);
+      const seen = await p.ev(`__seen`);
+      check(S, 'the landing page was never on the screen', seen && seen.length && !seen.join().includes('page'), seen);
+      await p.close();
+    }
+    {
       const S = 'R opened the payment, never paid, page loaded again';
       const p = await newPage(360, 740, INSTAGRAM);
       await p.go('/'); await fillStep1(p, 'return5.qa@skyline.in', '9876500205'); await pay(p, 'stay');
