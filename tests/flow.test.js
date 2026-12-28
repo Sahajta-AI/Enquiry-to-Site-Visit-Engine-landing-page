@@ -2214,6 +2214,26 @@ test('Fee flow 10: WhatsApp numbers compare as E.164 digits; the GSTIN check dig
     assert.strictEqual(pay.validateCompany(Object.assign({}, ok, { [k]: v })).ok, false, k);
 });
 
+test('Step 3, the new form (28 Dec): what it needs; a page still open with the old form is checked by the old rules', async () => {
+  const pay = require(path.join(tmp, 'lib', 'payments.js'));
+  const bad = (extra) => pay.validateCompany(Object.assign({}, NEW_ANSWERS, extra)).errors;
+  assert.deepStrictEqual(bad({}), []);
+  for (const leads of ['0', '7', '9999999', 450]) assert.deepStrictEqual(bad({ leads }), [], String(leads));
+  for (const leads of ['', '12345678', '1,000', '-5', '4.5', 'about 50', '300–1,000', '٣٠٠']) assert.deepStrictEqual(bad({ leads }), ['leads'], leads);
+  for (const k of ['company', 'business', 'city', 'lead_sources', 'crm', 'first_call']) {
+    assert.deepStrictEqual(bad({ [k]: ' ' }), [k]);
+    assert.deepStrictEqual(bad({ [k]: undefined }), [k]);
+  }
+  for (const [k, max] of [['business', 60], ['crm', 60], ['lead_sources', 300]]) assert.deepStrictEqual([bad({ [k]: 'x'.repeat(max) }), bad({ [k]: 'x'.repeat(max + 1) })], [[], [k]]);
+  assert.deepStrictEqual(bad({ first_call: 'Tomorrow' }), ['first_call'], 'only from its list');
+  assert.deepStrictEqual(bad({ gstin: 'NOTAGSTIN' }), ['gstin']);
+  assert.deepStrictEqual(pay.validateCompany(NEW_ANSWERS).c.more, { business: 'Builder or developer', lead_sources: 'Meta ads, 99acres', crm: 'LeadRat', first_call: 'Under 5 min' });
+  // The old form: a typed number, or a question left out, is not its answer
+  assert.deepStrictEqual(pay.validateCompany(ANSWERS).errors, []);
+  assert.deepStrictEqual(pay.validateCompany(Object.assign({}, ANSWERS, { leads: '450' })).errors, ['leads']);
+  assert.deepStrictEqual(pay.validateCompany(Object.assign({}, NEW_ANSWERS, { role: '' })).errors, ['role', 'leads', 'problem']);
+});
+
 test('Fee flow 05.4 + 05.5 + 05.9 (Shubhang, 4 Dec): status says whether the order has a payment (none / failed / pending) so a closed checkout is never called a failure while UPI is still going; "Try again" and a failure report always ask Razorpay first (an order that is already paid goes to step 2); the "Pick your time" email is due 5 minutes after paying', async () => {
   reset();
   const b = step1({ email: 'upi5@example.com', whatsapp_number: '9822233395' });
@@ -2613,6 +2633,15 @@ test('Fee flow 05 (5 Dec): step 3 saved twice without luck -> Shubhang gets the 
   const a = sent.filter(e => e.subject === 'Step 3 could not be saved');
   assert.strictEqual(a.length, 1);
   assert.ok(/Save Fail/.test(a[0].text) && /savefail@example\.com/.test(a[0].text) && /9822233387/.test(a[0].text) && /Company: Fail Homes/.test(a[0].text) && /Biggest problem: No-shows/.test(a[0].text));
+
+  // the new form (28 Dec): its own questions, and no empty lines for the old ones
+  const b2 = step1({ email: 'savefail2@example.com', name: 'Save Fail', whatsapp_number: '9822233386' });
+  await payNow(b2);
+  const booked2 = await (await rawPost('/api/submit-lead', slotFor({ lead_event_id: b2.lead_event_id }))).json();
+  await rawPost('/api/step3-failed', { details_code: booked2.detailsCode, answers: NEW_ANSWERS });
+  await lafter._idle();
+  const text = sent.filter(e => e.subject === 'Step 3 could not be saved').at(-1).text;
+  assert.ok(text.endsWith('Company: Skyline Homes\nWhat they do: Builder or developer\nCity: Pune\nLeads a month: 450\nLeads come from: Meta ads, 99acres\nCRM: LeadRat\nFirst call or message to a new lead: Under 5 min'), text);
 });
 
 test('Fee flow 10: the same number in another format is the same person: "already paid", no second order', async () => {
@@ -3696,7 +3725,8 @@ test('Fee flow 17 point 8: an alert that no path could send (Gmail and Resend bo
 });
 
 // ---------- Step 3 and the WhatsApp inbox: answers both ways, and the half-filled form ----------
-const ANSWERS = { company: 'Skyline Homes', role: 'Director', city: 'Pune', leads: '300–1,000', problem: 'No-shows' };
+const ANSWERS = { company: 'Skyline Homes', role: 'Director', city: 'Pune', leads: '300–1,000', problem: 'No-shows' }; // the form before 28 Dec
+const NEW_ANSWERS = { company: 'Skyline Homes', business: 'Builder or developer', city: 'Pune', leads: '450', lead_sources: 'Meta ads, 99acres', crm: 'LeadRat', first_call: 'Under 5 min' };
 const GSTIN = '27AAPFU0939F1ZV';
 const lpay = require(path.join(tmp, 'lib', 'payments.js'));
 // A booked visit with the shared secret set; Odoo and the invoice are recorded instead of run
@@ -3755,6 +3785,43 @@ test('WhatsApp inbox: step 3 is sent there signed, with the booking and a new fo
     inboxPosts.length = 0; sent.length = 0; published.length = 0;
     assert.strictEqual((await v.submit(Object.assign({}, ANSWERS, { city: 'Mumbai' }))).ok, true);
     assert.deepStrictEqual([inboxPosts.length, published.length, sent.length], [0, 0, 0], 'no secret: quiet');
+  });
+});
+
+test('Step 3, the new form (28 Dec): half filled is never finished; "Finish booking" saves it, sends it to the inbox and counts it once; the same answers in another order are not saved again', async () => {
+  await withInbox('wi20@example.com', '9822244420', async (v) => {
+    for (const k of Object.keys(NEW_ANSWERS)) {
+      await v.partial(Object.assign({}, NEW_ANSWERS, { [k]: '' }));
+      const w = await v.whatsapp({ email: 'wi20@example.com', answers: { note: 'missing ' + k } });
+      assert.strictEqual(w.status, 200);
+      assert.ok(!(await v.rec()).company, 'not finished without ' + k);
+    }
+    assert.strictEqual(v.done().length, 0);
+    assert.strictEqual((await v.submit(NEW_ANSWERS)).ok, true);
+    const rec = await v.rec();
+    assert.deepStrictEqual([rec.company.leads, rec.company.role, rec.company.more.crm, rec.company.more.first_call], ['450', '', 'LeadRat', 'Under 5 min']);
+    const got = inboxPosts.at(-1).body.answers;
+    for (const [k, a] of Object.entries(NEW_ANSWERS)) assert.strictEqual(got[k], a, k);
+    assert.strictEqual(v.done().length, 1);
+    const saves = v.odoo.length;
+    await v.submit(Object.fromEntries(Object.entries(NEW_ANSWERS).reverse()));
+    assert.strictEqual(v.done().length, 1);
+    assert.strictEqual(v.odoo.length, saves, 'no second Odoo note');
+    assert.strictEqual((await v.submit(ANSWERS)).ok, true, 'the old form still saves');
+    assert.deepStrictEqual([(await v.rec()).company.role, (await v.rec()).company.problem], ['Director', 'No-shows']);
+  });
+});
+
+test('Step 3, the new form (28 Dec): the form and WhatsApp together have every answer -> finished without the button', async () => {
+  await withInbox('wi21@example.com', '9822244421', async (v) => {
+    const { crm, first_call, ...some } = NEW_ANSWERS;
+    await v.partial(some);
+    await v.whatsapp({ email: 'wi21@example.com', answers: { crm } });
+    assert.ok(!(await v.rec()).company);
+    await v.whatsapp({ email: 'wi21@example.com', answers: { first_call } });
+    const c = (await v.rec()).company;
+    assert.deepStrictEqual([c.company, c.leads, c.more.crm, c.more.first_call], ['Skyline Homes', '450', 'LeadRat', 'Under 5 min']);
+    assert.strictEqual(v.done().length, 1);
   });
 });
 

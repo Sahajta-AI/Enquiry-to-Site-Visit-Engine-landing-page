@@ -375,6 +375,9 @@ test('5.2 no ad keys: Lead Channel empty, "Website: no ad click found", no remin
   assert.strictEqual(ol.stars('300–1,000'), '3');
   assert.strictEqual(ol.stars('Under 300'), '1');
   assert.strictEqual(ol.stars(''), '0');
+  // The new form's typed number (28 Dec): the same ranges
+  assert.deepStrictEqual(['0', '299', '300', '999', '1000', '2999', '3000', '9999999'].map(n => [ol.stars(n), ol.step3Fields({ leads: n }).x_mcp_paid_leads_a_month]), [
+    ['1', 'under_300'], ['1', 'under_300'], ['3', '3001_000'], ['3', '3001_000'], ['3', '1_0003_000'], ['3', '1_0003_000'], ['3', '3_000'], ['3', '3_000']]);
 });
 
 test('5.3 retries and Back: the same call twice or at once is one lead; Back with a new email updates it with one note; a new visit adds a note only', async () => {
@@ -1823,6 +1826,22 @@ test('Step 3 half filled: Odoo gets only the answers there are, nothing is empti
 });
 
 
+test('Step 3, the new form (28 Dec): the exact number and every new answer are in the note, the range gives the stars and the Studio field, and "What do you do?" is never the Job Position', async () => {
+  v2on();
+  const b = leadBody({ whatsapp_number: '9811100029', company: '' });
+  await sendLead(b);
+  const l = leads[0];
+  const person = { email: b.email, phone: b.whatsapp_number, name: b.name, test: true };
+  const more = { business: 'Builder or developer', lead_sources: 'Meta ads, 99acres, Hoardings', crm: 'Sheet or Excel', first_call: '1 hour to 1 day' };
+  assert.strictEqual(await ol.onCompany(person, { company: 'Skyline Homes', role: '', city: 'Pune', gstin: '', leads: '450', problem: '', more }, 'Maharashtra'), 'done');
+  assert.ok(notes.some(n => n.id === l.id && n.body === 'Company details (step 3)<br>Company or project: Skyline Homes<br>City: Pune<br>State (for the GST invoice): Maharashtra<br>Leads a month: 450' +
+    '<br>What they do: Builder or developer<br>Leads come from: Meta ads, 99acres, Hoardings<br>CRM: Sheet or Excel<br>First call or message to a new lead: 1 hour to 1 day'), JSON.stringify(notes));
+  assert.deepStrictEqual([l.priority, l.x_mcp_paid_leads_a_month, l.city], ['3', '3001_000', 'Pune']);
+  assert.ok(!l.function, 'no Job Position');
+  await ol.onCompany(person, { company: '', role: '', city: '', gstin: '', leads: '', problem: '', more: { crm: 'Zoho' } }, '', { unfinished: true, whatsapp: ['crm', 'first_call'] });
+  assert.ok(notes.some(n => n.body === 'Company details (step 3, not finished; answered on WhatsApp: CRM, First call or message to a new lead)<br>CRM: Zoho'));
+});
+
 test('Fee flow 11: the GST invoice is never made off production, with a test key, with ODOO_V2 off, or for a test payment', async () => {
   const inv = require(path.join(tmp, 'lib', 'odooinvoice.js'));
   const gst = require(path.join(tmp, 'lib', 'gststates.js'));
@@ -2499,7 +2518,7 @@ test('Fee flow 11 (6 Dec) small: the invoice reuses the lead\'s own contact (no 
   assert.deepStrictEqual(ol.step3Fields({ leads: '1,000–3,000', problem: 'Few site visits' }), { x_mcp_paid_leads_a_month: '1_0003_000', x_mcp_biggest_problem: 'few_site_visits' });
   assert.deepStrictEqual(ol.step3Fields({ leads: 'Under 300', problem: 'Slow replies' }), { x_mcp_paid_leads_a_month: 'under_300', x_mcp_biggest_problem: 'slow_replies' });
   assert.deepStrictEqual(ol.step3Fields({ leads: '3,000+', problem: 'No-shows' }), { x_mcp_paid_leads_a_month: '3_000', x_mcp_biggest_problem: 'no_shows' });
-  assert.deepStrictEqual(ol.step3Fields({ leads: '5', problem: 'other' }), {});
+  assert.deepStrictEqual(ol.step3Fields({ leads: 'about 5', problem: 'other' }), {});
   const person2 = { email: b.email, phone: b.whatsapp_number, name: b.name, test: true };
   assert.strictEqual(await ol.onCompany(person2, { company: 'Reuse Homes', role: 'Owner', city: 'Pune', gstin: '', leads: '3,000+', problem: 'No-shows' }, 'Maharashtra'), 'done');
   assert.deepStrictEqual([l.x_mcp_paid_leads_a_month, l.x_mcp_biggest_problem], ['3_000', 'no_shows']);
