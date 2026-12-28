@@ -5004,6 +5004,20 @@ test('Follow-ups: one sequence per person, the daily limit, and a broken part of
   });
 });
 
+test('Follow-ups plan: a corrected email counts before the first message only, as for the built-in emails', async () => {
+  await withPlan({ unpaid: trk([em('a', 15), em('b', 60)], { sendFrom: '00:00', sendTo: '00:00' }), unbooked: null }, async () => {
+    const b = step1({ email: 'plantypo@exmaple.com', whatsapp_number: '9833300049' });
+    const again = async (email) => { await payOrder(Object.assign({}, b, { email })); await lafter._idle(); };
+    await again(b.email);
+    await again('planfixed@example.com');
+    const [job] = await jobsOf('followup');
+    await atTime(new Date(job.notBefore * 1000 + 1000).toISOString(), async () => assert.strictEqual(await tasksLib.runJob(job), 'sent'));
+    await again('planlater@example.com');
+    assert.strictEqual((await store.get('unpaidseq:' + b.lead_event_id)).lead.email, 'planfixed@example.com');
+    assert.deepStrictEqual(['plantypo@exmaple.com', 'planfixed@example.com', 'planlater@example.com'].map(e => mailsTo(e).length), [0, 1, 0]);
+  });
+});
+
 test('Follow-ups through the site: step 1 starts it, paying ends it and starts the other, booking ends that; "already paid" is not sent on top of it', async () => {
   await withPlan({ unpaid: trk([em('a', 15), wa('w', 60)], { sendFrom: '00:00', sendTo: '00:00' }), unbooked: trk([em('p', 5, { anyHour: true }), wa('q', 60, { anyHour: true })]) }, async () => {
     const b = step1({ email: 'site1@example.com', whatsapp_number: '9833300041' });
