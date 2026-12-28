@@ -694,6 +694,19 @@ app.post('/api/whatsapp-answers', async (req, res) => {
   }
 });
 
+// STOP, or any reply, on WhatsApp: that person's follow-up emails and WhatsApp messages stop (signed like the route above)
+app.post('/api/follow-ups/stop', async (req, res) => {
+  const secret = process.env.SITE_SHARED_SECRET;
+  if (!secret) return res.status(503).json({ ok: false, error: 'SITE_SHARED_SECRET is not set' });
+  if (!lwebhook.verifySignature(req.rawBody || '', req.headers['x-sahajta-signature'], secret)) return res.status(401).json({ ok: false });
+  try {
+    res.json(await require('./lib/followups').stop(req.body || {}));
+  } catch (err) {
+    console.error('❌ [/api/follow-ups/stop]:', logsafe.safe(err.message));
+    res.status(503).json({ ok: false, code: 'try-again' });
+  }
+});
+
 // Shubhang moves a call (from the WhatsApp inbox, signed like the route above): the call is taken off his calendar and the
 // answer has the link to pick a new time with the same payment
 app.post('/api/bookings/release', async (req, res) => {
