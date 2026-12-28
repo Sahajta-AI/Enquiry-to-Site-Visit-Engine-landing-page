@@ -40,7 +40,7 @@
   </script>
   <link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/syne-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/css/main.css?v=2.18.7">
+  <link rel="stylesheet" href="/css/main.css?v=2.19.0">
 
   <!-- Links with a code (/?r= a nudge, /?p= "Pick your time", /?u= an unpaid follow-up, /?d= "Complete your details", /?pay_s= back from Razorpay's
        redirect): keep the code in session memory and take it out of the address BEFORE the Meta Pixel and Clarity load,
@@ -599,72 +599,8 @@
           <p class="start-again-row" id="start-again-row" hidden><button type="button" class="link-btn" id="btn-start-again">Not you? Start again</button></p>
         </div>
 
-        <!-- STEP 3: company details (after the booking; skipping keeps the booking) -->
-        <div class="wizard-step" id="wizard-step-3" data-progress-label="Step 3 of 3" data-progress="100%">
-          <p class="paid-banner"><span aria-hidden="true">✓</span><b class="slot-saved">Slot saved: <i id="slot-saved-when"></i></b></p>
-          <h3 class="wizard-question-title">Almost done</h3>
-          <p class="details-line">A few quick details, so I come to your call ready.</p>
-          <form id="company-form" novalidate>
-            <div class="form-row">
-              <div class="form-group">
-                <label class="form-label" for="field-company">Company or project <span class="nowrap">name <span class="req" aria-hidden="true">★</span></span></label>
-                <input type="text" id="field-company" class="form-input" placeholder="Sunrise Homes" aria-required="true" maxlength="100" autocomplete="organization" enterkeyhint="next">
-                <span class="error-msg" id="err-company">Please enter your company or project name.</span>
-              </div>
-              <div class="form-group">
-                <label class="form-label" for="field-role">Your <span class="nowrap">role <span class="req" aria-hidden="true">★</span></span></label>
-                <input type="text" id="field-role" class="form-input" placeholder="Founder, Sales Head" aria-required="true" maxlength="60" autocomplete="organization-title" enterkeyhint="next">
-                <span class="error-msg" id="err-role">Please enter your role.</span>
-              </div>
-            </div>
-            <div class="form-row">
-              <div>
-                <div class="form-group">
-                  <label class="form-label" for="field-city">Project <span class="nowrap">city <span class="req" aria-hidden="true">★</span></span></label>
-                  <input type="text" id="field-city" class="form-input" placeholder="Pune" aria-required="true" maxlength="60" autocomplete="address-level2" enterkeyhint="next">
-                  <span class="error-msg" id="err-city">Please enter your project’s city.</span>
-                </div>
-                <!-- Shown by app.js (with /js/gst-states.js); hidden while a whole GSTIN gives the state -->
-                <div class="form-group" id="group-state" hidden>
-                  <label class="form-label" for="field-state">Business <span class="nowrap">state <span class="req" aria-hidden="true">★</span></span></label>
-                  <select id="field-state" class="form-input" aria-required="true" aria-describedby="hint-state" autocomplete="address-level1"><option value="">Choose a state</option></select>
-                  <span class="field-hint" id="hint-state">Where your business is registered. It goes on your GST invoice.</span>
-                  <span class="error-msg" id="err-state">Please choose the state where your business is registered.</span>
-                </div>
-              </div>
-              <div class="form-group">
-                <label class="form-label" for="field-gstin">GSTIN <span class="label-optional">(optional)</span></label>
-                <input type="text" id="field-gstin" class="form-input" placeholder="29ABCDE1234F1Z5" maxlength="15" autocapitalize="characters" spellcheck="false" enterkeyhint="next">
-                <span class="field-hint">Add it to get a GST invoice in your company’s name.</span>
-                <span class="error-msg" id="err-gstin">Please check your GSTIN. It has 15 characters, like 29ABSCS8297F1ZB.</span>
-              </div>
-            </div>
-            <fieldset class="choice-group" id="group-leads">
-              <legend class="form-label">How many paid leads do you get a <span class="nowrap">month? <span class="req" aria-hidden="true">★</span></span></legend>
-              <div class="choice-row" id="choice-leads">
-                <button type="button" class="choice-chip" data-value="Under 300" aria-pressed="false">Under 300</button>
-                <button type="button" class="choice-chip" data-value="300–1,000" aria-pressed="false">300–1,000</button>
-                <button type="button" class="choice-chip" data-value="1,000–3,000" aria-pressed="false">1,000–3,000</button>
-                <button type="button" class="choice-chip" data-value="3,000+" aria-pressed="false">3,000+</button>
-              </div>
-              <span class="error-msg">Please pick one.</span>
-            </fieldset>
-            <fieldset class="choice-group" id="group-problem">
-              <legend class="form-label">What is your biggest problem right <span class="nowrap">now? <span class="req" aria-hidden="true">★</span></span></legend>
-              <div class="choice-row" id="choice-problem">
-                <button type="button" class="choice-chip" data-value="Slow replies" aria-pressed="false">Slow replies</button>
-                <button type="button" class="choice-chip" data-value="Few site visits" aria-pressed="false">Few site visits</button>
-                <button type="button" class="choice-chip" data-value="No-shows" aria-pressed="false">No-shows</button>
-                <button type="button" class="choice-chip" data-value="Leads lost at handover" aria-pressed="false">Leads lost at handover</button>
-              </div>
-              <span class="error-msg">Please pick one.</span>
-            </fieldset>
-            <p class="pay-error" id="company-error" role="alert" hidden></p>
-            <div class="wizard-footer">
-              <button type="submit" class="btn-primary" id="btn-company-submit">Finish booking</button>
-            </div>
-          </form>
-        </div>
+        <!-- STEP 3: company details (after the booking). app.js puts the form in: /js/details-form.js, the thank-you page's too -->
+        <div class="wizard-step" id="wizard-step-3" data-progress-label="Step 3 of 3" data-progress="100%"></div>
 
       </div>
     </div>
@@ -672,6 +608,7 @@
 
   <script src="/js/sv-core.js?v=1.0.4" defer></script>
   <script src="/js/gst-states.js?v=1.0.0" defer></script>
-  <script src="/js/app.js?v=2.25.0" defer></script>
+  <script src="/js/details-form.js?v=2.0.0" defer></script>
+  <script src="/js/app.js?v=2.26.0" defer></script>
 </body>
 </html>

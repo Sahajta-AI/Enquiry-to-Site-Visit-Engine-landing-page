@@ -17,12 +17,15 @@ The flow, end to end:
 2. **Payment** checked on the server (signature + Razorpay's own record: captured, its order's own amount, INR, our order), counted
    once whether the page, the redirect or the webhook reports it first.
 3. **Step 2**: pick a time (7 days) → the server books Cal.com with `paid = yes` in the booking's metadata.
-4. **Step 3** (required; GSTIN is the only optional field): company, role, project city, business state, leads band,
-   problem, GSTIN → Odoo lead details (and the two Studio fields) and the GST invoice. The state box (under the city) is
+4. **Step 3** (required; GSTIN is the only optional field; since 28 Dec one form for the pop-up and the thank-you page,
+   `public/js/details-form.js`, on two screens): company, what they do, city, business state, leads a month (a number),
+   GSTIN; then where leads come from, CRM, first call time → Odoo lead details and the GST invoice. The number is put in
+   Odoo's old ranges (stars, the Studio field); the number itself is in the note. A page still open with the form before
+   that (role, leads range, problem) still saves, by the old rules. The state box (under the city) is
    filled from a city we know (`public/js/gst-states.js`, the browser's copy of `lib/gststates.js`; a test checks they
    match) and can be changed; for a city we don't know (e.g. "Delhi NCR") it is empty and must be picked; it is hidden
    while a whole GSTIN gives the state. Place of supply: the GSTIN's state, else the chosen state, else (older records)
-   the city's, else the invoice is held for Shubhang. The project city is never written as the customer's address.
+   the city's, else the invoice is held for Shubhang. The city is never written as the customer's address.
 5. **/thank-you**: "Payment received", confirm on WhatsApp, the briefing video; moving the call is limited to 2 moves,
    counted on our server.
 
@@ -148,8 +151,9 @@ set, the store fails) alerts Shubhang per person. "Try again" on the visit's own
 (same email or number) has their unused payment used for that booking. A no-show (Odoo Lost reason "No-show") is matched
 by email or WhatsApp number.
 
-Step 2 shows only the next 7 days. Step 3 ("✓ Slot saved: {day, date, time}", "One last step to finish your booking")
-has one button, "Finish booking", and can't be closed (no ×, no tap outside, no Escape); a save that fails twice goes on
+Step 2 shows only the next 7 days. Step 3 has its own progress bar (it starts half full), "Next" and "Finish booking",
+then "You are all set, {name}" with the call's time for 1.6 seconds, only after the server saved it. What they typed is
+kept in the tab (`sv_form`) for a reload and for the thank-you page. It can't be closed (no ×, no tap outside, no Escape); a save that fails twice goes on
 to the thank-you page and alerts Shubhang with the typed answers. After a booking every way back (reload, Back, the
 buttons, a /?p= or /?d= link) lands on the thank-you page, where a box at the very top asks for step 3 and opens the form
 right there (public/js/details-form.js) until it is filled ("✓ Details received."); the emailed link is
@@ -161,7 +165,7 @@ the booking is cancelled or the call is over.
 
 Step 3 and the WhatsApp inbox (`lib/inbox.js`; a separate app, sahajta-whatsapp-inbox.vercel.app, that messages people
 before their call): step 3's answers go there, and what they answer on WhatsApp comes back, so nobody is asked twice.
-- **Half filled:** both forms save the answers so far to `/api/company-partial` (after a tap, after leaving a box, when
+- **Half filled:** the form saves the answers so far to `/api/company-partial` (after a tap, after leaving a box, when
   the page closes). They are kept in `answers.form` on the pay record, apart from `company` (= step 3 is finished).
 - **Out:** each save, full or half filled, goes to the inbox's `/api/bookings/answers` after the reply, signed
   (`x-sahajta-signature`: hex HMAC-SHA256 of the body with `SITE_SHARED_SECRET`). Never the GSTIN or a payment detail.
@@ -170,10 +174,11 @@ before their call): step 3's answers go there, and what they answer on WhatsApp 
 - **In:** `POST /api/whatsapp-answers`, signed the same way (wrong: 401; `SITE_SHARED_SECRET` not set: 503). The booking
   is found by `booking_uid` (also after a move), then the email, then the number; none: 200 with `matched: false`. Kept
   in `answers.whatsapp`. The form's answer always wins.
-- **Step 3 is finished** by "Finish booking"; or when the form and WhatsApp together have all five required answers; or
+- **Step 3 is finished** by "Finish booking"; or when the form and WhatsApp together have every required answer (`NEW_FORM`, or
+  `OLD_FORM` for the form before 28 Dec, in `lib/payments.js`); or
   when the inbox sends `complete: true`. Without the button it does the same as with it, once (emails stop, Odoo, the
   GST invoice, `CompanyFormDone` with the buyer's own IP and browser), and the Odoo note says what came from WhatsApp.
-  All five on the form but never pressed: finished 30 minutes later. Only some: Odoo gets those 30 minutes later, in one
+  All on the form but never pressed: finished 30 minutes later. Only some: Odoo gets those 30 minutes later, in one
   note ("not finished"), and the details emails go on.
 - **A new form question** needs no server change: any extra field the form sends (up to 20, 300 characters each) is
   saved, sent to the inbox and written in the Odoo note.

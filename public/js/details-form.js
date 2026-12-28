@@ -1,13 +1,25 @@
 /**
- * Step 3 ("Complete your details") on the thank-you page (Fee flow 05, Shubhang 5 Dec): the same questions and checks
- * as the pop-up's step 3 (lib/payments.js validateCompany is the server's copy). The form opens in the page itself.
- * window.SVDetails.mount(container, { code, onSaved(data), onGiveUp() })
+ * Step 3, the form after paying and picking a time (new since 28 Dec): one form for the pop-up (app.js) and the
+ * thank-you page (thank-you.js). Two screens, "Your company" and "Your leads", then "You are all set".
+ * lib/payments.js validateCompany is the server's copy of the checks.
+ * window.SVDetails.mount(container, {
+ *   booking(): which booking it is for, as the server wants it, like { details_code }
+ *   name, when: their first name and the call's time, for the last screen ('' = left out)
+ *   onSaved(data): at once when the server has saved it; onDone(): after the last screen was shown for a moment
+ *   onGiveUp(answers): the second failed save, instead of the message here (optional)
+ * })
  */
 (function () {
   'use strict';
 
-  var LEADS = ['Under 300', '300–1,000', '1,000–3,000', '3,000+'];
-  var PROBLEMS = ['Slow replies', 'Few site visits', 'No-shows', 'Leads lost at handover'];
+  var SOURCES = ['Meta ads', 'Google ads', '99acres', 'MagicBricks', 'Housing', 'Website', 'Referrals', 'Other'];
+  var CRMS = ['LeadRat', 'LeadSquared', 'Sell.do', 'Zoho', 'HubSpot', 'Salesforce', 'Odoo', 'Kylas', 'Freshsales', 'Sheet or Excel', 'No CRM', 'Other'];
+  var LOGOS = {
+    'LeadRat': 'leadrat.webp', 'LeadSquared': 'leadsquared.svg', 'Sell.do': 'selldo.webp', 'Zoho': 'zoho.webp', 'HubSpot': 'hubspot.svg',
+    'Salesforce': 'salesforce.svg', 'Odoo': 'odoo.svg', 'Kylas': 'kylas.webp', 'Freshsales': 'freshsales.webp', 'Sheet or Excel': 'sheets.png'
+  };
+  var FINISH_MS = 1600; // how long "You are all set" stays
+  var DRAFT = 'sv_form'; // what they typed, for a reload in this tab
   var GSTIN_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
   function gstinOk(v) {
@@ -18,101 +30,240 @@
     return GSTIN_CHARS[(36 - (sum % 36)) % 36] === v[14];
   }
 
-  function chips(name, values) {
-    return values.map(function (v) {
-      return '<button type="button" class="choice-chip" data-group="' + name + '" data-value="' + v + '" aria-pressed="false">' + v + '</button>';
-    }).join('');
+  var TICK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+  // The star stays on the same line as the last word
+  function label(text) {
+    var cut = text.lastIndexOf(' ') + 1;
+    return text.slice(0, cut) + '<span class="nowrap">' + text.slice(cut) + ' <span class="req" aria-hidden="true">★</span></span>';
+  }
+  function box(id, text, attrs, error, cls) {
+    return '<div class="form-group ' + (cls || '') + '"' + (cls ? ' hidden' : '') + '><label class="form-label" for="td-' + id + '">' + label(text) + '</label>' +
+      '<input type="text" id="td-' + id + '" class="form-input" aria-required="true" ' + attrs + '>' +
+      '<span class="error-msg" id="td-' + id + '-err">' + error + '</span></div>';
+  }
+  function group(name, text, values, error, tiles) {
+    return '<fieldset class="choice-group" data-for="' + name + '"><legend class="form-label">' + label(text) + '</legend>' +
+      '<div class="' + (tiles ? 'sf-tiles' : 'choice-row') + '">' + values.map(function (v) {
+        return '<button type="button" class="choice-chip" data-group="' + name + '" data-value="' + v + '" aria-pressed="false">' +
+          (LOGOS[v] && tiles ? '<img src="/images/crm/' + LOGOS[v] + '" alt="" width="36" height="24" decoding="async">' : '') + '<span>' + v + '</span></button>';
+      }).join('') + '</div><span class="error-msg" id="td-' + name + '-err">' + error + '</span></fieldset>';
   }
 
   var FORM =
-    '<form class="td-form" novalidate>' +
-      '<div class="form-row">' +
-        '<div class="form-group"><label class="form-label" for="td-company">Company or project <span class="nowrap">name <span class="req" aria-hidden="true">★</span></span></label>' +
-          '<input type="text" id="td-company" class="form-input" placeholder="Sunrise Homes" aria-required="true" maxlength="100" autocomplete="organization" enterkeyhint="next">' +
-          '<span class="error-msg">Please enter your company or project name.</span></div>' +
-        '<div class="form-group"><label class="form-label" for="td-role">Your <span class="nowrap">role <span class="req" aria-hidden="true">★</span></span></label>' +
-          '<input type="text" id="td-role" class="form-input" placeholder="Founder, Sales Head" aria-required="true" maxlength="60" autocomplete="organization-title" enterkeyhint="next">' +
-          '<span class="error-msg">Please enter your role.</span></div>' +
+    '<div class="sf">' +
+      '<div class="sf-top"><div class="sf-bar" aria-hidden="true"><div class="sf-fill"></div></div></div>' +
+      '<ol class="sf-steps">' + ['Paid', 'Booked', 'Company', 'Leads'].map(function (t, i) {
+        return '<li><span class="sf-dot" aria-hidden="true"><b>' + (i + 1) + '</b>' + TICK + '</span>' + t + '<span class="sf-sr"></span></li>';
+      }).join('') + '</ol>' +
+      '<p class="sf-line" role="status" aria-live="polite"><span></span></p>' +
+      '<form class="td-form" novalidate>' +
+        '<div class="sf-screen" data-screen="1">' +
+          '<h3 class="wizard-question-title" tabindex="-1">Your company</h3>' +
+          box('company', 'Company name', 'placeholder="Sunrise Homes" maxlength="100" autocomplete="organization" enterkeyhint="next"', 'Please enter your company name.') +
+          group('business', 'What do you do?', ['Builder or developer', 'Broker', 'Other'], 'Please pick one.') +
+          box('business-other', 'Type what you do', 'maxlength="60" enterkeyhint="next"', 'Please type what you do.', 'sf-other') +
+          box('city', 'City', 'placeholder="Pune" maxlength="60" autocomplete="address-level2" enterkeyhint="next"', 'Please enter your city.') +
+          '<div class="form-group td-state-group" hidden><label class="form-label" for="td-state">' + label('Business state') + '</label>' +
+            '<select id="td-state" class="form-input" aria-required="true" aria-describedby="td-state-hint" autocomplete="address-level1"><option value="">Choose a state</option></select>' +
+            '<span class="field-hint" id="td-state-hint">Where your business is registered. It goes on your GST invoice.</span>' +
+            '<span class="error-msg" id="td-state-err">Please choose the state where your business is registered.</span></div>' +
+          box('leads', 'How many leads do you get in a month?', 'placeholder="500" inputmode="numeric" pattern="[0-9]*" autocomplete="off" enterkeyhint="done"', 'Please enter a number. If you get none, type 0.') +
+          '<button type="button" class="link-btn sf-add-gstin"><span>+ Add GSTIN for a GST invoice</span> <span class="label-optional">(optional)</span></button>' +
+          '<div class="form-group sf-gstin" hidden><label class="form-label" for="td-gstin">GSTIN <span class="label-optional">(optional)</span></label>' +
+            '<input type="text" id="td-gstin" class="form-input" placeholder="29ABCDE1234F1Z5" maxlength="15" autocapitalize="characters" autocomplete="off" spellcheck="false" enterkeyhint="done" aria-describedby="td-gstin-hint">' +
+            '<span class="field-hint" id="td-gstin-hint">Add it to get a GST invoice in your company’s name.</span>' +
+            '<span class="error-msg" id="td-gstin-err">Please check your GSTIN. It has 15 characters, like 29ABSCS8297F1ZB.</span></div>' +
+          '<div class="wizard-footer td-footer"><button type="submit" class="btn-primary td-next">Next</button></div>' +
+        '</div>' +
+        '<div class="sf-screen" data-screen="2" hidden>' +
+          '<h3 class="wizard-question-title" tabindex="-1">Your leads</h3>' +
+          group('lead_sources', 'Where do your leads come from? Tick all', SOURCES, 'Please tick at least one.') +
+          box('lead_sources-other', 'Type where else they come from', 'maxlength="60" enterkeyhint="next"', 'Please type where they come from.', 'sf-other') +
+          group('crm', 'Which CRM do you use?', CRMS, 'Please pick one.', true) +
+          box('crm-other', 'Type the name of your CRM', 'maxlength="60" enterkeyhint="next"', 'Please type the name of your CRM.', 'sf-other') +
+          group('first_call', 'When you get a new lead, how long does your team take to call or message them?', ['Under 5 min', '5 min to 1 hour', '1 hour to 1 day', 'Over 1 day'], 'Please pick one.') +
+          '<p class="pay-error td-error" role="alert" hidden></p>' +
+          '<div class="wizard-footer td-footer"><button type="button" class="btn-back td-back">Back</button><button type="submit" class="btn-primary td-submit">Finish booking</button></div>' +
+        '</div>' +
+      '</form>' +
+      '<div class="sf-finish" hidden>' +
+        '<div class="sf-win" aria-hidden="true"><i></i><i></i><span>' + TICK + '</span>' +
+          Array.apply(null, Array(12)).map(function (_, i) {
+            var a = i * Math.PI / 6, far = i % 2 ? 92 : 118;
+            return '<em style="--x:' + Math.round(Math.cos(a) * far) + 'px;--y:' + Math.round(Math.sin(a) * far) + 'px"></em>';
+          }).join('') + '</div>' +
+        '<h3 class="sf-win-title" tabindex="-1" data-clarity-mask="true"></h3><p class="sf-win-when" data-clarity-mask="true"></p>' +
       '</div>' +
-      '<div class="form-row"><div>' +
-        '<div class="form-group"><label class="form-label" for="td-city">Project <span class="nowrap">city <span class="req" aria-hidden="true">★</span></span></label>' +
-          '<input type="text" id="td-city" class="form-input" placeholder="Pune" aria-required="true" maxlength="60" autocomplete="address-level2" enterkeyhint="next">' +
-          '<span class="error-msg">Please enter your project’s city.</span></div>' +
-        '<div class="form-group td-state-group" hidden><label class="form-label" for="td-state">Business <span class="nowrap">state <span class="req" aria-hidden="true">★</span></span></label>' +
-          '<select id="td-state" class="form-input" aria-required="true" aria-describedby="td-state-hint" autocomplete="address-level1"><option value="">Choose a state</option></select>' +
-          '<span class="field-hint" id="td-state-hint">Where your business is registered. It goes on your GST invoice.</span>' +
-          '<span class="error-msg">Please choose the state where your business is registered.</span></div>' +
-      '</div>' +
-        '<div class="form-group"><label class="form-label" for="td-gstin">GSTIN <span class="label-optional">(optional)</span></label>' +
-          '<input type="text" id="td-gstin" class="form-input" placeholder="29ABCDE1234F1Z5" maxlength="15" autocapitalize="characters" spellcheck="false" enterkeyhint="next">' +
-          '<span class="field-hint">Add it to get a GST invoice in your company’s name.</span>' +
-          '<span class="error-msg">Please check your GSTIN. It has 15 characters, like 29ABSCS8297F1ZB.</span></div>' +
-      '</div>' +
-      '<fieldset class="choice-group" data-for="leads"><legend class="form-label">How many paid leads do you get a <span class="nowrap">month? <span class="req" aria-hidden="true">★</span></span></legend>' +
-        '<div class="choice-row">' + chips('leads', LEADS) + '</div><span class="error-msg">Please pick one.</span></fieldset>' +
-      '<fieldset class="choice-group" data-for="problem"><legend class="form-label">What is your biggest problem right <span class="nowrap">now? <span class="req" aria-hidden="true">★</span></span></legend>' +
-        '<div class="choice-row">' + chips('problem', PROBLEMS) + '</div><span class="error-msg">Please pick one.</span></fieldset>' +
-      '<p class="pay-error td-error" role="alert" hidden></p>' +
-      '<div class="wizard-footer td-footer"><button type="submit" class="btn-primary td-submit">Finish booking</button></div>' +
-    '</form>';
+    '</div>';
 
   function mount(container, opts) {
     container.innerHTML = FORM;
-    var form = container.querySelector('form');
-    var q = function (id) { return container.querySelector('#' + id); };
-    var company = q('td-company'), role = q('td-role'), city = q('td-city'), gstin = q('td-gstin');
-    // The State box (Shubhang, 21 Dec), as in the pop-up (app.js): filled from a city we know, a hand pick is kept,
-    // hidden while a whole GSTIN gives the state. No /js/gst-states.js: no box (the server uses the city as before).
+    var root = container.querySelector('.sf');
+    var form = root.querySelector('form');
+    var all = function (sel, el) { return Array.prototype.slice.call((el || root).querySelectorAll(sel)); };
+    var q = function (id) { return root.querySelector('#td-' + id); };
+    var company = q('company'), city = q('city'), leads = q('leads'), gstin = q('gstin');
+    var addGstin = root.querySelector('.sf-add-gstin'), gstinGroup = root.querySelector('.sf-gstin');
+    var screens = all('.sf-screen');
+    // The State box (Shubhang, 21 Dec): filled from a city we know, a hand pick is kept, hidden while a whole GSTIN gives
+    // the state. No /js/gst-states.js: no box (the server uses the city as before).
     var G = window.SVGst;
-    var stateGroup = container.querySelector('.td-state-group');
-    var state = G ? q('td-state') : null;
+    var stateGroup = root.querySelector('.td-state-group');
+    var state = G ? q('state') : null;
     var statePicked = '';
-    var errorBox = container.querySelector('.td-error');
-    var btn = container.querySelector('.td-submit');
-    var choice = { leads: '', problem: '' };
+    var errorBox = root.querySelector('.td-error');
+    var btn = root.querySelector('.td-submit');
+    var line = root.querySelector('.sf-line span');
+    var fill = root.querySelector('.sf-fill');
+    var picked = { business: [], lead_sources: [], crm: [], first_call: [] };
+    var screen = 1;
     var failures = 0;
     var saving = false;
+    var calm = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 
-    Array.prototype.forEach.call(container.querySelectorAll('.choice-chip'), function (chip) {
-      chip.addEventListener('click', function () {
-        var g = chip.getAttribute('data-group');
-        choice[g] = chip.getAttribute('data-value');
-        Array.prototype.forEach.call(container.querySelectorAll('.choice-chip[data-group="' + g + '"]'), function (c) {
-          c.setAttribute('aria-pressed', c === chip ? 'true' : 'false');
-        });
-        chip.closest('.choice-group').classList.remove('has-error');
+    // What they chose, with the words typed under Other in its place ('' while that box is empty)
+    function chosen(g) {
+      return picked[g].map(function (v) { return v === 'Other' ? q(g + '-other').value.trim() : v; }).filter(Boolean).join(', ');
+    }
+    function answers() {
+      return {
+        company: company.value.trim(), business: chosen('business'), city: city.value.trim(), state: state && !stateGroup.hidden ? state.value : '',
+        gstin: gstin.value.trim(), leads: leads.value, lead_sources: chosen('lead_sources'), crm: chosen('crm'), first_call: chosen('first_call')
+      };
+    }
+
+    // Every check of a screen, top to bottom: [the block that turns red, what gets the focus, is it fine]
+    function checks(n) {
+      var out = [];
+      var text = function (el, ok) { var b = el.closest('.form-group'); if (!b.hidden) out.push([b, el, ok]); };
+      var taps = function (g) {
+        var b = root.querySelector('[data-for="' + g + '"]');
+        out.push([b, b.querySelector('.choice-chip'), picked[g].length > 0]);
+        var other = q(g + '-other');
+        if (other) text(other, !!other.value.trim());
+      };
+      if (n === 1) {
+        text(company, !!company.value.trim());
+        taps('business');
+        text(city, !!city.value.trim());
+        if (state) text(state, !!state.value);
+        text(leads, !!leads.value);
+        text(gstin, gstinOk(gstin.value.trim()));
+      } else {
+        ['lead_sources', 'crm', 'first_call'].forEach(taps);
+      }
+      return out;
+    }
+    function mark(c) {
+      c[0].classList.toggle('has-error', !c[2]);
+      if (c[1].classList.contains('form-input')) c[1].setAttribute('aria-invalid', String(!c[2]));
+      // A screen reader reads the error with the box that has the focus, and only while it shows
+      c[1].setAttribute('aria-describedby', all(c[2] ? '.field-hint' : '.field-hint, .error-msg', c[0]).map(function (el) { return el.id; }).join(' '));
+    }
+    // Everything on the screen is fine; else the errors show and the first one is brought to them
+    function screenOk(n) {
+      var list = checks(n);
+      list.forEach(mark);
+      var bad = list.filter(function (c) { return !c[2]; })[0];
+      if (!bad) return true;
+      bad[1].focus({ preventScroll: true });
+      bad[0].scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' });
+      return false;
+    }
+
+    // Starts an animation again (off, a layout read, on)
+    function replay(el, cls) { el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); }
+    function say(text) { if (line.textContent !== text) { line.textContent = text; replay(line, 'is-new'); } }
+    function steps(done) {
+      all('.sf-steps li').forEach(function (li, i) {
+        li.classList.toggle('is-done', i < done);
+        li.classList.toggle('is-now', i === done);
+        if (i === done) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
+        li.querySelector('.sf-sr').textContent = i < done ? ' (done)' : '';
       });
-    });
-    gstin.addEventListener('input', function () {
-      gstin.value = gstin.value.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 15);
-      if (gstin.closest('.form-group').classList.contains('has-error')) gstin.closest('.form-group').classList.toggle('has-error', !gstinOk(gstin.value));
-    });
-    [company, role, city].forEach(function (el) {
-      el.addEventListener('input', function () {
-        if (el.closest('.form-group').classList.contains('has-error')) el.closest('.form-group').classList.toggle('has-error', !el.value.trim());
-      });
-    });
+    }
+    var shown = 0;
+    function bar(percent) {
+      if (percent > shown) replay(fill, 'is-moving');
+      shown = percent;
+      fill.style.transform = 'translateX(' + (percent - 100) + '%)';
+    }
+    // After every answer: the bar, the line under it, and errors that are now put right
+    function progress() {
+      var a = answers();
+      var one = [a.company, a.business, a.city && (!state || stateGroup.hidden || a.state), a.leads].filter(Boolean).length;
+      var two = [a.lead_sources, a.crm, a.first_call].filter(Boolean).length;
+      bar(50 + (one + two) * 6.5); // the last bit is for "Finish booking"
+      say(screen === 1
+        ? ['Your time is booked. You are halfway there', '1 of 4 done. 3 to go', '2 of 4 done. 2 to go', '3 of 4 done. Just 1 more', 'All 4 done. Tap Next'][one]
+        : ['Company done. Just 3 quick questions left', '1 of 3 done. 2 more taps', '2 of 3 done. Just 1 more tap', 'All 3 done. Tap Finish booking'][two]);
+      checks(screen).forEach(function (c) { if (c[2] && c[0].classList.contains('has-error')) mark(c); });
+    }
+
+    function showPicked(g) {
+      all('.choice-chip[data-group="' + g + '"]').forEach(function (c) { c.setAttribute('aria-pressed', String(picked[g].indexOf(c.getAttribute('data-value')) >= 0)); });
+      var other = q(g + '-other');
+      if (other) other.closest('.form-group').hidden = picked[g].indexOf('Other') < 0;
+    }
+    function tap(chip) {
+      var g = chip.getAttribute('data-group'), v = chip.getAttribute('data-value');
+      var on = picked[g].indexOf(v) < 0;
+      if (g === 'lead_sources') {
+        // Kept in the order of the list, so the same ticks are always the same answer
+        picked[g] = SOURCES.filter(function (s) { return s === v ? on : picked[g].indexOf(s) >= 0; });
+      } else picked[g] = on ? [v] : [];
+      showPicked(g);
+      if (on && v === 'Other') q(g + '-other').focus();
+    }
+
+    function openGstin(focus) {
+      addGstin.hidden = true;
+      gstinGroup.hidden = false;
+      if (focus) gstin.focus();
+    }
     function syncState() {
+      if (!state) return;
       var g = gstin.value.trim();
       var v = G.stateBox(city.value, gstinOk(g) ? g : '', statePicked);
       stateGroup.hidden = !v.show;
       state.value = v.value;
-      if (stateGroup.classList.contains('has-error')) stateGroup.classList.toggle('has-error', v.show && !v.value);
-    }
-    if (state) {
-      G.STATES.forEach(function (n) { state.add(new Option(n, n)); });
-      state.addEventListener('change', function () { statePicked = state.value; syncState(); });
-      city.addEventListener('input', syncState);
-      gstin.addEventListener('input', syncState);
-      syncState();
     }
 
-    function answers() {
-      return { company: company.value.trim(), role: role.value.trim(), city: city.value.trim(), state: state && !stateGroup.hidden ? state.value : '', gstin: gstin.value.trim(), leads: choice.leads, problem: choice.problem };
+    // back: slides in from the left
+    function goTo(n, back) {
+      screen = n;
+      screens.forEach(function (s, i) { s.hidden = i !== n - 1; s.classList.toggle('is-back', !!back); });
+      steps(n + 1);
+      progress();
+      root.scrollIntoView({ block: 'start' });
+      screens[n - 1].querySelector('h3').focus({ preventScroll: true });
     }
 
-    // Half filled: the same quiet save as the pop-up's (app.js savePartial)
+    // What they typed stays for a reload in this tab, and from the pop-up to the thank-you page after a failed save
+    var bookingId = JSON.stringify(opts.booking());
     var partialSaved = {};
+    function keepDraft() {
+      if (saving) return;
+      var typed = {};
+      all('input').forEach(function (el) { typed[el.id] = el.value; });
+      try { sessionStorage.setItem(DRAFT, JSON.stringify({ id: bookingId, screen: screen, typed: typed, picked: picked, state: statePicked, sent: partialSaved })); } catch (e) {}
+    }
+    function readDraft() {
+      try {
+        var d = JSON.parse(sessionStorage.getItem(DRAFT) || 'null');
+        if (!d || d.id !== bookingId) return;
+        all('input').forEach(function (el) { el.value = d.typed[el.id] || ''; });
+        Object.keys(picked).forEach(function (g) { picked[g] = d.picked[g] || []; showPicked(g); });
+        statePicked = d.state || '';
+        partialSaved = d.sent || {};
+        if (gstin.value) openGstin();
+        if (d.screen === 2) screen = 2;
+      } catch (e) {}
+    }
+
+    // Half filled: the answers so far are saved quietly (after a tap, after leaving a box, when the page closes), so
+    // someone who never presses "Finish booking" isn't asked the same on WhatsApp. An emptied box is sent once, as empty.
     function savePartial() {
       if (saving) return;
       var a = answers();
@@ -120,73 +271,127 @@
       var keys = Object.keys(a).filter(function (k) { return a[k] || partialSaved[k]; });
       if (!keys.some(function (k) { return a[k] !== partialSaved[k]; })) return;
       partialSaved = a;
-      var body = { details_code: opts.code };
+      keepDraft();
+      var body = Object.assign({}, opts.booking());
       keys.forEach(function (k) { body[k] = a[k]; });
       body = JSON.stringify(body);
       try { if (navigator.sendBeacon && navigator.sendBeacon('/api/company-partial', new Blob([body], { type: 'application/json' }))) return; } catch (e) {}
       fetch('/api/company-partial', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body, keepalive: true }).catch(function () {});
     }
-    form.addEventListener('click', savePartial);
-    form.addEventListener('focusout', savePartial);
-    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') savePartial(); });
-    window.addEventListener('pagehide', savePartial);
 
-    form.addEventListener('submit', function (e) {
-      e.preventDefault();
-      if (saving) return;
-      var a = answers();
-      var checks = [[company, !!a.company], [role, !!a.role], [city, !!a.city], [gstin, gstinOk(a.gstin)]];
-      if (state) checks.splice(3, 0, [state, stateGroup.hidden || !!a.state]);
-      checks.forEach(function (c) { c[0].closest('.form-group').classList.toggle('has-error', !c[1]); });
-      var leadsGroup = container.querySelector('[data-for="leads"]'), problemGroup = container.querySelector('[data-for="problem"]');
-      leadsGroup.classList.toggle('has-error', !a.leads);
-      problemGroup.classList.toggle('has-error', !a.problem);
-      var bad = checks.filter(function (c) { return !c[1]; })[0];
-      if (bad) { bad[0].focus(); return; }
-      if (!a.leads || !a.problem) { (a.leads ? problemGroup : leadsGroup).scrollIntoView({ block: 'nearest' }); return; }
+    // POST and read the JSON reply, null on no reply. Fee flow 05 (Shubhang, 6 Dec, point 8): at most 10 seconds, so
+    // "Saving…" can never hang
+    function post(url, body) {
+      var ctrl = window.AbortController ? new AbortController() : null;
+      var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 10000) : 0;
+      return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ctrl ? ctrl.signal : undefined })
+        .then(function (r) { return r.json().catch(function () { return null; }); })
+        .catch(function () { return null; })
+        .then(function (d) { clearTimeout(timer); return d; });
+    }
+
+    function save() {
       saving = true;
       btn.disabled = true;
       btn.textContent = 'Saving…';
       errorBox.hidden = true;
-      var body = Object.assign({ details_code: opts.code }, a);
-      // Fee flow 05 (Shubhang, 6 Dec, point 8): at most 10 seconds, so "Saving…" can never hang
-      var ctrl = window.AbortController ? new AbortController() : null;
-      var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 10000) : 0;
-      fetch('/api/company-details', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ctrl ? ctrl.signal : undefined })
-        .then(function (r) { return r.json().catch(function () { return null; }); })
-        .catch(function () { return null; })
-        .then(function (data) {
-          clearTimeout(timer);
-          if (data && data.ok) { opts.onSaved(data); return; } // saving stays on: nothing more to save from here
-          saving = false;
-          failures++;
-          btn.disabled = false;
-          btn.textContent = 'Finish booking';
-          errorBox.hidden = false;
-          if (failures >= 2) {
-            // Never trap them (5 Dec): Shubhang gets the answers. Point 8 (6 Dec): the form and the answers stay, with a message.
-            // Fee flow 17 (6 Dec): "sent to our team" only when that send really worked
-            var noted = 'We still couldn’t save this. We’ve sent your answers to our team, so nothing is lost. You can try again.';
-            var notNoted = 'We still couldn’t save this. Please try again in a minute, or WhatsApp us your answers.';
-            errorBox.textContent = 'We still couldn’t save this. One moment…';
-            var c2 = window.AbortController ? new AbortController() : null;
-            var t2 = c2 ? setTimeout(function () { c2.abort(); }, 10000) : 0;
-            fetch('/api/step3-failed', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ details_code: opts.code, answers: a }), signal: c2 ? c2.signal : undefined })
-              .then(function (r) { return r.json().catch(function () { return null; }); })
-              .catch(function () { return null; })
-              .then(function (d) {
-                clearTimeout(t2);
-                var ok = !!(d && d.ok && ['alerted', 'recent', 'done'].indexOf(d.result) >= 0);
-                errorBox.textContent = ok ? noted : notNoted;
-              });
-            if (opts.onGiveUp) opts.onGiveUp();
-            return;
-          }
-          errorBox.textContent = 'We couldn’t save this. Please try again.';
-        });
+      var a = answers();
+      post('/api/company-details', Object.assign({}, a, opts.booking())).then(function (data) {
+        if (data && data.ok) { // saving stays on: nothing more to save from here
+          setTimeout(opts.onDone, FINISH_MS);
+          try { sessionStorage.removeItem(DRAFT); } catch (e) {}
+          opts.onSaved(data);
+          finish();
+          return;
+        }
+        failures++;
+        if (failures >= 2 && opts.onGiveUp) { opts.onGiveUp(a); return; } // they leave this page: saving stays on
+        saving = false;
+        btn.disabled = false;
+        btn.textContent = 'Finish booking';
+        errorBox.hidden = false;
+        errorBox.textContent = 'We couldn’t save this. Please try again.';
+        if (failures >= 2) {
+          // Never trap them (5 Dec): Shubhang gets the answers. Point 8 (6 Dec): the form and the answers stay, with a message.
+          // Fee flow 17 (6 Dec): "sent to our team" only when that send really worked
+          errorBox.textContent = 'We still couldn’t save this. One moment…';
+          post('/api/step3-failed', Object.assign({ answers: a }, opts.booking())).then(function (d) {
+            var ok = !!(d && d.ok && ['alerted', 'recent', 'done'].indexOf(d.result) >= 0);
+            errorBox.textContent = ok
+              ? 'We still couldn’t save this. We’ve sent your answers to our team, so nothing is lost. You can try again.'
+              : 'We still couldn’t save this. Please try again in a minute, or WhatsApp us your answers.';
+          });
+        }
+        btn.scrollIntoView({ block: 'nearest' }); // the message is right above it: both are in sight
+      });
+    }
+
+    function finish() {
+      var title = root.querySelector('.sf-win-title');
+      title.textContent = 'You are all set' + (opts.name ? ', ' + opts.name : '');
+      root.querySelector('.sf-win-when').textContent = opts.when || '';
+      form.hidden = true;
+      root.querySelector('.sf-finish').hidden = false;
+      steps(4);
+      bar(100);
+      say('All 4 steps done');
+      root.scrollIntoView({ block: 'start' });
+      title.focus({ preventScroll: true });
+    }
+
+    if (state) G.STATES.forEach(function (n) { state.add(new Option(n, n)); });
+    readDraft();
+    syncState();
+
+    // Each change: first the answer, then the bar and the line, then the quiet save
+    function typed(e) {
+      var el = e.target;
+      var clean = el === leads ? el.value.replace(/\D/g, '').slice(0, 7) : el === gstin ? el.value.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 15) : el.value;
+      if (clean !== el.value) el.value = clean;
+      if (el === state) statePicked = el.value;
+      if (el === city || el === gstin || el === state) syncState();
+      progress();
+      keepDraft();
+    }
+    form.addEventListener('input', typed);
+    form.addEventListener('change', typed); // the State list in older browsers
+    form.addEventListener('click', function (e) {
+      var chip = e.target.closest('.choice-chip');
+      if (chip) tap(chip);
+      else if (e.target.closest('.sf-add-gstin')) openGstin(true);
+      else if (e.target.closest('.td-back') && !saving) goTo(1, true);
+      else return;
+      progress();
+      keepDraft();
+    });
+    form.addEventListener('click', savePartial);
+    form.addEventListener('focusout', savePartial);
+    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') savePartial(); });
+    window.addEventListener('pagehide', savePartial);
+    // A logo that did not load leaves only its name
+    form.addEventListener('error', function (e) { if (e.target.tagName === 'IMG') e.target.remove(); }, true);
+
+    // "Next" on the phone's keyboard goes to the next question, never to a page full of errors
+    form.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter' || e.isComposing || !e.target.matches('input') || e.target === leads || e.target === gstin) return;
+      e.preventDefault();
+      var list = checks(screen).map(function (c) { return c[1]; });
+      var next = list[list.indexOf(e.target) + 1];
+      if (next) next.focus();
+    });
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      if (saving || !screenOk(screen)) return;
+      if (screen === 1) { goTo(2); keepDraft(); return; }
+      // A draft can open on screen 2: screen 1 is checked again, never sent with something missing
+      if (!checks(1).every(function (c) { return c[2]; })) { goTo(1, true); screenOk(1); return; }
+      save();
     });
 
-    if (window.matchMedia && window.matchMedia('(hover: hover)').matches) company.focus({ preventScroll: true });
+    screens.forEach(function (s, i) { s.hidden = i !== screen - 1; });
+    steps(screen + 1);
+    setTimeout(progress, 60); // from the start of the bar to half full, as a move they can see
+    (window.matchMedia && window.matchMedia('(hover: hover)').matches && screen === 1 ? company : screens[screen - 1].querySelector('h3')).focus({ preventScroll: true });
   }
 
   window.SVDetails = { mount: mount, gstinOk: gstinOk };

@@ -728,6 +728,10 @@ body.ty {
   min-height: 48px; padding: 0 22px; border: 0; border-radius: 10px;
   background: var(--ty-green, #0B422A); color: #fff; font: inherit; font-weight: 700; font-size: 1rem; cursor: pointer;
 }
-.ty-final-form { margin-top: 6px; text-align: left; }
-.ty-final-form .td-footer { justify-content: center; }
+.ty-final-form { text-align: left; }
+.ty-final-form .sf { --sf-bg: #FFF8E1; }
+@media (max-width: 400px) { /* the box is narrower than the pop-up */
+  .ty-final-form .sf-line { font-size: 0.84rem; letter-spacing: -0.01em; }
+  .ty-final-form .sf-tiles .choice-chip { font-size: 0.75rem; }
+}
 .ty-final-done { margin: 0; font-size: 1.05rem; font-weight: 700; color: var(--ty-green, #0B422A); }

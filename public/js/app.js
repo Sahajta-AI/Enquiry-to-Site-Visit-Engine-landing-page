@@ -240,7 +240,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (step === '1') { preloadMonthSlots(); updatePayButton(); }
     if (step === '2') { renderTimeZoneLine(); loadCalComEmbed(); if (wizardState.paid && !wizardState.booked) leaveArmed = true; }
-    if (step === '3') { const c = document.getElementById('field-company'); if (c && window.matchMedia('(hover: hover)').matches) c.focus({ preventScroll: true }); }
+    if (step === '3') openStep3();
   }
 
   // 3. Step 1: details
@@ -1407,156 +1407,56 @@ document.addEventListener('DOMContentLoaded', () => {
     leaveArmed = false;
     isSubmittingLead = false;
     bookingTest = !!(result && result.test);
-    // Step 3: company details. "✓ Slot saved: {day, date, time}" (Fee flow 05, 5 Dec)
-    const whenEl = document.getElementById('slot-saved-when');
-    if (whenEl) {
-      const dd = String(payload.slotDate || '').split('-').map(Number);
-      whenEl.textContent = dd.length === 3 ? niceSlot(new Date(dd[0], dd[1] - 1, dd[2]), payload.slotTime) : '';
-    }
+    // Step 3: company details. Its last screen says "You are all set, {name}" with the day, date and time
+    const dd = String(payload.slotDate || '').split('-').map(Number);
+    bookedWhen = dd.length === 3 ? niceSlot(new Date(dd[0], dd[1] - 1, dd[2]), payload.slotTime) : '';
+    bookedName = booked.firstName;
     goToStep('3');
   }
 
   // 7. Step 3: company details
+  // The form itself is /js/details-form.js, the same one as on the thank-you page
   let bookingTest = false;
-  const companyForm = document.getElementById('company-form');
-  const companyInput = document.getElementById('field-company');
-  const gstinInput = document.getElementById('field-gstin');
-  const companyChoice = { leads: '', problem: '' };
-  [['choice-leads', 'leads'], ['choice-problem', 'problem']].forEach(([id, key]) => {
-    const row = document.getElementById(id);
-    if (!row) return;
-    row.querySelectorAll('.choice-chip').forEach(chip => {
-      chip.addEventListener('click', () => {
-        const on = companyChoice[key] !== chip.dataset.value;
-        companyChoice[key] = on ? chip.dataset.value : '';
-        row.querySelectorAll('.choice-chip').forEach(c => c.setAttribute('aria-pressed', String(on && c === chip)));
-      });
-    });
-  });
-  // The same checks as the server (lib/payments.js validateCompany, gstinValid)
-  const GSTIN_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-  const gstinOk = (v) => {
-    if (!v) return true;
-    if (!/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(v) || +v.slice(0, 2) < 1) return false;
-    let sum = 0;
-    for (let i = 0; i < 14; i++) { const p = GSTIN_CHARS.indexOf(v[i]) * (i % 2 === 0 ? 1 : 2); sum += Math.floor(p / 36) + (p % 36); }
-    return GSTIN_CHARS[(36 - (sum % 36)) % 36] === v[14];
-  };
-  if (gstinInput) gstinInput.addEventListener('input', () => {
-    gstinInput.value = gstinInput.value.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 15);
-    if (gstinInput.closest('.form-group').classList.contains('has-error')) gstinInput.closest('.form-group').classList.toggle('has-error', !gstinOk(gstinInput.value));
-  });
-  const roleInput = document.getElementById('field-role');
-  const cityInput = document.getElementById('field-city');
-  [companyInput, roleInput, cityInput].forEach(el => el && el.addEventListener('input', () => {
-    if (el.closest('.form-group').classList.contains('has-error')) el.closest('.form-group').classList.toggle('has-error', !el.value.trim());
-  }));
-  // The State box (Shubhang, 21 Dec): where their business is, for the GST invoice. Filled from a city we know and they
-  // can change it; once picked by hand, a later city never overwrites it. Hidden while a whole GSTIN gives the state.
-  // No /js/gst-states.js (a failed load): no box, and the server falls back to the city as before.
-  const G = window.SVGst;
-  const stateGroup = document.getElementById('group-state');
-  const stateInput = G && stateGroup ? document.getElementById('field-state') : null;
-  let statePicked = '';
-  const gstinValue = () => (gstinInput ? gstinInput.value.trim() : '');
-  function syncState() {
-    const v = G.stateBox(cityInput.value, gstinOk(gstinValue()) ? gstinValue() : '', statePicked);
-    stateGroup.hidden = !v.show;
-    stateInput.value = v.value;
-    if (stateGroup.classList.contains('has-error')) stateGroup.classList.toggle('has-error', v.show && !v.value);
-  }
-  if (stateInput) {
-    G.STATES.forEach(n => stateInput.add(new Option(n, n)));
-    stateInput.addEventListener('change', () => { statePicked = stateInput.value; syncState(); });
-    cityInput.addEventListener('input', syncState);
-    if (gstinInput) gstinInput.addEventListener('input', syncState);
-    syncState();
-  }
-  const stateAnswer = () => (stateInput && !stateGroup.hidden ? stateInput.value : '');
-  document.querySelectorAll('.choice-chip').forEach(chip => chip.addEventListener('click', () => {
-    const g = chip.closest('.choice-group'); if (g) g.classList.remove('has-error');
-  }));
-
-  function finishToThankYou() {
-    endResume();
-    keep.del('sv_lead_event_id'); // after a booking, a new booking is a new visit
-    ss.del('sv_step1');
-    setTimeout(() => { window.location.assign('/thank-you'); }, 300); // the events leave the browser first
-  }
-
-  let savingCompany = false;
   let bookedDetailsCode = '';
-  const step3Answers = () => ({
-    company: companyInput.value.trim(), role: roleInput.value.trim(), city: cityInput.value.trim(), state: stateAnswer(),
-    gstin: gstinValue(), leads: companyChoice.leads, problem: companyChoice.problem
-  });
+  let bookedName = '';
+  let bookedWhen = '';
+  let step3Open = false;
   // Which booking step 3 is for: the details link, the "Pick your time" link or this visit
   const step3Booking = () => {
     const code = (resume && resume.detailsCode) || bookedDetailsCode;
     return code ? { details_code: code } : (resume && resume.payCode) ? { pay_code: resume.payCode } : { lead_event_id: wizardState.lead_event_id };
   };
-  // Half filled: the answers so far are saved quietly (after a tap, after leaving a box, when the page closes), so
-  // someone who never presses "Finish booking" isn't asked the same on WhatsApp. An emptied box is sent once, as empty.
-  let partialSaved = {};
-  function savePartial() {
-    if (savingCompany || !wizardState.booked) return;
-    const a = step3Answers();
-    if (!gstinOk(a.gstin)) a.gstin = '';
-    const keys = Object.keys(a).filter(k => a[k] || partialSaved[k]);
-    if (!keys.some(k => a[k] !== partialSaved[k])) return;
-    partialSaved = a;
-    const body = JSON.stringify(Object.assign(step3Booking(), Object.fromEntries(keys.map(k => [k, a[k]]))));
-    try { if (navigator.sendBeacon && navigator.sendBeacon('/api/company-partial', new Blob([body], { type: 'application/json' }))) return; } catch (e) {}
-    postJson('/api/company-partial', JSON.parse(body));
+  function toThankYou(wait) { setTimeout(() => { window.location.assign('/thank-you'); }, wait); }
+  function endVisit() {
+    endResume();
+    keep.del('sv_lead_event_id'); // after a booking, a new booking is a new visit
+    ss.del('sv_step1');
   }
-  if (companyForm) {
-    companyForm.addEventListener('click', savePartial);
-    companyForm.addEventListener('focusout', savePartial);
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') savePartial(); });
-    window.addEventListener('pagehide', savePartial);
+
+  function openStep3() {
+    if (step3Open) return;
+    if (!window.SVDetails) { window.location.assign(bookedHome()); return; } // the form did not load: the thank-you page has it too
+    step3Open = true;
+    const booking = step3Booking(); // kept: endVisit() drops the link's code
+    window.SVDetails.mount(steps[3], {
+      booking: () => booking,
+      name: bookedName || (resume && resume.firstName) || '',
+      when: bookedWhen,
+      onSaved: (data) => {
+        if (data.eventId) trackPay('CompanyFormDone', {}, true, data.eventId, data.test || bookingTest);
+        // step 3 is done: the thank-you page no longer asks for it
+        try { const bk = JSON.parse(ss.get('sv_booked') || 'null'); if (bk) { bk.needsDetails = false; ss.set('sv_booked', JSON.stringify(bk)); } } catch (err) {}
+        endVisit();
+      },
+      onDone: () => toThankYou(0),
+      // A second failure never traps them (5 Dec): Shubhang gets the answers, and on to the thank-you page (its box asks again)
+      onGiveUp: (answers) => {
+        api('/api/step3-failed', Object.assign({ answers }, booking), 5000);
+        endVisit();
+        toThankYou(700);
+      }
+    });
   }
-  let companyFailures = 0;
-  const companyError = document.getElementById('company-error');
-  if (companyForm) companyForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (savingCompany) return;
-    const company = companyInput.value.trim();
-    const gstin = gstinValue();
-    const checks = [
-      [companyInput, !!company], [roleInput, !!roleInput.value.trim()], [cityInput, !!cityInput.value.trim()],
-      [stateInput, !stateInput || stateGroup.hidden || !!stateInput.value], [gstinInput, gstinOk(gstin)]
-    ].filter(([el]) => el);
-    checks.forEach(([el, ok]) => el.closest('.form-group').classList.toggle('has-error', !ok));
-    const leadsGroup = document.getElementById('group-leads');
-    const problemGroup = document.getElementById('group-problem');
-    leadsGroup.classList.toggle('has-error', !companyChoice.leads);
-    problemGroup.classList.toggle('has-error', !companyChoice.problem);
-    const bad = checks.find(([, ok]) => !ok);
-    if (bad) { bad[0].focus(); return; }
-    if (!companyChoice.leads || !companyChoice.problem) { (companyChoice.leads ? problemGroup : leadsGroup).scrollIntoView({ block: 'nearest' }); return; }
-    savingCompany = true;
-    const btn = document.getElementById('btn-company-submit');
-    if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
-    const body = Object.assign(step3Answers(), step3Booking());
-    const { data } = await api('/api/company-details', body, 10000);
-    // Review point 4: a save that failed stays on step 3 (the answers are kept in the form) with "Try again".
-    // A second failure never traps them (5 Dec): Shubhang gets the answers, and on to the thank-you page (its box asks again)
-    if ((!data || !data.ok) && ++companyFailures >= 2) {
-      api('/api/step3-failed', Object.assign({ answers: body }, step3Booking()), 5000);
-      setTimeout(finishToThankYou, 400);
-      return;
-    }
-    if (!data || !data.ok) {
-      savingCompany = false;
-      if (btn) { btn.disabled = false; btn.textContent = 'Finish booking'; }
-      if (companyError) { companyError.hidden = false; companyError.textContent = 'We couldn’t save this. Please try again.'; companyError.scrollIntoView({ block: 'nearest' }); }
-      return;
-    }
-    if (data.eventId) trackPay('CompanyFormDone', {}, true, data.eventId, data.test || bookingTest);
-    // step 3 is done: the thank-you page no longer asks for it
-    try { const bk = JSON.parse(ss.get('sv_booked') || 'null'); if (bk) { bk.needsDetails = false; ss.set('sv_booked', JSON.stringify(bk)); } } catch (err) {}
-    finishToThankYou();
-  });
 
   // Back from /thank-you can restore this page from the browser's cache: the pop-up goes to the thank-you page again
   window.addEventListener('pageshow', (e) => {

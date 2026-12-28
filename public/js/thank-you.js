@@ -654,13 +654,15 @@
     show($('ty-final-btn'), false);
     show(box, true);
     window.SVDetails.mount(box, {
-      code: booking.detailsCode,
+      booking: function () { return { details_code: booking.detailsCode }; },
+      name: (booking.firstName || '').trim(),
+      when: rsWhen(booking.slotDate, booking.slotTime),
       onSaved: function (data) {
         booking.needsDetails = false;
         booking.detailsDone = true; // point 12 (6 Dec): "✓ Details received." stays after a reload
         saveBooking();
-        show($('ty-final-ask'), false);
-        show($('ty-final-done'), true);
+        // "One last step" is over: only the form's last screen stays in the box
+        Array.prototype.forEach.call(document.querySelectorAll('.ty-final-title, .ty-final-line'), function (el) { show(el, false); });
         // The browser's CompanyFormDone, same ID as the server's (a test booking never reaches the live Pixel)
         if (data && data.eventId && window.SVTrack) {
           window.SVTrack.config().then(function (c) {
@@ -669,9 +671,11 @@
           }).catch(function () {});
         }
       },
-      onGiveUp: function () {
-        // Twice failed: Shubhang has the answers. Point 8 (6 Dec): the form and the typed answers stay, with the message
+      onDone: function () {
+        show($('ty-final-ask'), false);
+        show($('ty-final-done'), true);
       }
+      // No onGiveUp. Point 8 (6 Dec): after a second failed save the form and the typed answers stay, with the message
     });
     $('ty-final').scrollIntoView({ block: 'start' });
   }
