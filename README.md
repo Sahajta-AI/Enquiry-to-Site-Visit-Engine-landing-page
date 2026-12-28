@@ -154,7 +154,7 @@ only the visit id (step 1's details are kept in that tab's sessionStorage alone)
 no Meta Lead and no unpaid follow-up; more than 20 forms from one address in 10 minutes are still saved, with no unpaid
 follow-up and one alert to Shubhang). Every payment that can't start (Razorpay refuses the order, keys not
 set, the store fails) alerts Shubhang per person. "Try again" on the visit's own order doesn't count toward the IP limit
-(20 orders in 10 minutes), and a request without an IP isn't limited by IP. A payer Shubhang books by hand in Cal.com
+(100 orders in 10 minutes), and a request without an IP isn't limited by IP. A payer Shubhang books by hand in Cal.com
 (same email or number) has their unused payment used for that booking. A no-show (Odoo Lost reason "No-show") is matched
 by email or WhatsApp number.
 

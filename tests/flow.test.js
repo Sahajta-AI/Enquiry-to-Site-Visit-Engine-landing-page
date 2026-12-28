@@ -3016,13 +3016,13 @@ test('Fee flow 12: the booking email thanks them for the ₹299 when the booking
 // ---------------------------------------------------------------------------
 // Fee flow 15: the tests the row lists that weren't covered yet
 // ---------------------------------------------------------------------------
-test('Fee flow 15 order: a rate limit per address (20 orders in 10 minutes, then 429, no Razorpay order)', async () => {
+test('Fee flow 15 order: a rate limit per address (100 orders in 10 minutes, then 429, no Razorpay order)', async () => {
   reset();
   let last;
-  for (let i = 0; i < 21; i++) last = await payOrder(step1({ email: `rate${i}@example.com`, whatsapp_number: '98222' + String(10000 + i) }));
+  for (let i = 0; i < 101; i++) last = await payOrder(step1({ email: `rate${i}@example.com`, whatsapp_number: '98222' + String(10000 + i) }));
   assert.strictEqual(last.status, 429);
   assert.strictEqual(last.body.code, 'too-many');
-  assert.strictEqual(rzpOrders.length, 20);
+  assert.strictEqual(rzpOrders.length, 100);
 });
 
 test('Fee flow 15 verify: another currency is never "paid"', async () => {
@@ -3236,12 +3236,12 @@ test('Fee flow 06 (5 Dec) point 6: a store failure before the order and the IP l
   assert.ok(a && a.text.includes('upstash down') && a.text.includes('Email: storedown@example.com') && a.text.includes('Name: Store Down'));
   reset();
   let last;
-  for (let i = 0; i < 23; i++) last = await payOrder(step1({ email: `ipl${i}@example.com`, whatsapp_number: '98223' + String(10000 + i) }));
+  for (let i = 0; i < 103; i++) last = await payOrder(step1({ email: `ipl${i}@example.com`, whatsapp_number: '98223' + String(10000 + i) }));
   assert.strictEqual(last.status, 429);
   await lafter._idle();
   const ipAlerts = sent.filter(e => e.subject === 'Payments refused: too many tries from one place');
   assert.strictEqual(ipAlerts.length, 1, 'three refusals, one alert');
-  assert.ok(ipAlerts[0].text.includes('Email: ipl20@example.com'));
+  assert.ok(ipAlerts[0].text.includes('Email: ipl100@example.com'));
 });
 
 test('Fee flow 06 (5 Dec) point 7: .env.example lists payment.authorized among the Razorpay webhook events', () => {
