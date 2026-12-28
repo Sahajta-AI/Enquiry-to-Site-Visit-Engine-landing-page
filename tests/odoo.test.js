@@ -377,6 +377,19 @@ test('5.2 no ad keys: Lead Channel empty, "Website: no ad click found", no remin
   assert.strictEqual(ol.stars(''), '0');
 });
 
+test('step 1 sends /api/lead and /api/pay/order together: one lead in Odoo with one first note; the order alone makes the lead too', async () => {
+  reset();
+  for (const both of [true, false]) {
+    const b = Object.assign(leadBody(), { consent: true, form_ms: 9000 });
+    await Promise.all([rawPost('/api/pay/order', b), ...(both ? [rawPost('/api/lead', b)] : [])]);
+    await settle();
+    const mine = leadOf(b.email);
+    assert.strictEqual(mine.length, 1, both ? 'together' : 'the order alone');
+    assert.strictEqual(notes.filter(x => x.id === mine[0].id && isFirstNote(x)).length, 1);
+  }
+  assert.strictEqual(laterNotes().filter(x => /^Filled the form again/.test(x.body)).length, 0);
+});
+
 test('5.3 retries and Back: the same call twice or at once is one lead; Back with a new email updates it with one note; a new visit adds a note only', async () => {
   reset();
   const b = leadBody();

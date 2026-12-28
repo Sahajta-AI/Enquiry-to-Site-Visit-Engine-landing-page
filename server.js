@@ -199,6 +199,29 @@ app.get('/api/config', async (req, res) => {
 // Automatic emails (Thank-you Page Brief v1, parts 7 and 8)
 // ---------------------------------------------------------------------------
 
+// What follows a saved step 1, after the reply: Lead to Meta, the unpaid follow-up, Odoo. From /api/lead and
+// /api/pay/order, in any order or both at once: each part happens once for the same details.
+function afterLead(out) {
+  const work = [];
+  if (out.leadEvent) work.push(lafter.after(async () => {
+    const l = out.odooLead;
+    const once = `leadevent:${l.leadEventId}:${lmeta.sha256([l.name, l.company, l.email, l.phone].join('|'))}`;
+    if (!(await lstore.set(once, 1, { nx: true, ttl: 30 * 86400 }).catch(() => true))) return;
+    const r = await lmeta.send(out.leadEvent);
+    if (!r.ok) await lstore.del(once); // not sent: their next tap sends it, as before
+  }));
+  // Fee flow 12: no payment 15 minutes after step 1 -> the unpaid follow-up (checked again at every send)
+  // A possible bot (Fee flow 05 point 11) is saved, but gets no unpaid follow-up emails (a bot fills in strangers' emails)
+  // Fee flow 12 (6 Dec): over the step-1 IP limit -> saved like anyone, but no unpaid follow-up emails
+  if (out.odooLead && !out.odooLead.possibleBot && !out.odooLead.ipLimited) work.push(lafter.after(() => require('./lib/unpaid').arm(out.odooLead.leadEventId, { name: out.odooLead.name, email: out.odooLead.email, whatsapp_number: out.odooLead.phone })
+    .catch(err => console.error('⚠️ [Unpaid follow-up not armed]:', logsafe.safe(err.message)))));
+  if (out.odooLead) {
+    work.push(lafter.after(() => lodooleads.onLead(out.odooLead)));
+    work.push(lafter.after(() => lodoosignals.checkHealth()));
+  }
+  return Promise.all(work);
+}
+
 // The checked details of this visit, kept for 24 hours (Backend and Tracking Brief, 5.3): the "Didn't book" email and the
 // nudges start only from this record. Replies at once, then sends Lead to Meta from the server.
 app.post('/api/lead', async (req, res) => {
@@ -211,16 +234,7 @@ app.post('/api/lead', async (req, res) => {
     out = { status: 503, body: { ok: false, code: 'store' } };
   }
   res.status(out.status).json(out.body);
-  if (out.leadEvent) lafter.after(() => lmeta.send(out.leadEvent));
-  // Fee flow 12: no payment 15 minutes after step 1 -> the unpaid follow-up (checked again at every send)
-  // A possible bot (Fee flow 05 point 11) is saved, but gets no unpaid follow-up emails (a bot fills in strangers' emails)
-  // Fee flow 12 (6 Dec): over the step-1 IP limit -> saved like anyone, but no unpaid follow-up emails
-  if (out.odooLead && !out.odooLead.possibleBot && !out.odooLead.ipLimited) lafter.after(() => require('./lib/unpaid').arm(out.odooLead.leadEventId, { name: out.odooLead.name, email: out.odooLead.email, whatsapp_number: out.odooLead.phone })
-    .catch(err => console.error('⚠️ [Unpaid follow-up not armed]:', logsafe.safe(err.message))));
-  if (out.odooLead) {
-    lafter.after(() => lodooleads.onLead(out.odooLead));
-    lafter.after(() => lodoosignals.checkHealth());
-  }
+  afterLead(out);
 });
 
 // The page was left at the time step without booking ("didnt_book"), or no times showed ("no_times")
@@ -557,16 +571,21 @@ const BOOKING_ERROR = 'The booking could not be made. Please pick a time again.'
 // The ₹299 application fee (Fee flow 05 to 07). The server alone decides that someone paid.
 // ---------------------------------------------------------------------------
 
-// Step 1's "Pay ₹299 and pick a time": after /api/lead, a Razorpay order (or straight to step 2 for an unused payment)
+// Step 1's "Pay ₹299 and pick a time": a Razorpay order (or straight to step 2 for an unused payment)
 app.post('/api/pay/order', async (req, res) => {
   if (!lleads.originAllowed(req)) return res.status(403).json({ ok: false, code: 'origin' });
+  const body = req.body || {};
+  let out;
   try {
-    const out = await lpayments.createOrder(req.body || {}, req);
-    res.status(out.status).json(out.body);
+    out = await lpayments.createOrder(body, req);
   } catch (err) {
     console.error('❌ [/api/pay/order]:', logsafe.safe(err.message));
-    res.status(503).json({ ok: false, code: 'unavailable' });
+    out = { status: 503, body: { ok: false, code: 'unavailable' } };
   }
+  res.status(out.status).json(out.body);
+  // The page doesn't wait for /api/lead, and leaving for Razorpay can kill it: the lead is saved here if it isn't yet,
+  // whatever the answer was. A follow_code's details are already saved.
+  if (out.status !== 400 && !body.follow_code) lafter.after(async () => afterLead(await lleads.saveLead(body, req, { onlyNew: true })));
 });
 
 // Checkout said it went through: check the signature and ask Razorpay
@@ -645,11 +664,17 @@ app.post('/api/step3-failed', async (req, res) => {
   try { res.json({ ok: true, result: await lpayments.step3Failed(req.body || {}, req) }); } catch (err) { res.json({ ok: false }); }
 });
 
-// An unpaid follow-up's link (/?u=code): the first name and the visit to pay for; nothing else
+// An unpaid follow-up's link (/?u=code), or the visit id this browser kept: the first name and the visit to pay for;
+// nothing else. Never by email or number.
 app.post('/api/pay/followup', async (req, res) => {
   if (!lleads.originAllowed(req)) return res.status(403).json({ ok: false });
+  const b = req.body || {};
   try {
-    const f = await require('./lib/unpaid').lookup(req.body && req.body.code);
+    if (!b.code) { // a light limit, as for /api/reschedule
+      const ip = lmeta.clientIp(req);
+      if (ip && await lstore.incr('savedlead-ip:' + ip, 10 * 60).catch(() => 1) > 20) return res.status(429).json({ ok: false, code: 'too-many' });
+    }
+    const f = b.code ? await require('./lib/unpaid').lookup(b.code) : await lpayments.unpaidLead(b.lead_event_id);
     res.json(f ? { ok: true, firstName: f.firstName, lead_event_id: f.id } : { ok: false });
   } catch (err) {
     res.json({ ok: false });
