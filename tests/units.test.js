@@ -56,7 +56,7 @@ test('IST day for the daily limit', () => {
 const base = {
   first: 'Asha', d: t.describe(new Date('2026-11-11T10:35:00.000Z'), 'Asia/Kolkata'),
   meetLink: 'https://meet.google.com/abc-defg-hij', reschedLink: 'https://cal.com/reschedule/bk-1',
-  preCallLink: 'https://warmchain.sahajta.com/thank-you', waLink: 'https://wa.me/919731173205?text=YES%2C%20x'
+  waLink: 'https://wa.me/919731173205?text=YES%2C%20x'
 };
 
 test('booking email: subject and key lines are the brief\'s words', () => {
@@ -64,15 +64,18 @@ test('booking email: subject and key lines are the brief\'s words', () => {
   assert.strictEqual(e.subject, 'Your Lead Conversion Clarity Call is scheduled for Wed 11 Nov, 4:05 pm IST');
   assert.match(e.text, /^Hi Asha, it’s Shubhang from Sahajta AI\. Thanks for booking your Lead Conversion Clarity Call\./);
   assert.match(e.text, /It’s scheduled for Wednesday, 11 November, at 4:05 pm IST \(45 minutes\), on Google Meet:\nhttps:\/\/meet\.google\.com\/abc-defg-hij/);
-  assert.match(e.text, /1\. See what to expect: https:\/\/warmchain\.sahajta\.com\/thank-you/);
   assert.match(e.text, /If you need to move the time, please reschedule before the call here:\nhttps:\/\/cal\.com\/reschedule\/bk-1/);
   assert.match(e.text, /See you on Wednesday,\nShubhang$/);
   assert.ok(!/confirmed|strategy call|free call|consultation/i.test(e.text));
 });
 
-test('booking email: item 1 says "See what to expect"; no Meet link: the fallback line', () => {
+test('booking email: "Before we meet" has only the WhatsApp line, whatever the day of the call; no Meet link: the fallback line', () => {
+  for (const rel of ['today', 'tomorrow', 'later']) {
+    const { text } = emails.bookingEmail(Object.assign({}, base, { rel }));
+    assert.ok(text.includes('Before we meet:\nConfirm your spot on WhatsApp, if you haven’t already: https://wa.me/919731173205?text=YES%2C%20x\n\nIf you need to move the time'));
+    assert.ok(!/video|See what to expect|three numbers|ad spend/i.test(text));
+  }
   const e = emails.bookingEmail(Object.assign({}, base, { meetLink: '' }));
-  assert.match(e.text, /1\. See what to expect: https:\/\/warmchain\.sahajta\.com\/thank-you/);
   assert.match(e.text, /on Google Meet:\nThe Google Meet link is in your calendar invite\./);
 });
 
@@ -82,16 +85,13 @@ test('booking email HTML: only the three headings in bold, short link text; the 
   assert.strictEqual((html.match(/<b>/g) || []).length, 3);
   assert.match(html, /<b>1\. Map your lead journey<\/b>/);
   assert.match(html, /<a href="https:\/\/meet\.google\.com\/abc-defg-hij">Join on Google Meet<\/a>/);
-  assert.match(html, /1\. <a href="https:\/\/warmchain\.sahajta\.com\/thank-you">See what to expect<\/a>/);
   assert.match(html, /if you haven’t already: <a href="https:\/\/wa\.me\/919731173205\?text=YES%2C%20x">Confirm on WhatsApp<\/a>/);
   assert.match(html, /please reschedule before the call: <a href="https:\/\/cal\.com\/reschedule\/bk-1">Reschedule here<\/a>/);
   assert.ok(!/>https?:\/\//.test(html)); // no long link shown as text
   assert.ok(!/<img|<table|style=/.test(html));
   assert.ok(e.text.includes('https://wa.me/919731173205?text=YES%2C%20x'));
-  assert.ok(e.text.includes('1. See what to expect: https://warmchain.sahajta.com/thank-you'));
-  const noVideo = emails.toHtml(emails.bookingEmail(Object.assign({}, base, { meetLink: '' })).htmlText, []);
-  assert.match(noVideo, /1\. <a href="[^"]+">See what to expect<\/a>/);
-  assert.match(noVideo, /The Google Meet link is in your calendar invite\./);
+  const noMeet = emails.toHtml(emails.bookingEmail(Object.assign({}, base, { meetLink: '' })).htmlText, []);
+  assert.match(noMeet, /The Google Meet link is in your calendar invite\./);
 });
 
 test('second email HTML: Meet link shown as "Join on Google Meet"', () => {
@@ -437,7 +437,7 @@ test('notice grid: exact cases', () => {
   assert.deepStrictEqual(secondPlan(at('2026-12-02', 21, 5), at('2026-12-03', 9, 0), 'Asia/Kolkata'), { skip: 'night' });
 });
 
-test('same-day call words: the booking email says "See you today / tomorrow / on Thursday" by the lead\'s own date, and a call today gets the softer numbers line', () => {
+test('same-day call words: the booking email says "See you today / tomorrow / on Thursday" by the lead\'s own date', () => {
   const now = new Date('2026-12-02T06:00:00.000Z'); // Wed 2 Dec, 11:30 am IST; 10 am Dubai; 1 am New York
   assert.strictEqual(t.relativeDay(new Date('2026-12-02T12:00:00.000Z'), now, 'Asia/Kolkata'), 'today');
   assert.strictEqual(t.relativeDay(new Date('2026-12-03T05:00:00.000Z'), now, 'Asia/Kolkata'), 'tomorrow');
@@ -445,15 +445,12 @@ test('same-day call words: the booking email says "See you today / tomorrow / on
   // New York: it is still Wed 2 Dec there too, and 11 pm Wed 2 Dec NY is "today"; 2 am Thu NY is "tomorrow"
   assert.strictEqual(t.relativeDay(new Date('2026-12-03T04:00:00.000Z'), now, 'America/New_York'), 'today');
   assert.strictEqual(t.relativeDay(new Date('2026-12-03T07:00:00.000Z'), now, 'America/New_York'), 'tomorrow');
-  const base = { first: 'Asha', d: t.describe(new Date('2026-12-02T12:00:00.000Z'), 'Asia/Kolkata'), meetLink: 'https://meet.google.com/x', reschedLink: 'https://cal.com/reschedule/u', preCallLink: 'https://x/thank-you', waLink: 'https://wa.me/1' };
+  const base = { first: 'Asha', d: t.describe(new Date('2026-12-02T12:00:00.000Z'), 'Asia/Kolkata'), meetLink: 'https://meet.google.com/x', reschedLink: 'https://cal.com/reschedule/u', waLink: 'https://wa.me/1' };
   const today = emails.bookingEmail(Object.assign({ rel: 'today' }, base)).text;
   assert.match(today, /\nSee you today,\nShubhang$/);
-  assert.match(today, /3\. If you can, keep last month’s ad spend, leads and site visits handy\./);
-  assert.ok(!/Have three numbers/.test(today));
   assert.match(emails.bookingEmail(Object.assign({ rel: 'tomorrow' }, base)).text, /\nSee you tomorrow,\nShubhang$/);
   const later = emails.bookingEmail(Object.assign({ rel: '' }, base)).text;
   assert.match(later, /\nSee you on Wednesday,\nShubhang$/);
-  assert.match(later, /3\. Have three numbers from last month ready/);
 });
 
 test('Step 3 State box (21 Dec): the browser\'s state list and cities are the server\'s; the box is filled from a known city, keeps a hand pick, is empty for "Delhi NCR", and hides for a GSTIN that names a state', () => {

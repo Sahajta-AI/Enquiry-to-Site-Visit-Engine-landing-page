@@ -356,7 +356,7 @@ test('8.1: a booking sends the first email at once; the same webhook twice sends
   assert.strictEqual(e.subject, 'Your Lead Conversion Clarity Call is scheduled for Wed 10 Nov, 4:05 pm IST');
   assert.match(e.text, /Hi Asha, it’s Shubhang/);
   assert.match(e.text, /https:\/\/meet\.google\.com\/abc-defg-hij/);
-  assert.match(e.text, /https:\/\/preview\.example\.test\/thank-you/);
+  assert.ok(!/thank-you|three numbers/.test(e.text), 'no video or numbers line (Shubhang, 28 Dec)');
   assert.match(e.text, /https:\/\/cal\.com\/reschedule\/bk-1/);
   assert.match(e.text, /https:\/\/wa\.me\/919731173205\?text=YES%2C%20confirming%20my%20Lead%20Conversion%20Clarity%20Call%20on%20Wed%2010%20Nov%20at%204%3A05%20pm\.%20Asha/);
   assert.strictEqual((e.html.match(/<b>/g) || []).length, 3);
@@ -635,7 +635,7 @@ test('8.2: the queue fails after the booking email went: Shubhang is alerted to 
   assert.match(a[0].text, /^Second email not scheduled: Asha Rao, Wed 10 Nov at 4:05 pm\. .*Send it by hand around .* IST, as a reply under the first\.$/);
 });
 
-test('26 Nov same-day call (5 h notice): booked 10 am for 3:30 pm -> "See you today" and the softer numbers line; the second email due at 2 pm; run when the call is under an hour away it stops, nothing goes after the call', async () => {
+test('26 Nov same-day call (5 h notice): booked 10 am for 3:30 pm -> "See you today" and no numbers line; the second email due at 2 pm; run when the call is under an hour away it stops, nothing goes after the call', async () => {
   reset();
   const start = '2026-12-02T10:00:00.000Z'; // Wed 2 Dec, 3:30 pm IST
   calStart['bk-sd'] = start;
@@ -643,7 +643,7 @@ test('26 Nov same-day call (5 h notice): booked 10 am for 3:30 pm -> "See you to
   const first = sent.filter(e => e.to === 'asha@example.com');
   assert.strictEqual(first.length, 1);
   assert.match(first[0].text, /\nSee you today,\nShubhang$/);
-  assert.match(first[0].text, /3\. If you can, keep last month’s ad spend, leads and site visits handy\./);
+  assert.ok(!/ad spend/.test(first[0].text));
   const rec = await store.get('booking:bk-sd');
   assert.strictEqual(rec.second.dueAt, new Date('2026-12-02T08:30:00.000Z').getTime(), 'call - 90 min: 2 pm IST, earlier than 10 am + 5 h');
   // The queue runs it late, 40 minutes before the call: stopped, nothing sent
@@ -3007,7 +3007,7 @@ test('Fee flow 12: stops at send time: paid (even on another visit), a reply in 
 test('Fee flow 12: the booking email thanks them for the ₹299 when the booking was paid', () => {
   const t0 = require(path.join(tmp, 'lib', 'time.js'));
   const d = t0.describe(new Date(Date.now() + 3 * 86400000), 'Asia/Kolkata');
-  const base = { first: 'Asha', d, meetLink: 'https://meet.google.com/x', rel: 'later', reschedLink: 'r', preCallLink: 'p', waLink: 'w' };
+  const base = { first: 'Asha', d, meetLink: 'https://meet.google.com/x', rel: 'later', reschedLink: 'r', waLink: 'w' };
   assert.match(emailsLib.bookingEmail(Object.assign({ paid: true }, base)).text, /Thanks for booking your Lead Conversion Clarity Call\.\n\nWe’ve received your ₹299 \(incl\. GST\) application fee\. If we work together, the ₹299 comes off your first bill\.\n\nIt’s scheduled for/);
   assert.match(emailsLib.bookingEmail(Object.assign({ paid: true }, base)).text, /turn into site visits\.\n\nJust so you know, this call isn’t a free consultation\. The setup and the work start once we start working together\.\n\nBefore we meet:/);
   assert.ok(!/₹299|free consultation/.test(emailsLib.bookingEmail(base).text));
