@@ -708,6 +708,7 @@
         // Point 4 (6 Dec): a link for a cancelled or past call (or one that isn't valid) says why, in one line.
         // Point 10: the server sends the slot only while the call is on
         if (d && d.state === 'error') { try { sessionStorage.setItem('sv_details', detailsCode); } catch (e) {} } // a reload tries again
+        if (d && d.pickLink) { window.location.replace(d.pickLink); return; } // their call was moved: pick the new time
         if (!d || !d.ok || !d.active || !d.slotDate) { finalNote((d && d.state) || 'invalid'); return; }
         var kept = readBooking();
         var b = (kept && kept.detailsCode === detailsCode) ? kept : {

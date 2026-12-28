@@ -4517,6 +4517,132 @@ test('Move the call: Cal.com slow or down, the store failing half way, two reque
   });
 });
 
+test('Move the call: step 3 on the website between the move and the new pick: every answer is kept, the page goes on, and it is not asked again', async () => {
+  const typed = Object.assign({ company: 'Skyline Homes' }, ANSWERS);
+  // half filled
+  await withRelease('mw1@example.com', '9822255521', async (v) => {
+    const a = await release(v.uid);
+    assert.strictEqual((await v.partial({ company: 'Half Homes', city: 'Pune' })).status, 200);
+    const b = await v.pick(a.body.link);
+    assert.strictEqual(b.step3Done, false);
+    assert.deepStrictEqual((await v.rec()).answers.form, { company: 'Half Homes', city: 'Pune' });
+  });
+  // finished, by the visit, by the details link's code and by the pick link's code; CompanyFormDone goes once
+  for (const [i, by] of ['visit', 'details_code', 'pay_code'].entries()) {
+    await withRelease(`mw2${i}@example.com`, '982225553' + i, async (v) => {
+      const code = (await v.rec()).detailsCode;
+      const a = await release(v.uid);
+      const key = { visit: { lead_event_id: v.id }, details_code: { details_code: code }, pay_code: { pay_code: codeOf(a.body.link) } }[by];
+      const r = await rawPost('/api/company-details', Object.assign({}, typed, key));
+      assert.deepStrictEqual([r.status, (await r.json()).ok], [200, true], by);
+      await lafter._idle();
+      assert.strictEqual((await v.rec()).company.company, 'Skyline Homes');
+      assert.strictEqual((await v.pick(a.body.link)).step3Done, true);
+      assert.strictEqual(v.done().length, 1);
+    });
+  }
+  // could not be saved twice: Shubhang gets the answers. The details link goes to "pick a time"
+  await withRelease('mw3@example.com', '9822255524', async (v) => {
+    const code = (await v.rec()).detailsCode;
+    const a = await release(v.uid);
+    assert.strictEqual((await (await rawPost('/api/step3-failed', { details_code: code, answers: typed })).json()).result, 'alerted');
+    assert.deepStrictEqual(await (await rawPost('/api/details/resume', { code })).json(), { ok: true, firstName: 'Pay', done: false, active: false, state: 'released', pickLink: a.body.link });
+    await v.pick(a.body.link);
+    const on = await (await rawPost('/api/details/resume', { code })).json();
+    assert.deepStrictEqual([on.state, on.active, on.pickLink], ['active', true, undefined]);
+  });
+  // refunded after the move: closed
+  await withRelease('mw4@example.com', '9822255525', async (v) => {
+    await release(v.uid);
+    await store.update('pay:' + v.id, { status: 'refunded' });
+    assert.strictEqual((await v.partial({ company: 'X' })).status, 400);
+    assert.strictEqual((await rawPost('/api/company-details', Object.assign({ lead_event_id: v.id }, typed))).status, 400);
+  });
+});
+
+test('Move the call: no open times for the new pick: Shubhang is told, by the link and on the same phone; nothing else starts', async () => {
+  for (const by of ['pay_code', 'lead_event_id']) {
+    await withRelease('mt1@example.com', '9822255526', async (v) => {
+      const signal = async (kind, code) => (await (await rawPost('/api/lead-signal', Object.assign({ kind }, code))).json()).result;
+      const visit = { lead_event_id: v.id };
+      assert.strictEqual(await signal('no_times', visit), 'skipped:booked', 'a call is on');
+      await store.del('sig:' + v.id + ':no_times'); await store.del('sigday:no_times:mt1@example.com:' + require(path.join(tmp, 'lib', 'time.js')).istDay());
+      const a = await release(v.uid);
+      assert.strictEqual(await signal('didnt_book', visit), 'skipped:booked');
+      assert.strictEqual(await signal('no_times', by === 'pay_code' ? { pay_code: codeOf(a.body.link) } : visit), 'sent', by);
+      assert.ok(await store.get('booked:mt1@example.com'));
+    });
+  }
+});
+
+test('Move the call: they move it themselves in the same second: never "released", the call they moved to stays', async () => {
+  await withRelease('ms1@example.com', '9822255527', async (v) => {
+    calOnCancel = async (uid) => { calStatus[uid] = 'cancelled'; calMovedTo[uid] = 'bk-self-moved'; return json({ error: 'already cancelled' }, 400); };
+    assert.strictEqual((await release(v.uid)).status, 503);
+    assert.strictEqual((await v.rec()).booking.uid, v.uid);
+    // our own check 2 minutes later sees the move too
+    published.splice(0, published.length, ...published.filter(p => !p.ran).slice(-1));
+    assert.deepStrictEqual(await runQueue(), ['still-on']);
+    assert.strictEqual((await v.rec()).booking.uid, v.uid);
+    assert.strictEqual(await store.get('released:' + v.uid), null);
+  });
+});
+
+test('Move the call: our own check waits while the same call is being moved', async () => {
+  await withRelease('ml1@example.com', '9822255528', async (v) => {
+    await store.set('released:' + v.uid, { id: v.id, uids: [v.uid] });
+    calStatus[v.uid] = 'cancelled';
+    await store.set('releaselock:' + v.id, 1);
+    await assert.rejects(lpay.checkRelease(v.uid), /being moved/);
+    assert.strictEqual((await v.rec()).booking.uid, v.uid);
+    await store.del('releaselock:' + v.id);
+    assert.strictEqual(await lpay.checkRelease(v.uid), 'released');
+    assert.strictEqual(await store.get('releaselock:' + v.id), null);
+  });
+});
+
+test('Move the call: the new pick sends no second Schedule to Meta, from the server or the page; a free re-book after it does, as before', async () => {
+  await withRelease('mm1@example.com', '9822255529', async (v) => {
+    const schedules = () => metaCalls.filter(c => c.event.event_name === 'Schedule').length;
+    let link = (await release(v.uid)).body.link;
+    const again = await v.pick(link);
+    assert.deepStrictEqual([again.success, again.newTime, schedules()], [true, true, 0]);
+    assert.deepStrictEqual([(await v.pick(link)).newTime, schedules()], [true, 0], 'the same pick sent again');
+    const other = await (await rawPost('/api/submit-lead', slotFor({ pay_code: codeOf(link), slotTime: '04:00 PM' }))).json();
+    assert.deepStrictEqual([other.code, other.booking.newTime], ['already-booked', true], 'its reply was lost and another time picked');
+    assert.ok(await lpay.reEntitle(v.id, 'cancelled by the host'));
+    link = await lpay.freshPickLink(v.id);
+    assert.deepStrictEqual([(await v.pick(link)).newTime, schedules()], [false, 1]);
+  });
+  reset();
+  await bookedVisit('mm2@example.com', '9822255530');
+  await lafter._idle();
+  assert.strictEqual(metaCalls.filter(c => c.event.event_name === 'Schedule').length, 1, 'the first booking');
+});
+
+test('Move the call: a refund in the same second: no "still has a call" alert when Cal.com says the call is off, and the payment is not freed', async () => {
+  const refund = async (v) => { const rec = await v.rec(); await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_' + v.id.slice(0, 6), payment_id: rec.paymentId, amount: 29900 } }, payment: { entity: rzpPayments[rec.paymentId] } } }); await lafter._idle(); };
+  for (const [state, movedTo, alerts] of [['cancelled', '', []], ['accepted', '', ['Refunded, and they have a call booked']], ['cancelled', 'bk-next', ['Refunded, and they have a call booked']]]) {
+    await withRelease('mr1@example.com', '9822255541', async (v) => {
+      calOnCancel = async (uid) => { calStatus[uid] = state; if (movedTo) calMovedTo[uid] = movedTo; return json({ error: 'cannot be cancelled' }, 400); };
+      await refund(v);
+      assert.deepStrictEqual(v.alerts(), alerts, state + movedTo);
+    });
+  }
+  // the refund comes while the release is being saved
+  await withRelease('mr2@example.com', '9822255542', async (v) => {
+    const real = store.update;
+    store.update = async (k, f, ...r) => {
+      if (k === 'pay:' + v.id && typeof f === 'function') { store.update = real; await real(k, { status: 'refunded' }); }
+      return real(k, f, ...r);
+    };
+    try { assert.deepStrictEqual((await release(v.uid)).body, { ok: false, code: 'refunded' }); } finally { store.update = real; }
+    const rec = await v.rec();
+    assert.deepStrictEqual([rec.status, rec.booking.uid, rec.released], ['refunded', v.uid, undefined]);
+    assert.strictEqual(await store.get('released:' + v.uid), null);
+  });
+});
+
 // ---------- The follow-ups set from Claude (28 Dec): lib/followups.js ----------
 const fu = require(path.join(tmp, 'lib', 'followups.js'));
 const unpaidJs = require(path.join(tmp, 'lib', 'unpaid.js'));
@@ -4788,8 +4914,8 @@ test('Follow-ups: the inbox does not answer: tried again after 2, 10, 30 and 120
   });
 });
 
-test('Follow-ups: what the inbox skipped: "off" and the like go on; "opted_out" ends everything; "replied" as the plan says', async () => {
-  for (const [reason, over, end] of [['off', {}, 1], ['no_template', {}, 1], ['no_number', {}, 1], ['opted_out', { stopOnReply: false }, 0], ['replied', {}, 0], ['replied', { stopOnReply: false }, 1]]) {
+test('Follow-ups: what the inbox skipped: "off" and the like go on; "opted_out": no WhatsApp, the emails go on (STOP during the sequence comes by /api/follow-ups/stop); "replied" as the plan says', async () => {
+  for (const [reason, over, end] of [['off', {}, 1], ['no_template', {}, 1], ['no_number', {}, 1], ['opted_out', {}, 1], ['replied', {}, 0], ['replied', { stopOnReply: false }, 1]]) {
     await withPlan({ unpaid: trk([wa('w', 10), em('e', 20)], over) }, async () => {
       fuAnswer = async () => ({ ok: true, status: 'skipped', reason });
       await unpaidPerson('sk1@example.com', '9833300019');

@@ -1069,12 +1069,23 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     const path1 = '/' + String(r1.body.link || '').split('/').pop();
     check(S, 'moved: Cal.com cancelled, the answer has a /?p= link', r1.status === 200 && r1.body.ok && /^\/\?p=/.test(path1) && mine(await get('/__fake/state'))[0].status === 'cancelled', [r1.status, Object.keys(r1.body)]);
     await cancelled(first); await sleep(800);
+    // the "Complete your details" link of the call that is gone leads to the new time too
+    const code = await p.ev(`(JSON.parse(sessionStorage.getItem('sv_booked')||'{}')).detailsCode`);
+    const d = await newPage(390, 844);
+    await d.go('/?d=' + code);
+    check(S, 'the details link of the moved call opens "pick a time"', await at(d, 'wizard-step-2'), [await d.ev(`location.pathname`), await step(d)]);
+    await d.close();
     // opened from WhatsApp on another phone
     const q = await newPage(390, 844);
     await q.go(path1);
     check(S, 'the link opens "pick a time"', await at(q, 'wizard-step-2'), await step(q));
     await bookFirst(q);
     check(S, 'a new time without paying -> step 3 (not filled yet)', await at(q, 'wizard-step-3') && (await get('/__fake/state')).orders === orders, await step(q));
+    await sleep(800);
+    const told = (await get('/__fake/state')).meta.filter(m => m.name === 'Schedule').map(m => m.id);
+    const said = [await pixel(p), await pixel(q)].map(l => l.filter(e => e.name === 'Schedule').length);
+    const [idA, idB] = mine(await get('/__fake/state')).map(b => b.metadata.schedule_event_id);
+    check(S, 'Meta gets one Schedule, for the first booking only (page and server)', said[0] === 1 && said[1] === 0 && told.includes(idA) && !told.includes(idB), [said, told.includes(idA), told.includes(idB)]);
     await q.waitFor(onScreen(1), 5000); await screen1(q, 'Move Homes'); await sleep(900); await screen2(q);
     check(S, 'step 3 sent -> the thank-you page', await q.waitFor(`location.pathname==='/thank-you' && /You’re booked, Mohan/.test(document.body.innerText)`, 10000), await q.ev(`location.pathname`));
     const second = mine(await get('/__fake/state')).slice(-1)[0];

@@ -652,7 +652,7 @@ app.post('/api/details/resume', async (req, res) => {
   try {
     const r = await lpayments.lookupDetailsCode(req.body && req.body.code);
     // Point 10 (6 Dec): the slot and the reschedule link only while the call is on; point 4: otherwise why (state)
-    res.json(r ? Object.assign({ ok: true, firstName: r.firstName, done: r.done, active: r.active, state: r.state }, r.active ? (r.slot || {}) : {}) : { ok: false, state: 'invalid' });
+    res.json(r ? Object.assign({ ok: true, firstName: r.firstName, done: r.done, active: r.active, state: r.state }, r.active ? (r.slot || {}) : {}, r.state === 'released' ? { pickLink: await lpayments.freshPickLink(r.id) } : {}) : { ok: false, state: 'invalid' });
   } catch (err) {
     console.error('⚠️ [/api/details/resume]:', logsafe.safe(err.message));
     res.status(503).json({ ok: false, state: 'error' }); // Fee flow 17: "try again", never "expired"
@@ -805,7 +805,7 @@ app.post('/api/submit-lead', async (req, res) => {
     const b = paid.rec.booking || {};
     // A retry for the same time gets that booking back; any other time: one call per payment
     if (b.slotDate === req.body.slotDate && b.slotTime === req.body.slotTime) {
-      return res.status(200).json({ success: true, ok: true, test: !!paid.rec.test, whatsappNumber: config.WHATSAPP_NUMBER, rescheduleUrl: b.rescheduleUrl || null, bookingCode: b.bookingCode || '', detailsCode: paid.rec.company ? '' : (paid.rec.detailsCode || ''), step3Done: !!paid.rec.company, lead: { name: paid.rec.name } });
+      return res.status(200).json({ success: true, ok: true, test: !!paid.rec.test, whatsappNumber: config.WHATSAPP_NUMBER, rescheduleUrl: b.rescheduleUrl || null, bookingCode: b.bookingCode || '', detailsCode: paid.rec.company ? '' : (paid.rec.detailsCode || ''), step3Done: !!paid.rec.company, newTime: lpayments.isNewTime(paid.rec), lead: { name: paid.rec.name } });
     }
     // Fee flow 05 (6 Dec, point 11): the booking's reply was lost and another time was picked. The asker owns this payment
     // (its visit id or its link's code): that booking (its own time) and its details code come back, so step 3 opens
@@ -813,13 +813,14 @@ app.post('/api/submit-lead', async (req, res) => {
     if (lpayments.bookingState(paid.rec) === 'active' && !paid.rec.company && paid.rec.detailsCode) {
       const d = await lpayments.lookupDetailsCode(paid.rec.detailsCode).catch(() => null);
       // the booking's own time (from its start, in the payer's zone), also for one linked from Cal.com's webhook
-      if (d && d.active && d.slot) own = Object.assign({}, d.slot, { detailsCode: paid.rec.detailsCode, test: !!paid.rec.test, name: paid.rec.name });
+      if (d && d.active && d.slot) own = Object.assign({}, d.slot, { detailsCode: paid.rec.detailsCode, test: !!paid.rec.test, name: paid.rec.name, newTime: lpayments.isNewTime(paid.rec) });
     }
     return res.status(409).json(Object.assign({ success: false, ok: false, code: 'already-booked', error: 'You already have a call booked. The details are in your email.', existing: null, whatsappNumber: config.WHATSAPP_NUMBER }, own ? { booking: own } : {}));
   }
   if (paid.error) return fail(402, 'not-paid', 'Please pay the application fee first.');
   const payId = paid.id;
   const payRec = paid.rec;
+  const newTime = lpayments.isNewTime(payRec);
   req.body = Object.assign({}, req.body, {
     name: payRec.name, email: payRec.email, whatsapp_number: payRec.phone,
     // the pop-up has no questions any more; a nudge's link still carries the old visit's answers
@@ -1054,6 +1055,7 @@ app.post('/api/submit-lead', async (req, res) => {
     bookingCode,
     detailsCode, // Fee flow 05 point 5: the "Complete your details" link on the thank-you page
     step3Done,
+    newTime, // a moved call's new time: the page sends no second Schedule either
     lead: { name, company, email, bookedSlot: bookedSlot || 'Pending calendar confirmation' }
   });
 
@@ -1064,7 +1066,7 @@ app.post('/api/submit-lead', async (req, res) => {
     // The CRM (Odoo) is handled by the Odoo Brief's code: the lead at /api/lead, the booking through the Cal.com webhook
 
     // Meta, from the server: Schedule with the browser's shared event ID (Fee flow 08: QualifiedBooking is gone)
-    tasks.push((async () => {
+    if (!newTime) tasks.push((async () => {
       const common = {
         req, person: { name, email, phone: whatsapp_number }, sourceUrl: pageUrl, fbp, fbc, test
       };

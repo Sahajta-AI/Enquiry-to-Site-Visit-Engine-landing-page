@@ -1399,7 +1399,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!succeeded && result && result.code === 'already-booked' && result.booking && result.booking.detailsCode && result.booking.slotDate) {
       const ob = result.booking;
       payload = Object.assign({}, payload, { slotDate: ob.slotDate, slotTime: ob.slotTime, timezone: ob.timezone || payload.timezone });
-      result = { success: true, test: !!ob.test, rescheduleUrl: ob.rescheduleUrl || '', bookingCode: ob.bookingCode || '', detailsCode: ob.detailsCode, lead: { name: ob.name || '' } };
+      result = { success: true, test: !!ob.test, rescheduleUrl: ob.rescheduleUrl || '', bookingCode: ob.bookingCode || '', detailsCode: ob.detailsCode, newTime: !!ob.newTime, lead: { name: ob.name || '' } };
       succeeded = true;
     }
     if (!succeeded) {
@@ -1412,7 +1412,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Schedule (content_name "Clarity Call booked"), once, with the server's ID. The /thank-you page never fires it.
     const scheduleId = payload.schedule_event_id;
-    if (window.SVTrack) window.SVTrack.config().then(cfg => {
+    // Not for the new time of a call we moved: Meta counted that booking already
+    if (window.SVTrack && !result.newTime) window.SVTrack.config().then(cfg => {
       if (result && result.test && cfg.pixelKind === 'live') return;
       track.standard('Schedule', { content_name: 'Clarity Call booked' }, scheduleId);
     });

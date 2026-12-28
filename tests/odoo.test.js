@@ -2715,6 +2715,13 @@ test('"Move the call" (28 Dec): one note, the old time\'s reminders gone, the st
       assert.strictEqual(await require(path.join(tmp, 'lib', 'tasks.js')).runJob(job), 'noted');
       assert.strictEqual(notesOf(l.id).length, 1);
       assert.deepStrictEqual(titlesOf(l.id), reminders);
+      if (!isV2) continue;
+      // moved again, and no open times to pick from: the "share open times" reminder comes, though they had booked before
+      await require(path.join(tmp, 'lib', 'leads.js')).markBooked(b.lead_event_id, b.email);
+      assert.strictEqual((await release('bk-rel3')).status, 'released');
+      assert.strictEqual(await signal('didnt_book', b.lead_event_id), 'skipped:booked');
+      assert.strictEqual(await signal('no_times', b.lead_event_id), 'noted');
+      assert.ok(titlesOf(l.id).some(x => x.startsWith('WhatsApp: share open times')), titlesOf(l.id).join());
     } finally { delete process.env.SITE_SHARED_SECRET; }
   }
 });
