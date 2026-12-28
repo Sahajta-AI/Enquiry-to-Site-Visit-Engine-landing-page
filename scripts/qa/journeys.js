@@ -12,8 +12,10 @@ const check = (scenario, what, ok, detail) => { results.push({ scenario, what, o
 const get = async (p) => (await fetch(BASE + p)).json();
 
 // The checkout stand-in. Modes: ok, fail (payment.failed then closed), cancel (closed, no payment), pending (UPI not
-// yet captured), silent (paid, but the tab is closed before the page hears back)
+// yet captured), silent (paid, but the tab is closed before the page hears back), leave (redirect mode: the page goes
+// away at once), stay (the window stays open, nothing happens)
 const RZP_STUB = `window.Razorpay=function(o){var h={};this.on=function(e,f){h[e]=f};this.open=function(){window.__rzpOpts=o;var m=window.__qaMode||'ok';
+if(m==='leave'){location.href='/__fake/state';return} if(m==='stay'){window.__opens=(window.__opens||0)+1;return}
 if(m==='cancel'){setTimeout(function(){o.modal.ondismiss()},300);return}
 if(m==='alreadypaid'){fetch('/__fake/pay?mode=ok&order='+o.order_id).then(function(){h['payment.failed']&&h['payment.failed']({error:{code:'BAD_REQUEST_ERROR',description:'Order has already been paid',metadata:{}}})});return}
 if(m==='away'||m==='dismisspending'){fetch('/__fake/pay?mode=pending&order='+o.order_id).then(function(){if(m==='dismisspending')setTimeout(function(){o.modal.ondismiss()},300)});return}
@@ -31,6 +33,8 @@ async function newPage(W, H, ua, sameAs) {
   const ws = new WebSocket(list.find(t => t.id === targetId).webSocketDebuggerUrl);
   await new Promise(r => ws.onopen = r);
   let id = 0; const pend = {}; const errors = [];
+  const rzp = { mode: 'ok', asked: 0, held: [] }; // Razorpay's script: ok, block, hold (no answer until release), or a delay in ms
+  const release = () => { rzp.mode = 'ok'; rzp.held.splice(0).forEach(f => f()); };
   // A Chrome command that never answers (a hung page) gives up after 15 s instead of stopping the whole run
   const send = (method, params) => new Promise(r => {
     const i = ++id; pend[i] = r; ws.send(JSON.stringify({ id: i, method, params }));
@@ -40,8 +44,14 @@ async function newPage(W, H, ua, sameAs) {
     const d = JSON.parse(m.data);
     if (d.id && pend[d.id]) { pend[d.id](d); delete pend[d.id]; }
     if (d.method === 'Fetch.requestPaused') {
-      const body = d.params.request.url.includes('razorpay') ? RZP_STUB : '/* fbevents stand-in: calls stay in fbq.queue */';
-      send('Fetch.fulfillRequest', { requestId: d.params.requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'application/javascript' }], body: Buffer.from(body).toString('base64') });
+      const isRzp = d.params.request.url.includes('razorpay');
+      const body = isRzp ? RZP_STUB : '/* fbevents stand-in: calls stay in fbq.queue */';
+      const answer = () => send('Fetch.fulfillRequest', { requestId: d.params.requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'application/javascript' }], body: Buffer.from(body).toString('base64') });
+      if (isRzp) rzp.asked++;
+      if (isRzp && rzp.mode === 'block') send('Fetch.failRequest', { requestId: d.params.requestId, errorReason: 'BlockedByClient' });
+      else if (isRzp && rzp.mode === 'hold') rzp.held.push(answer);
+      else if (isRzp && rzp.mode > 0) setTimeout(answer, rzp.mode);
+      else answer();
     }
     if (d.method === 'Runtime.exceptionThrown') errors.push((d.params.exceptionDetails.exception || {}).description || d.params.exceptionDetails.text);
   };
@@ -54,15 +64,22 @@ async function newPage(W, H, ua, sameAs) {
   const go = async (path) => { await send('Page.navigate', { url: BASE + path }); await sleep(2200); };
   const shot = async (name) => { const r = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(`${OUT}/${name}.png`, Buffer.from(r.result.data, 'base64')); };
   const close = async () => { ws.close(); await bsend('Target.closeTarget', { targetId }); if (!sameAs) await bsend('Target.disposeBrowserContext', { browserContextId }).catch(() => {}); };
-  return { send, ev, waitFor, go, shot, close, errors, targetId, browserContextId };
+  return { send, ev, waitFor, go, shot, close, errors, targetId, browserContextId, rzp, release };
 }
 
 const step = (p) => p.ev(`(document.querySelector('.wizard-step.active')||{}).id`);
 async function fillStep1(p, email, phone, name) {
   await p.ev(`document.querySelector('.js-open-modal').click()`); await sleep(700);
-  await p.ev(`(function(){const s=(id,v)=>{const e=document.getElementById(id);e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}))};s('field-name',${JSON.stringify(name || 'Asha Rao')});s('field-email',${JSON.stringify(email)});s('field-whatsapp',${JSON.stringify(phone)});document.getElementById('field-consent').click();})()`);
+  await p.ev(`(function(){const s=(id,v)=>{const e=document.getElementById(id);e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}))};s('field-name',${JSON.stringify(name || 'Asha Rao')});s('field-email',${JSON.stringify(email)});s('field-whatsapp',${JSON.stringify(phone)});document.getElementById('field-consent').click();})()`);
   await sleep(3200); // the form must be open 3 s (bot check)
 }
+// Runs before the page's own scripts, on every load of this page
+const early = (p, source) => p.send('Page.addScriptToEvaluateOnNewDocument', { source });
+// Our own API calls answer later (ms) or never (null); a call the page gives up on fails, as in a real browser
+const slowApi = (p, map) => early(p, `(function(){var rf=window.fetch,m=${JSON.stringify(map)};window.fetch=function(u,o){var k=Object.keys(m).find(function(x){return String(u).split('?')[0]===x});if(!k)return rf(u,o);
+return new Promise(function(res,rej){if(o&&o.signal)o.signal.addEventListener('abort',function(){rej(new DOMException('stopped','AbortError'))});if(m[k]!==null)setTimeout(function(){rf(u,o).then(res,rej)},m[k])})}})()`);
+const INSTAGRAM = 'Mozilla/5.0 (Linux; Android 14; Pixel 7 Build/UQ1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/126.0 Mobile Safari/537.36 Instagram 340.0.0.22.109 Android';
+const openForm = async (p) => { await p.ev(`document.querySelector('.js-open-modal').click()`); await sleep(900); };
 const pay = async (p, mode) => { await p.ev(`window.__qaMode=${JSON.stringify(mode)}`); await p.ev(`document.getElementById('btn-pay').click()`); };
 const pixel = (p) => p.ev(`(window.fbq&&window.fbq.queue||[]).map(a=>Array.from(a)).filter(a=>a[0]==='track'||a[0]==='trackCustom').map(a=>({name:a[1],value:(a[2]||{}).value,id:(a[3]||{}).eventID}))`);
 async function bookFirst(p) { await p.waitFor(`!!document.getElementById('btn-confirm-final-slot')&&!document.getElementById('btn-confirm-final-slot').disabled`, 10000); await p.ev(`document.getElementById('btn-confirm-final-slot').click()`); }
@@ -744,6 +761,153 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     const st2 = await get('/__fake/state');
     check(S, 'WhatsApp sends the rest (twice): step 3 is done, CompanyFormDone once', r1.matched && r2.matched && company(st2) === 1, [r1, r2, company(st2)]);
     check(S, 'no "Complete your details" email after that', !st2.mail.some(m => String(m.to).includes(email) && /One small step|details are still missing/.test(m.subject)), st2.mail.filter(m => String(m.to).includes(email)).map(m => m.subject));
+  }
+
+  // T. Instagram on Android: the page leaves for Razorpay at once and /api/lead never arrives: the lead is saved without
+  // paying. The app is closed (sessionStorage gone, localStorage kept) and opened again: "Welcome back", tick, pay
+  {
+    const S = 'T Instagram, back after closing the app'; const email = 'back.qa@skyline.in';
+    const p = await newPage(390, 844, INSTAGRAM);
+    await slowApi(p, { '/api/lead': null });
+    await p.go('/'); await fillStep1(p, email, '9876500101', 'Meera Nair');
+    const id = await (async () => { await pay(p, 'leave'); await p.waitFor(`location.pathname==='/__fake/state'`, 8000); return (String(await p.ev(`JSON.stringify(Object.assign({},localStorage))`)).match(/[0-9a-f]{8}-[0-9a-f-]{27}/) || [''])[0]; })();
+    await sleep(500);
+    const rec = await get('/__fake/lead?id=' + id);
+    check(S, 'never paid, /api/lead never arrived: the lead is on the server, with the unpaid follow-up', rec.lead && rec.lead.lead.email === email && !!rec.unpaid, rec);
+    const leads = async () => (await get('/__fake/state')).meta.filter(m => m.name === 'Lead' && m.id === id).length;
+    check(S, 'one server Lead with the visit\'s ID', (await leads()) === 1);
+    const kept = await p.ev(`JSON.stringify(Object.assign({},localStorage))`);
+    check(S, 'nothing personal in localStorage', !/Meera|Nair|back\.qa|98765/i.test(kept), kept);
+    await p.ev(`sessionStorage.clear(); true`);
+    await p.go('/');
+    check(S, 'the pop-up does not open by itself', !(await p.ev(`document.getElementById('intake-modal').classList.contains('active')`)));
+    const fields = `['field-name','field-email','field-whatsapp'].some(i=>document.getElementById(i).offsetParent!==null)`;
+    await openForm(p);
+    check(S, '"Welcome back, Meera. Your details are saved." with "Not you? Start again" and no boxes to fill', await p.ev(`/Welcome back, Meera\\. Your details are saved\\./.test(document.getElementById('wizard-step-1').innerText) && /Not you\\? Start again/.test(document.getElementById('wizard-step-1').innerText) && !${fields}`), await p.ev(`document.getElementById('wizard-step-1').innerText`));
+    check(S, 'the page has only the first name', !(await p.ev(`/Nair|back\\.qa|98765/i.test(document.documentElement.innerHTML)`)));
+    check(S, 'Pay needs the tick', await p.ev(`document.getElementById('btn-pay').disabled`));
+    await p.ev(`document.getElementById('field-consent').click(); true`);
+    await p.shot('T1-welcome-back');
+    const orders = (await get('/__fake/state')).orders;
+    await pay(p, 'ok');
+    check(S, 'paid -> step 2', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000), await step(p));
+    const o = await p.ev(`({redirect:!!__rzpOpts.redirect,email:__rzpOpts.prefill.email})`);
+    check(S, 'redirect mode, the saved email, the same order', o && o.redirect && o.email === email && (await get('/__fake/state')).orders === orders, o);
+    const px = await pixel(p);
+    check(S, 'Pixel: no FollowUpPayClick, no second Lead, InitiateCheckout and Purchase with the same IDs', !px.some(e => ['FollowUpPayClick', 'Lead'].includes(e.name)) && px.filter(e => e.name === 'InitiateCheckout').map(e => e.id).join() === id + '-checkout' && px.filter(e => e.name === 'Purchase').map(e => e.id).join() === id + '-pay', px);
+    check(S, 'still one server Lead', (await leads()) === 1);
+    // paid now: never "Welcome back" again
+    await p.ev(`sessionStorage.clear(); true`); await p.go('/'); await openForm(p);
+    check(S, 'paid, back again: step 2 as before', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 8000), await step(p));
+    check(S, 'no page errors', !p.errors.length, p.errors);
+    await p.close();
+  }
+
+  // U. "Not you? Start again", and an id the server doesn't know
+  {
+    const S = 'U not you / unknown visit'; const p = await newPage(390, 844);
+    await p.go('/'); await fillStep1(p, 'notyou.qa@skyline.in', '9876500102', 'Ravi Shah');
+    await pay(p, 'leave'); await p.waitFor(`location.pathname==='/__fake/state'`, 8000);
+    const first = (String(await p.ev(`JSON.stringify(Object.assign({},localStorage))`)).match(/[0-9a-f]{8}-[0-9a-f-]{27}/) || [''])[0];
+    await p.ev(`sessionStorage.clear(); true`); await p.go('/'); await openForm(p);
+    await p.ev(`document.getElementById('field-consent').click(); document.querySelector('.follow-up-again').click(); true`);
+    check(S, '"Not you?": empty boxes, no tick, no greeting', await p.ev(`!document.querySelector('.follow-up-line') && ['field-name','field-email','field-whatsapp'].every(i=>document.getElementById(i).offsetParent!==null && !document.getElementById(i).value) && !document.getElementById('field-consent').checked && document.getElementById('btn-pay').disabled`));
+    await p.shot('U1-not-you');
+    await fillStep1(p, 'someoneelse.qa@skyline.in', '9876500103', 'Kiran Rao');
+    await pay(p, 'ok');
+    check(S, 'the new person pays -> step 2', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000));
+    const px = await pixel(p); const ld = px.filter(e => e.name === 'Lead');
+    check(S, 'a new visit: one Lead with a new ID', ld.length === 1 && !!ld[0].id && ld[0].id !== first, px);
+    await p.close();
+    const q = await newPage(390, 844);
+    await early(q, `sessionStorage.setItem('sv_lead_event_id','${crypto.randomUUID()}')`);
+    await q.go('/'); await openForm(q);
+    check(S, 'an id the server doesn\'t know: the normal empty step 1', await q.ev(`!document.querySelector('.follow-up-line') && document.getElementById('field-name').offsetParent!==null`));
+    await q.close();
+  }
+
+  // V. Tap -> Razorpay with /api/lead and /api/check-email 3 s late; a late typo answer; a double tap; /api/lead never answers
+  {
+    const S = 'V Razorpay opens without waiting';
+    const timed = async (typedLate, n) => {
+      const p = await newPage(390, 844);
+      await slowApi(p, { '/api/lead': 3000, '/api/check-email': 3000 });
+      await p.go('/'); await fillStep1(p, `fast${n}.qa@skyline.in`, '987650011' + n);
+      const ms = await p.ev(`(async()=>{${typedLate ? `const e=document.getElementById('field-email');e.value='late${n}.qa@skyline.in';e.dispatchEvent(new Event('input',{bubbles:true}));` : ''}window.__qaMode='stay';const t=performance.now();document.getElementById('btn-pay').click();while(!window.__rzpOpts&&performance.now()-t<14000)await new Promise(r=>setTimeout(r,10));return Math.round(performance.now()-t)})()`);
+      await p.close(); return ms;
+    };
+    const a = await timed(false, 1), b = await timed(true, 2);
+    console.log(`TIMING tap to Razorpay: email check already back ${a} ms, email check not started before the tap ${b} ms`);
+    check(S, 'under 1 second, both ways', a < 1000 && b < 1000, [a, b]);
+
+    const p = await newPage(390, 844);
+    await early(p, `(function(){var rf=window.fetch;window.fetch=function(u,o){if(String(u)==='/api/lead')return new Promise(function(){});if(String(u)==='/api/check-email')return new Promise(function(r){setTimeout(function(){r(new Response(JSON.stringify({ok:true,suggestion:'typo.qa@gmail.com'}),{status:200,headers:{'Content-Type':'application/json'}}))},4500)});return rf(u,o)}})()`);
+    await p.go('/'); await fillStep1(p, 'typo.qa@gmial.com', '9876500113');
+    const before = (await get('/__fake/state')).orders;
+    await p.ev(`window.__qaMode='stay'; for(let i=0;i<4;i++)document.getElementById('btn-pay').click(); document.getElementById('intake-contact-form').requestSubmit(); true`);
+    check(S, 'no answer yet about the email, /api/lead never answers: Razorpay opens', await p.waitFor(`window.__opens===1`, 3000));
+    await sleep(2500);
+    const hint = `!!document.querySelector('#email-hint .email-hint-btn') && document.getElementById('email-hint').offsetParent!==null`;
+    check(S, 'the answer comes while paying: nothing on the page changes', !(await p.ev(hint)));
+    check(S, 'five taps: one order, opened once', (await get('/__fake/state')).orders === before + 1 && (await p.ev(`window.__opens`)) === 1);
+    await p.ev(`window.__rzpOpts.modal.ondismiss(); true`);
+    await p.waitFor(`!document.getElementById('btn-pay').disabled && (document.querySelector('.wizard-step.active')||{}).id==='wizard-step-1'`, 15000);
+    await p.ev(`document.getElementById('btn-pay').click(); true`); await sleep(1200);
+    check(S, 'back unpaid, next tap: the typo warning', (await p.ev(hint)) && (await p.ev(`window.__opens`)) === 1);
+    await p.ev(`document.getElementById('btn-pay').click(); true`);
+    check(S, 'only once: the tap after it opens Razorpay', await p.waitFor(`window.__opens===2`, 5000));
+    await p.close();
+  }
+
+  // W. Razorpay's script blocked, slow, and late: the message with the WhatsApp link, never a stuck button
+  {
+    const S = 'W Razorpay script'; const say = `(function(){const t=document.getElementById('wizard-step-1').innerText;return /We couldn’t open the payment page\\. Please check your connection and try again\\./.test(t)&&/Or WhatsApp us\\./.test(t)&&!document.getElementById('btn-pay').disabled})()`;
+    const p = await newPage(390, 844); p.rzp.mode = 'block';
+    await p.go('/'); check(S, 'not loaded with the page', p.rzp.asked === 0, p.rzp.asked);
+    await fillStep1(p, 'block.qa@skyline.in', '9876500121');
+    check(S, 'blocked: tried twice when the pop-up opens', p.rzp.asked === 2, p.rzp.asked);
+    await pay(p, 'ok');
+    check(S, 'blocked: the message with the WhatsApp link, the button works', await p.waitFor(say, 5000));
+    await p.shot('W1-blocked');
+    p.release(); await pay(p, 'ok');
+    check(S, 'not blocked any more: the next tap pays', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000));
+    await p.close();
+
+    const q = await newPage(390, 844); q.rzp.mode = 7000;
+    await q.go('/'); await fillStep1(q, 'slow.qa@skyline.in', '9876500122'); await pay(q, 'ok');
+    check(S, 'slow (7 s): opens when it arrives', await q.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 12000) && q.rzp.asked === 1, q.rzp.asked);
+    await q.close();
+
+    const r = await newPage(390, 844); r.rzp.mode = 'hold';
+    await r.go('/'); await fillStep1(r, 'late.qa@skyline.in', '9876500123'); await pay(r, 'ok');
+    const t = Date.now();
+    check(S, 'no answer at all: the message after two tries of 10 s', await r.waitFor(say, 25000) && r.rzp.asked === 2, r.rzp.asked);
+    console.log(`TIMING no script at all: message ${Math.round((Date.now() - t) / 1000)} s after the tap`);
+    r.release(); await sleep(600);
+    check(S, 'it arrives late: nothing opens by itself', !(await r.ev(`!!window.__rzpOpts`)));
+    await pay(r, 'ok');
+    check(S, 'the next tap uses it, without loading it again', await r.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000) && r.rzp.asked === 2, r.rzp.asked);
+    await r.close();
+  }
+
+  // X. Instagram with storage fully blocked; and the page restored as it was left after Razorpay's page (back button)
+  {
+    const S = 'X storage blocked / back button';
+    const p = await newPage(390, 844, INSTAGRAM);
+    await early(p, `['localStorage','sessionStorage'].forEach(function(k){Object.defineProperty(window,k,{get:function(){throw new DOMException('blocked','SecurityError')}})})`);
+    await p.go('/'); await fillStep1(p, 'nostore.qa@skyline.in', '9876500131'); await pay(p, 'ok');
+    check(S, 'storage blocked: paid -> step 2', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000), [await step(p), p.errors]);
+    check(S, 'storage blocked: no page errors', !p.errors.length, p.errors);
+    await p.close();
+    const q = await newPage(390, 844, INSTAGRAM);
+    await q.go('/'); await fillStep1(q, 'bfcache.qa@skyline.in', '9876500132'); await pay(q, 'stay');
+    await q.waitFor(`window.__opens===1`, 5000);
+    check(S, 'while Razorpay\'s page loads the button is off', await q.ev(`document.getElementById('btn-pay').disabled`));
+    await q.ev(`window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})); true`);
+    check(S, 'back on the page unpaid: Pay works again', await q.waitFor(`!document.getElementById('btn-pay').disabled`, 6000));
+    await pay(q, 'ok');
+    check(S, 'and pays -> step 2', await q.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000));
+    await q.close();
   }
 
   const failed = results.filter(r => !r.ok);
