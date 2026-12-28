@@ -24,7 +24,7 @@ The flow, end to end:
    that (role, leads range, problem) still saves, by the old rules. The state box (under the city) is
    filled from a city we know (`public/js/gst-states.js`, the browser's copy of `lib/gststates.js`; a test checks they
    match) and can be changed; for a city we don't know (e.g. "Delhi NCR") it is empty and must be picked; it is hidden
-   while a whole GSTIN gives the state. Place of supply: the GSTIN's state, else the chosen state, else (older records)
+   while there is no city yet, or a whole GSTIN gives the state. Place of supply: the GSTIN's state, else the chosen state, else (older records)
    the city's, else the invoice is held for Shubhang. The city is never written as the customer's address.
 5. **/thank-you**: "Payment received", confirm on WhatsApp, the briefing video; moving the call is limited to 2 moves,
    counted on our server.

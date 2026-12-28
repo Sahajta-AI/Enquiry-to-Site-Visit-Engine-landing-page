@@ -2250,7 +2250,7 @@ test('Step 3, the new form (28 Dec): what it needs; a page still open with the o
   const bad = (extra) => pay.validateCompany(Object.assign({}, NEW_ANSWERS, extra)).errors;
   assert.deepStrictEqual(bad({}), []);
   for (const leads of ['0', '7', '9999999', 450]) assert.deepStrictEqual(bad({ leads }), [], String(leads));
-  for (const leads of ['', '12345678', '1,000', '-5', '4.5', 'about 50', '300–1,000', '٣٠٠']) assert.deepStrictEqual(bad({ leads }), ['leads'], leads);
+  for (const leads of ['', '12345678', '1,000', '-5', '4.5', 'about 50', '500-600', '1.5k', '2 lakh', '300–1,000', '٣٠٠']) assert.deepStrictEqual(bad({ leads }), ['leads'], leads);
   for (const k of ['company', 'business', 'city', 'lead_sources', 'crm', 'first_call']) {
     assert.deepStrictEqual(bad({ [k]: ' ' }), [k]);
     assert.deepStrictEqual(bad({ [k]: undefined }), [k]);

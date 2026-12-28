@@ -732,6 +732,6 @@ body.ty {
 .ty-final-form .sf { --sf-bg: #FFF8E1; }
 @media (max-width: 400px) { /* the box is narrower than the pop-up */
   .ty-final-form .sf-line { font-size: 0.84rem; letter-spacing: -0.01em; }
-  .ty-final-form .sf-tiles .choice-chip { font-size: 0.75rem; }
+  .ty-final-form .sf-tiles .choice-chip { font-size: 0.75rem; font-size: min(0.75rem, 3.75vw); }
 }
 .ty-final-done { margin: 0; font-size: 1.05rem; font-weight: 700; color: var(--ty-green, #0B422A); }

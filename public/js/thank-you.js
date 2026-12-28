@@ -650,13 +650,25 @@
   function saveBooking() { try { sessionStorage.setItem('sv_booked', JSON.stringify(booking)); } catch (e) {} }
   function openDetailsForm() {
     var box = $('ty-final-form');
-    if (!box || !window.SVDetails || !box.hidden) return;
+    if (!box || !box.hidden) return;
+    if (!window.SVDetails) { // the form's file did not load: once more with a reload, then WhatsApp
+      try {
+        if (!sessionStorage.getItem('sv_form_reload')) {
+          sessionStorage.setItem('sv_form_reload', '1');
+          sessionStorage.setItem('sv_open_details', '1');
+          location.reload();
+          return;
+        }
+      } catch (e) {}
+      box.innerHTML = '<div class="cal-status">' + rsWhatsApp() + '</div>';
+    }
     show($('ty-final-btn'), false);
     show(box, true);
+    if (!window.SVDetails) return;
     window.SVDetails.mount(box, {
       booking: function () { return { details_code: booking.detailsCode }; },
       name: (booking.firstName || '').trim(),
-      when: rsWhen(booking.slotDate, booking.slotTime),
+      when: function () { return rsWhen(booking.slotDate, booking.slotTime); },
       onSaved: function (data) {
         booking.needsDetails = false;
         booking.detailsDone = true; // point 12 (6 Dec): "✓ Details received." stays after a reload
