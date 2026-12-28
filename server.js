@@ -694,6 +694,16 @@ app.post('/api/whatsapp-answers', async (req, res) => {
   }
 });
 
+// Shubhang moves a call (from the WhatsApp inbox, signed like the route above): the call is taken off his calendar and the
+// answer has the link to pick a new time with the same payment
+app.post('/api/bookings/release', async (req, res) => {
+  const secret = process.env.SITE_SHARED_SECRET;
+  if (!secret) return res.status(503).json({ ok: false, error: 'SITE_SHARED_SECRET is not set' });
+  if (!lwebhook.verifySignature(req.rawBody || '', req.headers['x-sahajta-signature'], secret)) return res.status(401).json({ ok: false });
+  const out = await lpayments.releaseCall(req.body || {});
+  res.status(out.status).json(out.body);
+});
+
 // Razorpay's webhook (Fee flow 07): payment.captured, payment.failed, order.paid, refund.processed
 app.post('/api/razorpay-webhook', async (req, res) => {
   const out = await lpayments.webhook(req.rawBody || '', req.headers, req.body).catch(err => {
@@ -755,7 +765,7 @@ app.post('/api/submit-lead', async (req, res) => {
     const b = paid.rec.booking || {};
     // A retry for the same time gets that booking back; any other time: one call per payment
     if (b.slotDate === req.body.slotDate && b.slotTime === req.body.slotTime) {
-      return res.status(200).json({ success: true, ok: true, test: !!paid.rec.test, whatsappNumber: config.WHATSAPP_NUMBER, rescheduleUrl: b.rescheduleUrl || null, bookingCode: b.bookingCode || '', detailsCode: paid.rec.company ? '' : (paid.rec.detailsCode || ''), lead: { name: paid.rec.name } });
+      return res.status(200).json({ success: true, ok: true, test: !!paid.rec.test, whatsappNumber: config.WHATSAPP_NUMBER, rescheduleUrl: b.rescheduleUrl || null, bookingCode: b.bookingCode || '', detailsCode: paid.rec.company ? '' : (paid.rec.detailsCode || ''), step3Done: !!paid.rec.company, lead: { name: paid.rec.name } });
     }
     // Fee flow 05 (6 Dec, point 11): the booking's reply was lost and another time was picked. The asker owns this payment
     // (its visit id or its link's code): that booking (its own time) and its details code come back, so step 3 opens
@@ -780,6 +790,7 @@ app.post('/api/submit-lead', async (req, res) => {
   if (!(await lpayments.claimBooking(payId).catch(() => true))) return fail(409, 'busy', BOOKING_ERROR);
   let payUsed = false;
   let detailsCode = '';
+  let step3Done = false; // answered for an earlier booking of this payment: never asked again
   res.once('finish', () => { if (!payUsed) lpayments.releaseBooking(payId); });
 
   const {
@@ -972,6 +983,7 @@ app.post('/api/submit-lead', async (req, res) => {
   try {
     const usedRec = await lpayments.useForBooking(payId, { uid: bookingUid, slotDate, slotTime, rescheduleUrl, bookingCode, start: startDt.toISOString() });
     detailsCode = (usedRec && usedRec.detailsCode) || '';
+    step3Done = !!(usedRec && usedRec.company);
     payUsed = true;
   } catch (useErr) {
     console.error('⚠️ [Payment not marked used]:', logsafe.safe(useErr.message));
@@ -1001,6 +1013,7 @@ app.post('/api/submit-lead', async (req, res) => {
     rescheduleUrl,
     bookingCode,
     detailsCode, // Fee flow 05 point 5: the "Complete your details" link on the thank-you page
+    step3Done,
     lead: { name, company, email, bookedSlot: bookedSlot || 'Pending calendar confirmation' }
   });
 

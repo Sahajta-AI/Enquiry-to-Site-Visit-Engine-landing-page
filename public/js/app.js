@@ -1396,17 +1396,19 @@ document.addEventListener('DOMContentLoaded', () => {
       rescheduleUrl: (result && result.rescheduleUrl) || '',
       bookingCode: (result && result.bookingCode) || '', // "Ref …" on the WhatsApp confirm message
       detailsCode: (result && result.detailsCode) || '', // Fee flow 05 point 5: "Complete your details" (/?d=)
-      needsDetails: !!(result && result.detailsCode)
+      needsDetails: !!(result && result.detailsCode && !result.step3Done)
     };
     ss.set('sv_booked', JSON.stringify(booked));
     // Step 3 is saved by this booking's own code: works for every way in (this visit, a /?p= or a /?r= link; review
     // point 4: a /?r= booking used to send no id at all)
     bookedDetailsCode = booked.detailsCode;
-    bookedDetails = booked.detailsCode;
+    bookedDetails = booked.needsDetails ? booked.detailsCode : '';
     wizardState.booked = true;
     leaveArmed = false;
     isSubmittingLead = false;
     bookingTest = !!(result && result.test);
+    // A new time for a call that was moved, with step 3 answered before: nothing left to ask
+    if (result && result.step3Done) { finishToThankYou(); return; }
     // Step 3: company details. "✓ Slot saved: {day, date, time}" (Fee flow 05, 5 Dec)
     const whenEl = document.getElementById('slot-saved-when');
     if (whenEl) {

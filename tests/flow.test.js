@@ -49,6 +49,8 @@ let publishDown = false;   // the queue refuses new jobs
 const calBookingPosts = [];
 const calCancels = [];      // bookings our code cancelled in Cal.com
 let calCancelFails = false;
+let calOnCancel = null;     // what happens inside Cal.com's cancel: async (uid) => an answer, a throw, or nothing (it goes through)
+const calMovedTo = {};     // uid -> the booking it was moved to, in Cal.com's own record
 const metaCalls = [];      // events sent to Meta
 let calMode = 'ok';        // 'ok' | 'refuse' | 'timeout'
 let slotsMode = 'ok';      // 'ok' | 'fail'
@@ -109,13 +111,17 @@ global.fetch = async (url, opts) => {
   if (/api\.cal\.com\/v2\/bookings\/[^?]+$/.test(url) && (opts.method || 'GET') === 'GET') {
     const uid = decodeURIComponent(url.split('/').pop());
     if (calDown.has(uid)) return json({ error: 'down' }, 503);
-    return json({ data: { status: calStatus[uid] || 'accepted', start: calStart[uid] || '2027-11-10T10:35:00.000Z', meetingUrl: calNoMeet.has(uid) ? '' : 'https://meet.google.com/live-link', eventTypeId: calEventType[uid] || 7785231, ...(calMeta[uid] ? { metadata: calMeta[uid] } : {}), ...(uid === 'bk-move' ? { attendees: [{ email: 'move@example.com' }] } : {}),
+    return json({ data: { status: calStatus[uid] || 'accepted', start: calStart[uid] || '2027-11-10T10:35:00.000Z', meetingUrl: calNoMeet.has(uid) ? '' : 'https://meet.google.com/live-link', eventTypeId: calEventType[uid] || 7785231, ...(calMeta[uid] ? { metadata: calMeta[uid] } : {}), ...(calMovedTo[uid] ? { rescheduledToUid: calMovedTo[uid] } : {}), ...(uid === 'bk-move' ? { attendees: [{ email: 'move@example.com' }] } : {}),
       // Fee flow 13 (6 Dec): who moved or cancelled it, as Cal.com's own record says (calWho), and the host
       rescheduledByEmail: (calWho[uid] || {}).moved || '', cancelledByEmail: (calWho[uid] || {}).cancelled || '', hosts: [{ email: 'shubhang@sahajta.com' }] } });
   }
   if (/api\.cal\.com\/v2\/bookings\/[^/?]+\/cancel$/.test(url) && opts.method === 'POST') {
     if (calCancelFails) return json({ error: 'refused' }, 400);
-    calCancels.push({ uid: decodeURIComponent(url.split('/').slice(-2)[0]), reason: JSON.parse(opts.body).cancellationReason });
+    const uid = decodeURIComponent(url.split('/').slice(-2)[0]);
+    const other = calOnCancel && await calOnCancel(uid);
+    if (other) return other;
+    calCancels.push({ uid, reason: JSON.parse(opts.body).cancellationReason });
+    calStatus[uid] = 'cancelled';
     return json({ status: 'success' });
   }
   if (/api\.cal\.com\/v2\/bookings\/[^/?]+\/reschedule$/.test(url) && opts.method === 'POST') {
@@ -320,7 +326,7 @@ async function runQueue(until) {
     results.push((await r.json()).result);
   }
 }
-const reset = () => { store._resetMemory(); sent.length = alertsSent.length = published.length = calBookingPosts.length = calCancels.length = 0; calCancelFails = false; for (const k of Object.keys(threads)) delete threads[k]; for (const k of Object.keys(calStatus)) delete calStatus[k]; for (const k of Object.keys(calEventType)) delete calEventType[k]; rescheduleCalls.length = 0; takenStarts.length = 0; refuseStarts.length = 0; noNewUid = false; for (const k of Object.keys(calStart)) delete calStart[k]; for (const k of Object.keys(calMeta)) delete calMeta[k]; for (const k of Object.keys(calWho)) delete calWho[k]; calDown.clear(); calWhoPinned.clear(); rescheduleTimesOut = false; calNoMeet.clear(); for (const k of Object.keys(calByEmail)) delete calByEmail[k]; gmailFailures = 0; gmailFailStatus = 500; gmailLateReply = false; publishDown = false; metaCalls.length = 0; calMode = 'ok'; slotsMode = 'ok'; calUpcoming.length = 0; calUpcomingDown = false; slotGone = false; phoneSearchDown = false; searchHangs = false; monthSlots = {}; eventNotice = 960; rzpOrders.length = 0; for (const k of Object.keys(rzpPayments)) delete rzpPayments[k]; rzpOrderDown = false; rzpMissingStatus = 400; metaDownFor = 0; metaDownStatus = 503; metaLeadDelay = 0; };
+const reset = () => { store._resetMemory(); sent.length = alertsSent.length = published.length = calBookingPosts.length = calCancels.length = 0; calCancelFails = false; calOnCancel = null; for (const k of Object.keys(calMovedTo)) delete calMovedTo[k]; for (const k of Object.keys(threads)) delete threads[k]; for (const k of Object.keys(calStatus)) delete calStatus[k]; for (const k of Object.keys(calEventType)) delete calEventType[k]; rescheduleCalls.length = 0; takenStarts.length = 0; refuseStarts.length = 0; noNewUid = false; for (const k of Object.keys(calStart)) delete calStart[k]; for (const k of Object.keys(calMeta)) delete calMeta[k]; for (const k of Object.keys(calWho)) delete calWho[k]; calDown.clear(); calWhoPinned.clear(); rescheduleTimesOut = false; calNoMeet.clear(); for (const k of Object.keys(calByEmail)) delete calByEmail[k]; gmailFailures = 0; gmailFailStatus = 500; gmailLateReply = false; publishDown = false; metaCalls.length = 0; calMode = 'ok'; slotsMode = 'ok'; calUpcoming.length = 0; calUpcomingDown = false; slotGone = false; phoneSearchDown = false; searchHangs = false; monthSlots = {}; eventNotice = 960; rzpOrders.length = 0; for (const k of Object.keys(rzpPayments)) delete rzpPayments[k]; rzpOrderDown = false; rzpMissingStatus = 400; metaDownFor = 0; metaDownStatus = 503; metaLeadDelay = 0; };
 
 test('8.1: a booking sends the first email at once; the same webhook twice sends one; a wrong secret sends none', async () => {
   reset();
@@ -3963,5 +3969,281 @@ test('Step 3 from everywhere at the same moment: no answer is lost and it is fin
     await lafter._idle();
     assert.strictEqual((await v.rec()).company.company, 'Skyline Homes', 'the form that was pressed');
     assert.strictEqual(v.done().length, 1);
+  });
+});
+
+// ---------- "Move the call" (28 Dec): POST /api/bookings/release from the WhatsApp inbox ----------
+const release = async (uid, secret) => {
+  const raw = JSON.stringify({ event: 'release_call', booking_uid: uid, sent_at: new Date().toISOString() });
+  const r = await rawPost('/api/bookings/release', raw, secret === null ? {} : { 'x-sahajta-signature': sign(raw, secret || 'inboxsec') });
+  const out = { status: r.status, body: await r.json() };
+  await lafter._idle();
+  return out;
+};
+const cancelHook = (uid, email, md, over) => JSON.stringify({ triggerEvent: 'BOOKING_CANCELLED', payload: Object.assign({
+  uid, eventTypeId: 7785231, startTime: '2027-11-10T10:35:00.000Z', cancelledBy: 'shubhang@sahajta.com', organizer: { email: 'shubhang@sahajta.com' },
+  attendees: [{ name: 'Mo Ver', email, timeZone: 'Asia/Kolkata' }], metadata: md
+}, over || {}) });
+const codeOf = (link) => link.split('/?p=')[1];
+// withInbox, plus: pick (a new time through the link, never paying) and what the person was emailed
+async function withRelease(email, phone, fn) {
+  await withInbox(email, phone, async (v) => {
+    sent.length = published.length = 0;
+    const md = { paid: 'yes', lead_event_id: v.id };
+    await fn(Object.assign(v, {
+      md, uid: (await v.rec()).booking.uid,
+      cancelled: (uid, over) => sendWebhook(cancelHook(uid, email, md, over)),
+      pick: async (link) => { const r = await (await rawPost('/api/submit-lead', slotFor({ pay_code: codeOf(link), slotTime: '03:00 PM' }))).json(); await lafter._idle(); return r; },
+      opens: async (link) => (await rawPost('/api/pay/resume', { code: codeOf(link) })).json(),
+      toLead: () => sent.filter(e => e.to === email),
+      alerts: () => sent.filter(e => e.to === 'alerts@example.test').map(e => e.subject)
+    }));
+  });
+}
+const freed = (rec) => rec.status === 'paid' && !rec.booking;
+
+test('Move the call: the call leaves the calendar, the link books a new time with the same payment, again and again; no email, no alert, no move used, the one free re-book stays; the same request twice gives the same link', async () => {
+  await withRelease('mv1@example.com', '9822255501', async (v) => {
+    assert.deepStrictEqual([(await release(v.uid, 'other')).status, (await release(v.uid, null)).status], [401, 401]);
+    delete process.env.SITE_SHARED_SECRET;
+    assert.strictEqual((await release(v.uid)).status, 503);
+    process.env.SITE_SHARED_SECRET = 'inboxsec';
+    assert.strictEqual(calCancels.length, 0);
+
+    await store.update('pay:' + v.id, { moves: 1, reentitled: { at: 1, reason: 'x' } }); // one move and the free re-book used before
+    const orders = rzpOrders.length;
+    let uid = v.uid;
+    for (let round = 1; round <= 3; round++) {
+      const a = await release(uid);
+      assert.deepStrictEqual([a.status, a.body.ok, a.body.status], [200, true, 'released']);
+      assert.match(a.body.link, /^https:\/\/preview\.example\.test\/\?p=[A-Za-z0-9_-]{22}$/);
+      assert.deepStrictEqual(calCancels.map(c => c.uid).at(-1), uid);
+      await v.cancelled(uid);
+      const rec = await v.rec();
+      assert.ok(freed(rec));
+      assert.deepStrictEqual([rec.moves, rec.reentitled.at], [1, 1]);
+      assert.deepStrictEqual((await release(uid)).body, { ok: true, status: 'already', link: a.body.link });
+      assert.strictEqual(calCancels.length, round, 'never cancelled twice');
+      assert.deepStrictEqual(await v.opens(a.body.link), { ok: true, firstName: 'Pay' });
+      // the same phone, the site opened again; and another phone or visit: never a second payment
+      const st = await payStatus('lead_event_id=' + v.id);
+      assert.deepStrictEqual([st.status, st.booked, st.used, st.cancelCheck], ['paid', false, undefined, undefined]);
+      assert.strictEqual((await payOrder(v.b)).body.paid, true);
+      assert.deepStrictEqual([v.toLead().length, v.alerts()], [0, []]);
+      const other = await payOrder(step1({ email: round === 1 ? 'mv1@example.com' : 'else@example.com', whatsapp_number: '9822255501' }));
+      assert.deepStrictEqual([other.status, other.body.code], [409, 'already-paid']);
+      await lafter._idle();
+      sent.length = 0;
+      const booked = await v.pick(a.body.link);
+      assert.strictEqual(booked.success, true);
+      const now = await v.rec();
+      assert.ok(now.booking.uid && now.booking.uid !== uid);
+      assert.strictEqual((await release(uid)).body.status, 'already', 'the old uid never touches the new call');
+      assert.strictEqual((await v.rec()).booking.uid, now.booking.uid);
+      uid = now.booking.uid;
+    }
+    assert.strictEqual(rzpOrders.length, orders, 'no new order');
+    // the new booking gets its normal email
+    sent.length = 0;
+    await sendWebhook(webhookBody({ uid, attendees: [{ name: 'Pay Person', email: 'mv1@example.com', timeZone: 'Asia/Kolkata' }], metadata: v.md }));
+    assert.strictEqual(v.toLead().length, 1);
+    assert.match(v.toLead()[0].subject, /^Your Lead Conversion Clarity Call is scheduled/);
+  });
+});
+
+test('Move the call: Cal.com\'s webhooks before our code is done, twice and hours later never count as a cancel, a new booking or a move, and never touch the new call', async () => {
+  await withRelease('mv2@example.com', '9822255502', async (v) => {
+    calWho[v.uid] = { cancelled: 'shubhang@sahajta.com' };
+    calOnCancel = async (uid) => { calStatus[uid] = 'cancelled'; calOnCancel = null; await v.cancelled(uid); calCancels.push({ uid }); return json({ status: 'success' }); };
+    const a = await release(v.uid);
+    assert.deepStrictEqual([a.body.ok, a.body.status], [true, 'released']);
+    await v.cancelled(v.uid);
+    assert.ok(freed(await v.rec()));
+    assert.strictEqual((await v.rec()).reentitled, undefined);
+    // the first webhooks of the old booking, late: no booking email, not linked again
+    await sendWebhook(webhookBody({ uid: v.uid, attendees: [{ name: 'Mo', email: 'mv2@example.com', timeZone: 'Asia/Kolkata' }], metadata: v.md }));
+    await sendWebhook(movedHook(v.uid, 'bk-before', 'mv2@example.com', v.md));
+    assert.ok(freed(await v.rec()));
+    await v.pick(a.body.link);
+    const now = (await v.rec()).booking.uid;
+    await v.cancelled(v.uid);
+    await sendWebhook(movedHook(v.uid, 'bk-before', 'mv2@example.com', v.md));
+    const rec = await v.rec();
+    assert.deepStrictEqual([rec.booking.uid, rec.booking.cancelledAt, rec.booking.cancelPending, rec.reentitled, rec.moves || 0], [now, undefined, undefined, undefined, 0]);
+    assert.deepStrictEqual([v.toLead().length, v.alerts()], [0, []]);
+    // the new call cancelled by the host the usual way: the usual rules, still once
+    calWho[now] = { cancelled: 'shubhang@sahajta.com' }; calStatus[now] = 'cancelled';
+    await v.cancelled(now);
+    assert.ok((await v.rec()).reentitled);
+    assert.deepStrictEqual(v.alerts(), ['Their payment can book again']);
+  });
+});
+
+test('Move the call: nothing is queued or sent for the old call or for "paid but did not pick"; step 3 answered before is not asked again and reaches the inbox for the new booking; not answered: its emails go for the new call', async () => {
+  await withRelease('mv3@example.com', '9822255503', async (v) => {
+    const a = await release(v.uid);
+    for (const n of [1, 2]) {
+      assert.strictEqual(await lpay.runRecovery(v.id, n), 'skipped:released');
+      assert.strictEqual(await lpay.runDetailsEmail(v.id, n, v.uid), 'skipped:not-booked');
+    }
+    const b = await v.pick(a.body.link);
+    assert.deepStrictEqual([b.step3Done, /^[A-Za-z0-9_-]{22}$/.test(b.detailsCode)], [false, true]);
+    const second = (await v.rec()).booking.uid;
+    assert.strictEqual(await lpay.runDetailsEmail(v.id, 1, v.uid), 'skipped:other-booking');
+    assert.ok((await jobsOf('details-email')).some(j => j.payload.uid === second && j.payload.n === 1));
+    await v.submit(ANSWERS);
+    const c = await release(second);
+    assert.strictEqual((await v.rec()).company.company, 'Skyline Homes', 'kept');
+    inboxPosts.length = published.length = 0;
+    const d = await v.pick(c.body.link);
+    assert.strictEqual(d.step3Done, true);
+    assert.deepStrictEqual((await jobsOf('details-email')).length, 0);
+    await runQueue();
+    const third = (await v.rec()).booking.uid;
+    assert.deepStrictEqual(inboxPosts.map(p => [p.body.booking_uid, p.body.answers.company]), [[third, 'Skyline Homes']]);
+    assert.strictEqual(v.toLead().length, 0);
+  });
+});
+
+test('Move the call: what is refused, and why', async () => {
+  await withRelease('mv4@example.com', '9822255504', async (v) => {
+    const code = async (uid) => { const r = await release(uid); assert.strictEqual(r.status, 200); return r.body.ok ? r.body.status : r.body.code; };
+    const n = calCancels.length;
+    calEventType['bk-elsewhere'] = 42;
+    assert.deepStrictEqual([await code(''), await code('bk-elsewhere'), await code('bk-free')], ['not-found', 'not-found', 'not-paid']);
+    calStart[v.uid] = new Date(Date.now() - 60000).toISOString();
+    assert.strictEqual(await code(v.uid), 'call-over', 'started a minute ago');
+    delete calStart[v.uid];
+    calStatus[v.uid] = 'cancelled';
+    assert.strictEqual(await code(v.uid), 'cancelled', 'before its webhook');
+    await v.cancelled(v.uid, { cancelledBy: 'mv4@example.com' });
+    assert.strictEqual(await code(v.uid), 'cancelled');
+    assert.strictEqual((await payStatus('lead_event_id=' + v.id)).used, true, 'their own cancel still uses the payment');
+    await store.update('pay:' + v.id, { status: 'refunded' });
+    assert.strictEqual(await code(v.uid), 'refunded');
+    assert.strictEqual(calCancels.length, n, 'nothing was cancelled');
+  });
+  // the host cancelled it by hand (the usual free re-book): final too
+  await withRelease('mv4b@example.com', '9822255505', async (v) => {
+    calWho[v.uid] = { cancelled: 'shubhang@sahajta.com' }; calStatus[v.uid] = 'cancelled';
+    await v.cancelled(v.uid);
+    assert.ok((await v.rec()).reentitled);
+    assert.deepStrictEqual((await release(v.uid)).body, { ok: false, code: 'cancelled' });
+  });
+});
+
+test('Move the call: a refund after it: nothing to cancel, no "still has a call" alert, and the link says why; asked again: refunded', async () => {
+  await withRelease('mv5@example.com', '9822255506', async (v) => {
+    const a = await release(v.uid);
+    const rec = await v.rec();
+    await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_mv5', payment_id: rec.paymentId, amount: 29900 } }, payment: { entity: rzpPayments[rec.paymentId] } } });
+    await lafter._idle();
+    assert.strictEqual((await v.rec()).status, 'refunded');
+    assert.strictEqual(calCancels.length, 1);
+    assert.deepStrictEqual(v.alerts(), []);
+    assert.deepStrictEqual(await v.opens(a.body.link), { ok: false, reason: 'refunded' });
+    assert.deepStrictEqual((await release(v.uid)).body, { ok: false, code: 'refunded' });
+  });
+});
+
+test('Move the call: after a move, the old uid and the new one both find the call; a move whose webhook never came; a booking Shubhang made by hand in Cal.com', async () => {
+  await withRelease('mv6@example.com', '9822255507', async (v) => {
+    await sendWebhook(movedHook('bk-mv6-b', v.uid, 'mv6@example.com', v.md));
+    const a = await release(v.uid);
+    assert.deepStrictEqual([a.body.status, calCancels.at(-1).uid], ['released', 'bk-mv6-b']);
+    assert.strictEqual((await release('bk-mv6-b')).body.status, 'already');
+    await v.pick(a.body.link);
+    const c = (await v.rec()).booking.uid;
+    for (const old of [v.uid, 'bk-mv6-b']) assert.strictEqual((await release(old)).body.status, 'already');
+    assert.strictEqual((await v.rec()).booking.uid, c, 'the new call is left alone');
+    // moved at Cal.com, the webhook lost: the call that is on is the one that goes, and the late webhook changes nothing
+    calStatus[c] = 'cancelled'; calMovedTo[c] = 'bk-mv6-d';
+    assert.deepStrictEqual([(await release(c)).body.status, calCancels.at(-1).uid], ['released', 'bk-mv6-d']);
+    await sendWebhook(movedHook('bk-mv6-d', c, 'mv6@example.com', v.md));
+    await v.cancelled(c, { rescheduled: true });
+    await v.cancelled('bk-mv6-d');
+    assert.ok(freed(await v.rec()));
+    // Shubhang books them by hand with a new time: the payment is used by it, and it can be moved like any other
+    sent.length = 0;
+    await sendWebhook(webhookBody({ uid: 'bk-hand', attendees: [{ name: 'Mo', email: 'mv6@example.com', timeZone: 'Asia/Kolkata' }], metadata: {} }));
+    assert.strictEqual((await v.rec()).booking.uid, 'bk-hand');
+    assert.strictEqual((await release('bk-hand')).body.status, 'released');
+    sent.length = 0;
+    await sendWebhook(cancelHook('bk-hand', 'mv6@example.com', {}));
+    assert.ok(freed(await v.rec()));
+    assert.deepStrictEqual(v.alerts(), []);
+  });
+});
+
+test('Move the call: Cal.com slow or down, the store failing half way, two requests at once: the payment is free only when the call is off, and it always ends right', async () => {
+  const timeout = () => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); };
+  // too slow, but it did cancel: asked, and done
+  await withRelease('mv7@example.com', '9822255508', async (v) => {
+    calOnCancel = async (uid) => { calStatus[uid] = 'cancelled'; timeout(); };
+    assert.strictEqual((await release(v.uid)).body.status, 'released');
+    assert.ok(freed(await v.rec()));
+  });
+  // too slow and can't be asked either: "try again", the payment untouched; its webhook finishes it and Shubhang gets the link
+  await withRelease('mv8@example.com', '9822255509', async (v) => {
+    calOnCancel = async (uid) => { calDown.add(uid); timeout(); };
+    assert.deepStrictEqual(await release(v.uid), { status: 503, body: { ok: false, code: 'try-again' } });
+    assert.strictEqual((await v.rec()).booking.uid, v.uid);
+    await v.cancelled(v.uid);
+    assert.ok(freed(await v.rec()));
+    assert.deepStrictEqual(v.alerts(), ['A call was moved after all']);
+    assert.match(sent.at(-1).text, /\/\?p=[A-Za-z0-9_-]{22}/);
+    assert.strictEqual((await release(v.uid)).body.status, 'already');
+  });
+  // no webhook and nobody asks again: our own check 2 minutes later finishes it
+  await withRelease('mv9@example.com', '9822255510', async (v) => {
+    calOnCancel = async (uid) => { calDown.add(uid); timeout(); };
+    await release(v.uid);
+    calDown.clear(); calStatus[v.uid] = 'cancelled';
+    published.splice(0, published.length, ...published.filter(p => !p.ran).slice(-1));
+    assert.deepStrictEqual(await runQueue(), ['released']);
+    assert.ok(freed(await v.rec()));
+  });
+  // Cal.com refused and the call is still on: nothing changed, and a later cancel by the lead is the lead's
+  await withRelease('mv10@example.com', '9822255511', async (v) => {
+    calCancelFails = true;
+    assert.strictEqual((await release(v.uid)).status, 503);
+    assert.strictEqual((await payStatus('lead_event_id=' + v.id)).booked, true);
+    published.splice(0, published.length, ...published.slice(-1));
+    assert.deepStrictEqual(await runQueue(), ['still-on']);
+    calStatus[v.uid] = 'cancelled';
+    await v.cancelled(v.uid, { cancelledBy: 'mv10@example.com' });
+    assert.strictEqual((await payStatus('lead_event_id=' + v.id)).used, true);
+  });
+  // Cal.com can't be asked at all: nothing is touched
+  await withRelease('mv11@example.com', '9822255512', async (v) => {
+    calDown.add(v.uid);
+    assert.strictEqual((await release(v.uid)).status, 503);
+    assert.deepStrictEqual([calCancels.length, (await v.rec()).booking.uid], [0, v.uid]);
+  });
+  // the store fails at each write after the cancel, one after another: asked again, it ends the same
+  await withRelease('mv12@example.com', '9822255513', async (v) => {
+    const real = { set: store.set, update: store.update };
+    const failing = ['paycode:', 'paidemail:', 'pay:', 'released:'];
+    let off = false;
+    calOnCancel = async (uid) => { off = true; calOnCancel = null; calStatus[uid] = 'cancelled'; return json({ status: 'success' }); };
+    const bad = (k) => { if (off && failing.length && String(k).startsWith(failing[0])) { failing.shift(); throw new Error('store down'); } };
+    store.set = async (k, ...r) => { bad(k); return real.set(k, ...r); };
+    store.update = async (k, ...r) => { if (String(k).startsWith('pay:')) bad(k); return real.update(k, ...r); };
+    try {
+      for (let i = 0; i < 4; i++) assert.strictEqual((await release(v.uid)).status, 503, 'try ' + i);
+      const r = await release(v.uid);
+      assert.strictEqual(r.body.ok, true);
+      assert.deepStrictEqual(await v.opens(r.body.link), { ok: true, firstName: 'Pay' });
+      assert.ok(await store.get('paidemail:mv12@example.com'));
+    } finally { Object.assign(store, real); }
+    await v.cancelled(v.uid);
+    assert.strictEqual((await v.rec()).reentitled, undefined);
+  });
+  // two at once: one cancel, both get the link
+  await withRelease('mv13@example.com', '9822255514', async (v) => {
+    const [x, y] = await Promise.all([release(v.uid), release(v.uid)]);
+    assert.deepStrictEqual([x.body.status, y.body.status].sort(), ['already', 'released']);
+    assert.strictEqual(x.body.link, y.body.link);
+    assert.strictEqual(calCancels.length, 1);
   });
 });

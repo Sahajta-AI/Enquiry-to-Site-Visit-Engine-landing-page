@@ -2631,3 +2631,58 @@ test('Fee flow 17 point 13: a state Odoo can\'t find (GSTIN for Ladakh, no such 
     assert.match(body, /Odoo has no Indian state named "Ladakh"/);
   } finally { delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }
 });
+
+test('"Move the call" (28 Dec): one note, the old time\'s reminders gone, the stage stays Call Scheduled, no "get the call rebooked"; the cancel webhook adds nothing; the new booking works as usual; Odoo down: tried again', async () => {
+  for (const isV2 of [true, false]) {
+    if (isV2) v2on(); else reset();
+    process.env.SITE_SHARED_SECRET = 'inboxsec';
+    try {
+      const b = leadBody({ whatsapp_number: '9811121314' });
+      await sendLead(b);
+      const md = { lead_event_id: b.lead_event_id, paid: 'yes', lead_channel: 'meta_ads' };
+      const start = inDays(3, 10).toISOString();
+      const say = (trigger, uid, over) => hook(trigger, uid, b.email, start, Object.assign({ metadata: md }, over || {}));
+      const release = async (uid) => {
+        const raw = JSON.stringify({ booking_uid: uid });
+        const r = await rawPost('/api/bookings/release', raw, { 'x-sahajta-signature': crypto.createHmac('sha256', 'inboxsec').update(raw).digest('hex') });
+        const out = await r.json();
+        await require(path.join(tmp, 'lib', 'after.js'))._idle();
+        return out;
+      };
+      const pays = require(path.join(tmp, 'lib', 'payments.js'));
+      const book = async (uid) => {
+        calBookings[uid] = { uid, status: 'accepted', start, eventTypeId: 7785231, metadata: md };
+        await pays.useForBooking(b.lead_event_id, { uid, start });
+        await say('BOOKING_CREATED', uid);
+      };
+      await book('bk-rel1');
+      const l = leads[0];
+      assert.strictEqual(l.stage_id, STAGES['Call Scheduled']);
+      const reminders = titlesOf(l.id);
+      notes.length = 0;
+      assert.strictEqual((await release('bk-rel1')).status, 'released');
+      calBookings['bk-rel1'].status = 'cancelled';
+      await say('BOOKING_CANCELLED', 'bk-rel1');
+      await say('BOOKING_CANCELLED', 'bk-rel1');
+      await say('BOOKING_CREATED', 'bk-rel1');
+      assert.deepStrictEqual(notesOf(l.id), ['Shubhang moved the call. A link to pick a new time was sent on WhatsApp.']);
+      assert.strictEqual(leads[0].stage_id, STAGES['Call Scheduled']);
+      const callOnes = ['Personal message the evening before the call', 'WhatsApp: call-day reminder', 'After the call: update the stage'];
+      assert.ok(reminders.some(x => /evening|call-day/.test(x)));
+      assert.ok(!titlesOf(l.id).some(x => callOnes.includes(x) || /evening|call-day|rebooked|call booked/.test(x)), titlesOf(l.id).join());
+      await book('bk-rel2');
+      assert.deepStrictEqual(titlesOf(l.id), reminders, 'the new time\'s reminders');
+      // Odoo down when it is moved again, and back only after they have picked: the note comes, the new reminders stay
+      odooDown = true; queued.length = 0;
+      assert.strictEqual((await release('bk-rel2')).status, 'released');
+      odooDown = false;
+      calBookings['bk-rel2'].status = 'cancelled';
+      await book('bk-rel3');
+      notes.length = 0;
+      const job = (await jobsQueued()).find(j => j.kind === 'odoo-released');
+      assert.strictEqual(await require(path.join(tmp, 'lib', 'tasks.js')).runJob(job), 'noted');
+      assert.strictEqual(notesOf(l.id).length, 1);
+      assert.deepStrictEqual(titlesOf(l.id), reminders);
+    } finally { delete process.env.SITE_SHARED_SECRET; }
+  }
+});
