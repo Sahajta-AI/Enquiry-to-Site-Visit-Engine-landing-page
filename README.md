@@ -140,7 +140,12 @@ checking. We'll email you as soon as it's confirmed" with "Try again" after 30 s
 background (a payment that lands goes to step 2). A refunded visit gets a new order. "Already paid" emails the link
 first, then says "We've just emailed you…" (or "Check your email…" when the hourly cap skipped it), with "Didn't get
 the email? WhatsApp us"; a different typed email alerts Shubhang with both emails and the link. The email check warns
-once and never blocks. /api/lead keeps every lead (a trap or a very fast form is marked "possible bot" in Odoo, with
+once and never blocks, and Pay never waits for it (an answer that isn't here yet is used at the next tap). Pay doesn't
+wait for /api/lead either: /api/pay/order saves the same lead after its reply when /api/lead didn't arrive (or came with
+other details), and Lead goes to Meta once for the same details (`leadevent:`). Razorpay's script gets 10 seconds and one
+more try. Someone who comes back unpaid within 24 hours in the same browser, with step 1's details gone (an in-app
+browser was closed), gets "Welcome back" and pays with the saved details (`follow_code: 'saved'`): the browser keeps only
+the visit id, and /api/pay/followup gives only the first name for it. /api/lead keeps every lead (a trap or a very fast form is marked "possible bot" in Odoo, with
 no Meta Lead and no unpaid follow-up; more than 20 forms from one address in 10 minutes are still saved, with no unpaid
 follow-up and one alert to Shubhang). Every payment that can't start (Razorpay refuses the order, keys not
 set, the store fails) alerts Shubhang per person. "Try again" on the visit's own order doesn't count toward the IP limit
