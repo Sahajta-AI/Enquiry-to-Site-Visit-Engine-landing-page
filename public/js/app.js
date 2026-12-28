@@ -154,24 +154,33 @@ document.addEventListener('DOMContentLoaded', () => {
   // On a bad network it can hang without an error: 10 seconds, one more try, then false (the next tap tries again)
   const RAZORPAY_WAIT_MS = 10000;
   let razorpayLoading = null;
+  let razorpayEnd = null;
+  let razorpayAsked = 0;
   function loadRazorpay() {
     if (window.Razorpay) return Promise.resolve(true);
     if (razorpayLoading) return razorpayLoading;
     razorpayLoading = new Promise((resolve) => {
       let tries = 0;
       let timer = 0;
-      const end = (ok) => { clearTimeout(timer); razorpayLoading = null; resolve(ok); };
+      const end = razorpayEnd = (ok) => { clearTimeout(timer); razorpayLoading = null; resolve(ok); };
       const tryOnce = () => {
         clearTimeout(timer);
         if (window.Razorpay || tries === 2) { end(!!window.Razorpay); return; }
         const n = ++tries;
         timer = setTimeout(tryOnce, RAZORPAY_WAIT_MS);
         const s = document.createElement('script');
-        // Another address for the new try: the browser joins the same one to the request that hangs
-        s.src = 'https://checkout.razorpay.com/v1/checkout.js' + (n === 1 ? '' : '?retry=1');
+        // A never-used address after the first: the browser joins a used one to the request that hangs
+        s.src = 'https://checkout.razorpay.com/v1/checkout.js' + (razorpayAsked++ ? '?retry=' + Date.now() : '');
         s.async = true;
         // A slow first try stays in the page: whichever try arrives first is used, however late
-        s.onload = () => { if (window.Razorpay) end(true); else if (n === tries) tryOnce(); };
+        s.onload = () => {
+          if (!window.Razorpay) { if (n === tries) tryOnce(); return; }
+          // The tries still on their way must not run it again under an open window: a script moved to another
+          // document never runs (removing it doesn't stop it)
+          const spare = document.implementation.createHTMLDocument('');
+          document.querySelectorAll('script[src^="https://checkout.razorpay.com/"]').forEach(el => { if (el !== s) spare.adoptNode(el); });
+          razorpayEnd(true); // the current wait, also when an earlier tap's try arrived
+        };
         s.onerror = () => { s.remove(); if (n === tries) tryOnce(); };
         document.head.appendChild(s);
       };
@@ -384,12 +393,12 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  // Trap and bot timer: a filled trap field, or a form sent in under 3 seconds since step 1, counts as a bot.
+  // Trap and bot timer: a filled trap field, or a form sent in under 1.5 seconds since step 1, counts as a bot.
   const trapInput = document.getElementById('field-hp-note');
   const formMs = () => (formShownAt ? Date.now() - formShownAt : 0);
   // Read from what the last tap on Pay sent (step1Body), so the page and the server always agree
   let leadBody = {};
-  const looksLikeBot = () => !!leadBody.hp_note || leadBody.form_ms < 3000;
+  const looksLikeBot = () => !!leadBody.hp_note || leadBody.form_ms < 1500;
 
   // Lead (content_name "Step 1: details"), with the event ID shared with the server, after /api/lead or /api/pay/order
   // says ok (whichever is first: both save the lead)
@@ -781,7 +790,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // Back from Razorpay's page (redirect mode) can restore this page as it was left: the button must work again, and
   // checkPayment (below, on the same event) says what happened to the payment
   window.addEventListener('pageshow', (e) => {
-    if (e.persisted && checkoutOpen && inAppBrowser()) { checkoutOpen = false; setPaying(false); }
+    if (e.persisted && checkoutOpen && inAppBrowser()) { closeCheckout(); setPaying(false); } // its layer must not cover step 2
   });
   function closeCheckout() {
     if (!checkoutOpen || !activeRzp) return;
@@ -1679,12 +1688,15 @@ document.addEventListener('DOMContentLoaded', () => {
     return true;
   }
 
-  // Step 1 with the details saved on the server: "Welcome back", the tick box and Pay
+  // Step 1 with the details saved on the server: "Welcome back", the tick box and Pay. The page shows only the first
+  // name; Razorpay's window opens with the saved email and number
   function showFollowUp(code, firstName) {
+    const inBoxes = [nameInput, emailInput, phoneInput, phoneIntlInput].includes(document.activeElement); // they go away now
     followCode = code;
     contactForm.classList.add('is-follow-up');
     const hello = document.createElement('p');
     hello.className = 'follow-up-line';
+    hello.setAttribute('role', 'status');
     hello.textContent = `Welcome back, ${firstName || 'there'}. Your details are saved.`;
     const again = document.createElement('button');
     again.type = 'button';
@@ -1693,6 +1705,7 @@ document.addEventListener('DOMContentLoaded', () => {
     again.addEventListener('click', () => { if (!paying) endFollowUp(); });
     contactForm.prepend(hello, again);
     updatePayButton();
+    if (inBoxes) consentInput.focus();
   }
   // The empty step 1 as a new visit: nothing of the last one stays (its tick, its messages, its once-only events)
   function endFollowUp() {
@@ -1704,10 +1717,11 @@ document.addEventListener('DOMContentLoaded', () => {
     delete firedOnce.Lead;
     startNewVisit();
     updatePayButton();
+    nameInput.focus();
   }
 
   // An unpaid follow-up's link (/?u=): the pop-up opens at step 1
-  // An unpaid follow-up's link (/?u=): step 1 with the saved details (only the first name shows) and the tick box
+  // An unpaid follow-up's link (/?u=): step 1 with the saved details (the page shows only the first name) and the tick box
   async function tryFollowUp() {
     const code = ss.get('sv_followup');
     if (!code) return false;
