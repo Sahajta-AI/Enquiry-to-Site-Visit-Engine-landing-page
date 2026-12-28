@@ -4971,8 +4971,11 @@ test('Follow-ups through the site: step 1 starts it, paying ends it and starts t
     assert.strictEqual(mailsTo('site1@example.com').length, 1);
     await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id }));
     await lafter._idle();
-    const last = (await jobsOf('followup')).at(-1);
-    await atTime(new Date(last.notBefore * 1000 + 1000).toISOString(), async () => assert.strictEqual(await tasksLib.runJob(last), 'stopped:booked'));
+    // The second visit was saved too (/api/pay/order saves the lead): its unpaid follow-ups stop, because this person paid
+    const later = (await jobsOf('followup')).slice(2);
+    assert.deepStrictEqual(later.map(j => j.payload.track).sort(), ['unbooked', 'unpaid']);
+    for (const j of later) await atTime(new Date(j.notBefore * 1000 + 1000).toISOString(), async () => assert.strictEqual(await tasksLib.runJob(j), j.payload.track === 'unpaid' ? 'stopped:paid' : 'stopped:booked'));
+    assert.strictEqual(mailsTo('site1@example.com').length, 1);
     assert.strictEqual(fuSends.length, 0);
   });
 });
