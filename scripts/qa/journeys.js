@@ -737,7 +737,7 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     await sleep(1200);
     const one = await inbox();
     check(S, 'one tap: that answer is at the inbox, signed, with the booking', one.length === 1 && one[0].signed && /^bk-qa-/.test(one[0].booking_uid) && one[0].phone === '+919876500096' && JSON.stringify(one[0].answers) === '{"business":"Broker"}', one);
-    check(S, 'the quiet save shows nothing; the line under the bar counts the answer', await p.ev(`document.querySelector('.sf-line').textContent==='1 of 4 done. 3 to go' && document.querySelector('.td-error').hidden`) && (await step(p)) === 'wizard-step-3', await p.ev(`document.querySelector('.sf-line').textContent`));
+    check(S, 'the quiet save shows nothing; the line under the bar counts the answer', await p.ev(`document.querySelector('.sf-line').textContent==='1 of 4 answers done. 3 to go' && document.querySelector('.td-error').hidden`) && (await step(p)) === 'wizard-step-3', await p.ev(`document.querySelector('.sf-line').textContent`));
     // typed but the box never left: saved when the page goes away
     await p.ev(`document.getElementById('td-city').focus(); true`);
     await p.send('Input.insertText', { text: 'Pune' });
@@ -808,7 +808,7 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     check(S, 'nothing picked: 3 errors, nothing sent', await p.ev(`[...document.querySelectorAll('.sf .has-error')].filter(x=>x.offsetParent).length===3`));
     await p.shot('T5-errors2-360');
     await p.ev(`(function(){${SET}t('lead_sources','Other');s('lead_sources-other','Hoardings');t('lead_sources','99acres');t('lead_sources','Meta ads');t('lead_sources','Housing');t('lead_sources','Housing');t('crm','Zoho');t('crm','Other');s('crm-other','My CRM');})()`); await sleep(400);
-    check(S, '"2 of 3 done. Just 1 more tap"', await p.ev(`document.querySelector('.sf-line').textContent==='2 of 3 done. Just 1 more tap'`), await p.ev(`document.querySelector('.sf-line').textContent`));
+    check(S, '"2 of 3 done. Just 1 to go"', await p.ev(`document.querySelector('.sf-line').textContent==='2 of 3 done. Just 1 to go'`), await p.ev(`document.querySelector('.sf-line').textContent`));
     // back and forth
     await p.ev(`document.querySelector('.td-back').click(); true`); await sleep(700);
     check(S, 'Back: screen 1 with everything typed', await p.ev(`${onScreen(1)} && document.activeElement.textContent==='Your company' && document.getElementById('td-company').value==='Skyline Homes' && document.getElementById('td-business-other').value==='Channel partner' && document.getElementById('td-state').value==='Haryana'`));
@@ -849,7 +849,7 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     await p.send('Page.reload', {});
     await p.waitFor(`location.pathname==='/thank-you' && !document.getElementById('ty-final').hidden`, 10000);
     await p.ev(`document.getElementById('ty-final-btn').click(); true`); await sleep(1500);
-    check(S, 'half filled, then a reload: screen 2 again, with the answers of both screens', await p.ev(`${onScreen(2)} && document.getElementById('td-company').value==='Phone Homes' && document.getElementById('td-leads').value==='450' && document.querySelector('.choice-chip[data-value="Kylas"]').getAttribute('aria-pressed')==='true' && document.querySelector('.sf-line').textContent==='1 of 3 done. 2 more taps'`), await p.ev(`(document.querySelector('.sf-line')||{}).textContent`));
+    check(S, 'half filled, then a reload: screen 2 again, with the answers of both screens', await p.ev(`${onScreen(2)} && document.getElementById('td-company').value==='Phone Homes' && document.getElementById('td-leads').value==='450' && document.querySelector('.choice-chip[data-value="Kylas"]').getAttribute('aria-pressed')==='true' && document.querySelector('.sf-line').textContent==='1 of 3 done. 2 to go'`), await p.ev(`(document.querySelector('.sf-line')||{}).textContent`));
     await p.shot('U2-thankyou-screen2-360');
     await p.ev(`(function(){${SET}t('lead_sources','Website');t('first_call','Over 1 day');document.querySelector('.td-submit').click();})()`);
     check(S, 'the last screen shows inside the box', await p.waitFor(`!document.getElementById('ty-final-ask').hidden && document.getElementById('ty-final-done').hidden && document.querySelector('.sf-win-title').textContent==='You are all set, Amit' && / at .* IST$/.test(document.querySelector('.sf-win-when').textContent)`, 4000), await p.ev(`document.querySelector('.sf-win-when').textContent`));
@@ -1180,33 +1180,37 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
       return p.ev(`document.getElementById('td-leads').value`);
     };
     await p.ev(`(function(){${SET}s('company','Review Homes');t('business','Broker');s('city','Pune');})()`);
-    for (const [text, want] of [['1,000', '1000'], ['1,00,000', '100000'], ['1 200', '1200'], ['450', '450']]) for (const oneGo of [false, true]) {
+    for (const [text, want] of [['1,500', '1500'], ['15,000', '15000'], ['1,00,000', '100000'], ['450', '450']]) for (const oneGo of [false, true]) {
       const got = await leads(text, oneGo);
       check(S, `leads "${text}" ${oneGo ? 'pasted' : 'typed'} -> ${want}, all 4 done`, got === want && (await line()) === 'All 4 done. Tap Next', [got, await line()]);
     }
     await leads('450 ', true); check(S, 'a space after the number (autofill) is fine', (await line()) === 'All 4 done. Tap Next', await line());
     await p.ev(`document.getElementById('td-company').focus();true`); await sleep(1500);
-    for (const text of ['500-600', '1.5k', '2 lakh', '99999999']) for (const oneGo of [false, true]) {
+    for (const text of ['500, 600', '500 600', '500,600', '500-600', '1.5k', '2 lakh', '99999999']) for (const oneGo of [false, true]) {
       const got = await leads(text, oneGo);
       await p.ev(`document.querySelector('.td-next').click();true`); await sleep(100);
-      check(S, `leads "${text}" ${oneGo ? 'pasted' : 'typed'}: kept, and "Next" says why`, got === text && await p.ev(`${onScreen(1)} && document.activeElement.id==='td-leads' && getComputedStyle(document.getElementById('td-leads-err')).display!=='none' && document.getElementById('td-leads-err').textContent==='Please enter one number, like 500.'`) && (await line()) === '3 of 4 done. Just 1 more', [got, await line()]);
+      check(S, `leads "${text}" ${oneGo ? 'pasted' : 'typed'}: kept, and "Next" says why`, got === text && await p.ev(`${onScreen(1)} && document.activeElement.id==='td-leads' && getComputedStyle(document.getElementById('td-leads-err')).display!=='none' && document.getElementById('td-leads-err').textContent==='Please type digits only, like 500.'`) && (await line()) === '3 of 4 answers done. Just 1 more', [got, await line()]);
     }
     await sleep(1500);
     check(S, 'a wrong number is never saved quietly', await p.ev(`__q.sent.every(m=>!m.leads||m.leads==='450') && __q.sent.at(-1).leads===''`), await p.ev(`__q.sent.map(m=>m.leads)`));
     await leads('', true); check(S, 'emptied: the other message', await p.ev(`document.getElementById('td-leads-err').textContent==='Please enter a number. If you get none, type 0.'`));
     await leads('450', true);
     // what counts as done
+    const fill = () => p.ev(`document.querySelector('.sf-fill').style.transform`);
+    const before = await fill();
     await p.ev(`(function(){document.querySelector('.sf-add-gstin').click();${SET}s('gstin','27AAP');})()`);
-    check(S, 'a half-typed GSTIN: not "All 4 done"', (await line()) === '3 of 4 done. Just 1 more', await line());
+    check(S, 'a half-typed GSTIN changes neither the line nor the bar', (await line()) === 'All 4 done. Tap Next' && (await fill()) === before, [await line(), before, await fill()]);
+    await p.ev(`document.querySelector('.td-next').click();true`); await sleep(100);
+    check(S, 'a wrong GSTIN: "Next" stays here and shows its error, the line stays', await p.ev(`${onScreen(1)} && document.activeElement.id==='td-gstin' && getComputedStyle(document.getElementById('td-gstin-err')).display!=='none'`) && (await line()) === 'All 4 done. Tap Next', await line());
     await p.ev(`(function(){${SET}s('gstin','');t('business','Other');})()`);
-    check(S, 'an empty "Other": not "All 4 done"', (await line()) === '3 of 4 done. Just 1 more', await line());
+    check(S, 'an empty "Other": not "All 4 done"', (await line()) === '3 of 4 answers done. Just 1 more', await line());
     await p.ev(`(function(){${SET}t('business','Broker');s('city','');})()`);
     check(S, 'no city: no State box', await p.ev(`document.querySelector('.td-state-group').hidden`));
     await p.ev(`(function(){${SET}s('city','Pune');})()`);
     check(S, 'a city: the State box, filled in', await p.ev(`!document.querySelector('.td-state-group').hidden && document.getElementById('td-state').value==='Maharashtra'`));
     await p.ev(`document.querySelector('.td-next').click();true`); await sleep(1500);
     await p.ev(`(function(){${SET}t('lead_sources','Meta ads');t('lead_sources','Other');t('crm','Zoho');t('first_call','Over 1 day');})()`);
-    check(S, 'an empty "Other" on screen 2: not "All 3 done"', (await line()) === '2 of 3 done. Just 1 more tap', await line());
+    check(S, 'an empty "Other" on screen 2: not "All 3 done"', (await line()) === '2 of 3 done. Just 1 to go', await line());
     await p.ev(`(function(){${SET}t('lead_sources','Other');})()`); await sleep(1500);
     // quiet saves: one on the way, only the newest waits; leaving the page does not wait
     await p.ev(`(function(){__q.sent=[];__q.most=0;${SET}t('crm','Odoo');t('crm','Kylas');t('crm','HubSpot');t('crm','Salesforce');})()`); await sleep(1500);

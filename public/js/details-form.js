@@ -33,6 +33,8 @@
 
   var NO_LEADS = 'Please enter a number. If you get none, type 0.';
   function leadsOk(v) { return /^\d{1,7}$/.test(v); }
+  // "1,500" and "1,00,000" lose their commas. "500, 600", "500 600" and "500,600" can be two numbers: they stay, and get the message
+  function leadsClean(v) { return /^\s*\d{1,2}(,\d\d)*,\d{3}\s*$/.test(v) ? v.replace(/[,\s]/g, '') : v; }
 
   var TICK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
@@ -152,18 +154,18 @@
         taps('business');
         text(city, !!city.value.trim(), 'city');
         if (state) text(state, !!state.value, 'city');
-        q('leads-err').textContent = leads.value.trim() ? 'Please enter one number, like 500.' : NO_LEADS;
+        q('leads-err').textContent = leads.value.trim() ? 'Please type digits only, like 500.' : NO_LEADS;
         text(leads, leadsOk(leads.value.trim()), 'leads');
-        text(gstin, gstinOk(gstin.value.trim()), 'leads'); // optional, no question of its own: a wrong one holds back the last
+        text(gstin, gstinOk(gstin.value.trim())); // optional, no question of its own: never in the count, only "Next" shows a wrong one
       } else {
         ['lead_sources', 'crm', 'first_call'].forEach(taps);
       }
       return out;
     }
-    // How many questions of a screen are done: every check of a question must be fine
+    // How many questions of a screen are done: every check of a question must be fine (the GSTIN has no question)
     function done(n) {
       var ok = {};
-      checks(n).forEach(function (c) { ok[c[3]] = ok[c[3]] !== false && c[2]; });
+      checks(n).forEach(function (c) { if (c[3]) ok[c[3]] = ok[c[3]] !== false && c[2]; });
       return Object.keys(ok).filter(function (k) { return ok[k]; }).length;
     }
     function mark(c) {
@@ -205,8 +207,8 @@
       var one = done(1), two = done(2);
       bar(50 + (one + two) * 6.5); // the last bit is for "Finish booking"
       say(screen === 1
-        ? ['Your time is booked. You are halfway there', '1 of 4 done. 3 to go', '2 of 4 done. 2 to go', '3 of 4 done. Just 1 more', 'All 4 done. Tap Next'][one]
-        : ['Company done. Just 3 quick questions left', '1 of 3 done. 2 more taps', '2 of 3 done. Just 1 more tap', 'All 3 done. Tap Finish booking'][two]);
+        ? ['Your time is booked. You are halfway there', '1 of 4 answers done. 3 to go', '2 of 4 answers done. 2 to go', '3 of 4 answers done. Just 1 more', 'All 4 done. Tap Next'][one]
+        : ['Company done. Just 3 quick questions left', '1 of 3 done. 2 to go', '2 of 3 done. Just 1 to go', 'All 3 done. Tap Finish booking'][two]);
       checks(screen).forEach(function (c) { if (c[2] && c[0].classList.contains('has-error')) mark(c); });
     }
 
@@ -379,7 +381,7 @@
     // Each change: first the answer, then the bar and the line, then the quiet save
     function typed(e) {
       var el = e.target;
-      var clean = el === leads ? el.value.replace(/(\d)[,\s]+(?=\d)/g, '$1') : el === gstin ? el.value.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 15) : el.value;
+      var clean = el === leads ? leadsClean(el.value) : el === gstin ? el.value.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 15) : el.value;
       if (clean !== el.value) el.value = clean;
       if (el === state) statePicked = el.value;
       if (el === city || el === gstin || el === state) syncState();
