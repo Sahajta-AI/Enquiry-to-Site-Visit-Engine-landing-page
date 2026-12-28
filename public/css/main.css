@@ -2596,6 +2596,7 @@ select.form-input {
 /* The bar and the line under it stay in sight while they scroll */
 .sf-top, .sf-line { position: -webkit-sticky; position: sticky; z-index: 2; background: var(--sf-bg); }
 .sf-top { top: 0; padding: 1.1rem 0 0.7rem; }
+.sf-line { box-shadow: 0 1px var(--sf-bg); } /* its edge can end on half a pixel: Chrome then leaves a line of old paint there */
 .sf .form-input { scroll-margin-top: 90px; }
 .sf-bar { height: 10px; border-radius: 999px; background: rgba(11, 66, 42, 0.12); overflow: hidden; }
 .sf-fill {
