@@ -4,7 +4,8 @@
  * lib/payments.js validateCompany is the server's copy of the checks.
  * window.SVDetails.mount(container, {
  *   booking(): which booking it is for, as the server wants it, like { details_code }
- *   name, when: their first name and the call's time, for the last screen ('' = left out)
+ *   name, when(): their first name and the call's time, for the last screen ('' = left out); when() is read at the end, as
+ *     the call can be moved while the form is open
  *   onSaved(data): at once when the server has saved it; onDone(): after the last screen was shown for a moment
  *   onGiveUp(answers): the second failed save, instead of the message here (optional)
  * })
@@ -30,6 +31,9 @@
     return GSTIN_CHARS[(36 - (sum % 36)) % 36] === v[14];
   }
 
+  var NO_LEADS = 'Please enter a number. If you get none, type 0.';
+  function leadsOk(v) { return /^\d{1,7}$/.test(v); }
+
   var TICK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
   // The star stays on the same line as the last word
@@ -46,7 +50,7 @@
     return '<fieldset class="choice-group" data-for="' + name + '"><legend class="form-label">' + label(text) + '</legend>' +
       '<div class="' + (tiles ? 'sf-tiles' : 'choice-row') + '">' + values.map(function (v) {
         return '<button type="button" class="choice-chip" data-group="' + name + '" data-value="' + v + '" aria-pressed="false">' +
-          (LOGOS[v] && tiles ? '<img src="/images/crm/' + LOGOS[v] + '" alt="" width="36" height="24" decoding="async">' : '') + '<span>' + v + '</span></button>';
+          (LOGOS[v] && tiles ? '<img src="/images/crm/' + LOGOS[v] + '" alt="" width="36" height="24" decoding="async">' : '') + '<span>' + v.replace('dS', 'd<wbr>S') + '</span></button>';
       }).join('') + '</div><span class="error-msg" id="td-' + name + '-err">' + error + '</span></fieldset>';
   }
 
@@ -68,7 +72,7 @@
             '<select id="td-state" class="form-input" aria-required="true" aria-describedby="td-state-hint" autocomplete="address-level1"><option value="">Choose a state</option></select>' +
             '<span class="field-hint" id="td-state-hint">Where your business is registered. It goes on your GST invoice.</span>' +
             '<span class="error-msg" id="td-state-err">Please choose the state where your business is registered.</span></div>' +
-          box('leads', 'How many leads do you get in a month?', 'placeholder="500" inputmode="numeric" pattern="[0-9]*" autocomplete="off" enterkeyhint="done"', 'Please enter a number. If you get none, type 0.') +
+          box('leads', 'How many leads do you get in a month?', 'placeholder="500" inputmode="numeric" pattern="[0-9]*" autocomplete="off" enterkeyhint="done"', NO_LEADS) +
           '<button type="button" class="link-btn sf-add-gstin"><span>+ Add GSTIN for a GST invoice</span> <span class="label-optional">(optional)</span></button>' +
           '<div class="form-group sf-gstin" hidden><label class="form-label" for="td-gstin">GSTIN <span class="label-optional">(optional)</span></label>' +
             '<input type="text" id="td-gstin" class="form-input" placeholder="29ABCDE1234F1Z5" maxlength="15" autocapitalize="characters" autocomplete="off" spellcheck="false" enterkeyhint="done" aria-describedby="td-gstin-hint">' +
@@ -129,31 +133,38 @@
     function answers() {
       return {
         company: company.value.trim(), business: chosen('business'), city: city.value.trim(), state: state && !stateGroup.hidden ? state.value : '',
-        gstin: gstin.value.trim(), leads: leads.value, lead_sources: chosen('lead_sources'), crm: chosen('crm'), first_call: chosen('first_call')
+        gstin: gstin.value.trim(), leads: leads.value.trim(), lead_sources: chosen('lead_sources'), crm: chosen('crm'), first_call: chosen('first_call')
       };
     }
 
-    // Every check of a screen, top to bottom: [the block that turns red, what gets the focus, is it fine]
+    // Every check of a screen, top to bottom: [the block that turns red, what gets the focus, is it fine, its question]
     function checks(n) {
       var out = [];
-      var text = function (el, ok) { var b = el.closest('.form-group'); if (!b.hidden) out.push([b, el, ok]); };
+      var text = function (el, ok, question) { var b = el.closest('.form-group'); if (!b.hidden) out.push([b, el, ok, question]); };
       var taps = function (g) {
         var b = root.querySelector('[data-for="' + g + '"]');
-        out.push([b, b.querySelector('.choice-chip'), picked[g].length > 0]);
+        out.push([b, b.querySelector('.choice-chip'), picked[g].length > 0, g]);
         var other = q(g + '-other');
-        if (other) text(other, !!other.value.trim());
+        if (other) text(other, !!other.value.trim(), g);
       };
       if (n === 1) {
-        text(company, !!company.value.trim());
+        text(company, !!company.value.trim(), 'company');
         taps('business');
-        text(city, !!city.value.trim());
-        if (state) text(state, !!state.value);
-        text(leads, !!leads.value);
-        text(gstin, gstinOk(gstin.value.trim()));
+        text(city, !!city.value.trim(), 'city');
+        if (state) text(state, !!state.value, 'city');
+        q('leads-err').textContent = leads.value.trim() ? 'Please enter one number, like 500.' : NO_LEADS;
+        text(leads, leadsOk(leads.value.trim()), 'leads');
+        text(gstin, gstinOk(gstin.value.trim()), 'leads'); // optional, no question of its own: a wrong one holds back the last
       } else {
         ['lead_sources', 'crm', 'first_call'].forEach(taps);
       }
       return out;
+    }
+    // How many questions of a screen are done: every check of a question must be fine
+    function done(n) {
+      var ok = {};
+      checks(n).forEach(function (c) { ok[c[3]] = ok[c[3]] !== false && c[2]; });
+      return Object.keys(ok).filter(function (k) { return ok[k]; }).length;
     }
     function mark(c) {
       c[0].classList.toggle('has-error', !c[2]);
@@ -191,9 +202,7 @@
     }
     // After every answer: the bar, the line under it, and errors that are now put right
     function progress() {
-      var a = answers();
-      var one = [a.company, a.business, a.city && (!state || stateGroup.hidden || a.state), a.leads].filter(Boolean).length;
-      var two = [a.lead_sources, a.crm, a.first_call].filter(Boolean).length;
+      var one = done(1), two = done(2);
       bar(50 + (one + two) * 6.5); // the last bit is for "Finish booking"
       say(screen === 1
         ? ['Your time is booked. You are halfway there', '1 of 4 done. 3 to go', '2 of 4 done. 2 to go', '3 of 4 done. Just 1 more', 'All 4 done. Tap Next'][one]
@@ -226,12 +235,23 @@
       if (!state) return;
       var g = gstin.value.trim();
       var v = G.stateBox(city.value, gstinOk(g) ? g : '', statePicked);
-      stateGroup.hidden = !v.show;
+      stateGroup.hidden = !v.show || !city.value.trim(); // only when needed (Shubhang, 28 Dec): not before the city
       state.value = v.value;
     }
 
+    // The second tap of a double tap lands on whatever the new screen has there: taps in the first 400 ms after a change
+    // of screen do nothing. The keyboard's Enter and Space (detail 0) still work. abs: a browser with another clock for
+    // its events must never block every tap
+    var changedAt = performance.now();
+    ['mousedown', 'click'].forEach(function (type) {
+      document.addEventListener(type, function (e) {
+        if (e.detail && Math.abs(e.timeStamp - changedAt) < 400) { e.preventDefault(); e.stopImmediatePropagation(); }
+      }, true);
+    });
+
     // back: slides in from the left
     function goTo(n, back) {
+      changedAt = performance.now();
       screen = n;
       screens.forEach(function (s, i) { s.hidden = i !== n - 1; s.classList.toggle('is-back', !!back); });
       steps(n + 1);
@@ -264,27 +284,39 @@
 
     // Half filled: the answers so far are saved quietly (after a tap, after leaving a box, when the page closes), so
     // someone who never presses "Finish booking" isn't asked the same on WhatsApp. An emptied box is sent once, as empty.
-    function savePartial() {
+    // One at a time, so an older one never arrives last: meanwhile only the newest waits. Leaving the page never waits.
+    var quietRunning = false, quietNext = null;
+    function savePartial(e) {
       if (saving) return;
       var a = answers();
       if (!gstinOk(a.gstin)) a.gstin = '';
+      if (!leadsOk(a.leads)) a.leads = '';
+      var leaving = e.type === 'pagehide' || e.type === 'visibilitychange';
+      quietNext = leaving ? null : a;
+      if (leaving || !quietRunning) sendPartial(a, leaving);
+    }
+    function sendPartial(a, leaving) {
+      quietNext = null;
       var keys = Object.keys(a).filter(function (k) { return a[k] || partialSaved[k]; });
       if (!keys.some(function (k) { return a[k] !== partialSaved[k]; })) return;
       partialSaved = a;
       keepDraft();
       var body = Object.assign({}, opts.booking());
       keys.forEach(function (k) { body[k] = a[k]; });
-      body = JSON.stringify(body);
-      try { if (navigator.sendBeacon && navigator.sendBeacon('/api/company-partial', new Blob([body], { type: 'application/json' }))) return; } catch (e) {}
-      fetch('/api/company-partial', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body, keepalive: true }).catch(function () {});
+      try { if (leaving && navigator.sendBeacon && navigator.sendBeacon('/api/company-partial', new Blob([JSON.stringify(body)], { type: 'application/json' }))) return; } catch (e) {}
+      quietRunning = true;
+      post('/api/company-partial', body, true).then(function () {
+        quietRunning = false;
+        if (quietNext && !saving) sendPartial(quietNext);
+      });
     }
 
     // POST and read the JSON reply, null on no reply. Fee flow 05 (Shubhang, 6 Dec, point 8): at most 10 seconds, so
     // "Saving…" can never hang
-    function post(url, body) {
+    function post(url, body, keepalive) {
       var ctrl = window.AbortController ? new AbortController() : null;
       var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 10000) : 0;
-      return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ctrl ? ctrl.signal : undefined })
+      return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ctrl ? ctrl.signal : undefined, keepalive: !!keepalive })
         .then(function (r) { return r.json().catch(function () { return null; }); })
         .catch(function () { return null; })
         .then(function (d) { clearTimeout(timer); return d; });
@@ -327,9 +359,10 @@
     }
 
     function finish() {
+      changedAt = performance.now();
       var title = root.querySelector('.sf-win-title');
       title.textContent = 'You are all set' + (opts.name ? ', ' + opts.name : '');
-      root.querySelector('.sf-win-when').textContent = opts.when || '';
+      root.querySelector('.sf-win-when').textContent = opts.when() || '';
       form.hidden = true;
       root.querySelector('.sf-finish').hidden = false;
       steps(4);
@@ -346,7 +379,7 @@
     // Each change: first the answer, then the bar and the line, then the quiet save
     function typed(e) {
       var el = e.target;
-      var clean = el === leads ? el.value.replace(/\D/g, '').slice(0, 7) : el === gstin ? el.value.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 15) : el.value;
+      var clean = el === leads ? el.value.replace(/(\d)[,\s]+(?=\d)/g, '$1') : el === gstin ? el.value.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 15) : el.value;
       if (clean !== el.value) el.value = clean;
       if (el === state) statePicked = el.value;
       if (el === city || el === gstin || el === state) syncState();
@@ -366,7 +399,7 @@
     });
     form.addEventListener('click', savePartial);
     form.addEventListener('focusout', savePartial);
-    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') savePartial(); });
+    document.addEventListener('visibilitychange', function (e) { if (document.visibilityState === 'hidden') savePartial(e); });
     window.addEventListener('pagehide', savePartial);
     // A logo that did not load leaves only its name
     form.addEventListener('error', function (e) { if (e.target.tagName === 'IMG') e.target.remove(); }, true);

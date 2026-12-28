@@ -2681,6 +2681,7 @@ select.form-input {
   padding: 0.5rem 0.25rem;
   border-radius: 12px;
   font-size: 0.8125rem;
+  font-size: min(0.8125rem, 4.4vw); /* the longest name still fits a small phone with large letters */
   line-height: 1.2;
 }
 .sf-tiles img { width: 36px; height: 24px; margin-bottom: 0.4rem; -o-object-fit: contain; object-fit: contain; }

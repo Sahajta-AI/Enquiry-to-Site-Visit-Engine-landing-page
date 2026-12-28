@@ -1475,7 +1475,7 @@ document.addEventListener('DOMContentLoaded', () => {
     window.SVDetails.mount(steps[3], {
       booking: () => booking,
       name: bookedName || (resume && resume.firstName) || '',
-      when: bookedWhen,
+      when: () => bookedWhen,
       onSaved: (data) => {
         if (data.eventId) trackPay('CompanyFormDone', {}, true, data.eventId, data.test || bookingTest);
         // step 3 is done: the thank-you page no longer asks for it

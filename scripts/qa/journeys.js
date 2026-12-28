@@ -78,6 +78,12 @@ const early = (p, source) => p.send('Page.addScriptToEvaluateOnNewDocument', { s
 // Our own API calls answer later (ms) or never (null); a call the page gives up on fails, as in a real browser
 const slowApi = (p, map) => early(p, `(function(){var rf=window.fetch,m=${JSON.stringify(map)};window.fetch=function(u,o){var k=Object.keys(m).find(function(x){return String(u).split('?')[0]===x});if(!k)return rf(u,o);
 return new Promise(function(res,rej){if(o&&o.signal)o.signal.addEventListener('abort',function(){rej(new DOMException('stopped','AbortError'))});if(m[k]!==null)setTimeout(function(){rf(u,o).then(res,rej)},m[k])})}})()`);
+// A real finger: Chrome makes the mouse and click events itself, as on a phone (.click() has no double taps)
+async function touch(p, at) { await p.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: at[0], y: at[1] }] }); await sleep(20); await p.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); }
+const middle = (sel) => `(r=>[r.left+r.width/2,r.top+r.height/2])(document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect())`;
+const chipOf = (v) => `.choice-chip[data-value="${v}"]`;
+const picks = (p) => p.ev(`[...document.querySelectorAll('.choice-chip[aria-pressed="true"]')].map(c=>c.dataset.value).join()`);
+const TOO_WIDE = `[...document.querySelectorAll('.sf-tiles .choice-chip')].filter(c=>c.scrollWidth>c.clientWidth||c.lastElementChild.scrollWidth>c.clientWidth-4).map(c=>c.textContent)`;
 const INSTAGRAM = 'Mozilla/5.0 (Linux; Android 14; Pixel 7 Build/UQ1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/126.0 Mobile Safari/537.36 Instagram 340.0.0.22.109 Android';
 const openForm = async (p) => { await p.ev(`document.querySelector('.js-open-modal').click()`); await sleep(900); };
 const pay = async (p, mode) => { await p.ev(`window.__qaMode=${JSON.stringify(mode)}`); await p.ev(`document.getElementById('btn-pay').click()`); };
@@ -782,13 +788,13 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     check(S, 'screen 1: no sideways scroll, every tap target at least 44 px high', await p.ev(noSideways) && await p.ev(`[...document.querySelectorAll('.sf-screen[data-screen="1"] button, .sf-screen[data-screen="1"] input')].filter(e=>e.offsetParent).every(e=>e.getBoundingClientRect().height>=44)`), await p.ev(`[...document.querySelectorAll('.sf-screen[data-screen="1"] button, .sf-screen[data-screen="1"] input')].filter(e=>e.offsetParent).map(e=>[e.id||e.textContent,e.getBoundingClientRect().height])`));
     // Next with nothing filled: the errors, the first box in focus and in sight
     await p.ev(`document.querySelector('.td-next').click(); true`); await sleep(900);
-    check(S, 'nothing filled: 5 errors (with the State box), the first box has the focus and is in sight', await p.ev(`(function(){const e=[...document.querySelectorAll('.sf .has-error')].filter(x=>x.offsetParent);const r=document.getElementById('td-company').getBoundingClientRect();return e.length===5&&document.activeElement.id==='td-company'&&r.top>0&&r.bottom<innerHeight&&document.getElementById('td-company').getAttribute('aria-describedby')==='td-company-err'})()`), await p.ev(`[document.querySelectorAll('.sf .has-error').length, document.activeElement.id]`));
+    check(S, 'nothing filled: 4 errors (the State box waits for the city), the first box has the focus and is in sight', await p.ev(`(function(){const e=[...document.querySelectorAll('.sf .has-error')].filter(x=>x.offsetParent);const r=document.getElementById('td-company').getBoundingClientRect();return e.length===4&&document.querySelector('.td-state-group').hidden&&document.activeElement.id==='td-company'&&r.top>0&&r.bottom<innerHeight&&document.getElementById('td-company').getAttribute('aria-describedby')==='td-company-err'})()`), await p.ev(`[document.querySelectorAll('.sf .has-error').length, document.activeElement.id]`));
     await p.shot('T2-errors1-360');
     // Other opens a box in focus, and the box must be filled
     await p.ev(`(function(){${SET}s('company','Skyline Homes');t('business','Other');})()`); await sleep(300);
     check(S, '"Other" opens a box and puts the cursor in it', await p.ev(`document.activeElement.id==='td-business-other'`));
-    await p.ev(`(function(){${SET}s('city','Delhi NCR');s('leads','1,2a50');document.querySelector('.sf-add-gstin').click();s('gstin','29abc');})()`); await sleep(300);
-    check(S, 'leads keeps digits only; a city we don’t know shows the State box; the GSTIN box is open', await p.ev(`document.getElementById('td-leads').value==='1250' && !document.querySelector('.td-state-group').hidden && document.activeElement.id==='td-gstin' && document.getElementById('td-gstin').value==='29ABC'`));
+    await p.ev(`(function(){${SET}s('city','Delhi NCR');s('leads','1,250');document.querySelector('.sf-add-gstin').click();s('gstin','29abc');})()`); await sleep(300);
+    check(S, 'leads: the comma goes; a city we don’t know shows the State box; the GSTIN box is open', await p.ev(`document.getElementById('td-leads').value==='1250' && !document.querySelector('.td-state-group').hidden && document.activeElement.id==='td-gstin' && document.getElementById('td-gstin').value==='29ABC'`));
     await p.ev(`document.querySelector('.td-next').click(); true`); await sleep(900);
     check(S, 'an empty "Other", no state and a wrong GSTIN stop "Next"', await p.ev(`${onScreen(1)} && [...document.querySelectorAll('.sf .has-error')].map(e=>(e.querySelector('input,select')||{}).id).join()==='td-business-other,td-state,td-gstin' && document.activeElement.id==='td-business-other'`), await p.ev(`[...document.querySelectorAll('.sf .has-error')].map(e=>(e.querySelector('input,select')||{}).id)`));
     await p.shot('T3-errors1b-360');
@@ -1103,6 +1109,156 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     check(S, 'nobody is told "who cancelled" or "can book again", and no "pick your time" email', !st.mail.some(m => /Who cancelled|can book again/.test(m.subject) || (m.to === email && /pick a time|still needs a time|cancel/i.test(m.subject))), st.mail.filter(m => m.to === email || /cancel|again/.test(m.subject)).map(m => m.subject));
     check(S, 'no page errors', !p.errors.length && !q.errors.length && !t.errors.length, p.errors.concat(q.errors, t.errors));
     await p.close(); await q.close(); await t.close();
+  }
+
+  // Z4. Double taps with a real finger (28 Dec): the second tap never presses something on the next screen
+  {
+    const S = 'Z4 double taps'; const email = 'double.qa@skyline.in';
+    const p = await newPage(360, 740, INSTAGRAM);
+    await p.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+    await p.go('/'); await fillStep1(p, email, '9876500151', 'Amit Shah'); await pay(p, 'ok');
+    await p.waitFor(`!!document.getElementById('btn-confirm-final-slot')&&!document.getElementById('btn-confirm-final-slot').disabled`, 10000);
+    await p.ev(`document.getElementById('btn-confirm-final-slot').scrollIntoView({block:'center'})`); await sleep(400);
+    await touch(p, await p.ev(middle('#btn-confirm-final-slot')));
+    // right when screen 1 is there: on "Broker", and on a box
+    await touch(p, await p.ev(`new Promise(r=>{(function f(){const c=document.querySelector('${chipOf('Broker')}');c?r(${middle(chipOf('Broker'))}):requestAnimationFrame(f)})()})`));
+    await touch(p, await p.ev(middle('#td-company'))); await sleep(100);
+    check(S, 'the double tap that picks the time presses nothing on screen 1', (await picks(p)) === '' && await p.ev(`document.activeElement.id!=='td-company'`), [await picks(p), await p.ev(`document.activeElement.id`)]);
+    await sleep(500); await touch(p, await p.ev(middle(chipOf('Broker')))); await sleep(200);
+    check(S, 'a moment later a tap works', (await picks(p)) === 'Broker', await picks(p));
+    await p.ev(`(function(){${SET}s('company','Tap Homes');s('city','Pune');s('leads','450');})()`);
+    for (const gap of [60, 150, 300]) {
+      await p.ev(`document.querySelector('.td-next').scrollIntoView({block:'center'})`); await sleep(300);
+      const before = (await get('/__fake/state')).inbox.filter(m => m.email === email).length;
+      await touch(p, await p.ev(middle('.td-next'))); await sleep(gap - 20);
+      await touch(p, await p.ev(middle(chipOf('LeadRat')))); await sleep(700);
+      const sent = (await get('/__fake/state')).inbox.filter(m => m.email === email).slice(before);
+      check(S, `"Next" twice, ${gap} ms apart: screen 2, no CRM picked or saved`, await p.ev(onScreen(2)) && (await picks(p)) === 'Broker' && !sent.some(m => m.answers.crm), [await picks(p), sent.map(m => m.answers)]);
+      await p.ev(`document.querySelector('.td-back').scrollIntoView({block:'center'})`); await sleep(300);
+      await touch(p, await p.ev(middle('.td-back'))); await sleep(gap - 20);
+      await touch(p, await p.ev(middle(chipOf('Builder or developer')))); await sleep(600);
+      check(S, `"Back" twice, ${gap} ms apart: screen 1, the answer stays`, await p.ev(onScreen(1)) && (await picks(p)) === 'Broker', await picks(p));
+    }
+    // the keyboard is never held back
+    const key = async (k, code, n) => { await p.send('Input.dispatchKeyEvent', { type: 'keyDown', key: k, code, windowsVirtualKeyCode: n, text: k === 'Enter' ? '\r' : k }); await p.send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code, windowsVirtualKeyCode: n }); };
+    await p.ev(`document.querySelector('.td-next').focus();true`); await key('Enter', 'Enter', 13);
+    await p.ev(`document.querySelector('${chipOf('LeadRat')}').focus();true`); await key(' ', 'Space', 32); await sleep(100);
+    check(S, 'keyboard: Enter on "Next" and Space on a CRM right after it work', await p.ev(onScreen(2)) && (await picks(p)) === 'Broker,LeadRat', await picks(p));
+    await p.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 640, deviceScaleFactor: 1, mobile: true });
+    await p.ev(`document.documentElement.style.fontSize='130%';true`); await sleep(400);
+    const wide = await p.ev(TOO_WIDE);
+    check(S, '320 px, letters 30% larger: every CRM name fits its tile', wide && !wide.length, wide);
+    await p.ev(`document.querySelector('.sf-tiles').scrollIntoView({block:'center'});true`); await sleep(300); await p.shot('Z4-tiles-320-large');
+    await p.ev(`document.documentElement.style.fontSize='';true`);
+    await p.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 740, deviceScaleFactor: 1, mobile: true });
+    await p.ev(`(function(){${SET}t('lead_sources','Meta ads');t('first_call','Under 5 min');sessionStorage.setItem('qa_saves','0');const f=window.fetch;window.fetch=function(u,o){if(String(u).indexOf('/api/company-details')>=0)sessionStorage.setItem('qa_saves',+sessionStorage.getItem('qa_saves')+1);return f(u,o)};document.querySelector('.td-submit').scrollIntoView({block:'center'})})()`); await sleep(500);
+    const fin = await p.ev(middle('.td-submit'));
+    await touch(p, fin); await sleep(80); await touch(p, fin);
+    check(S, '"Finish booking" twice: saved once, then the thank-you page', await p.waitFor(`location.pathname==='/thank-you' && /You’re booked, Amit/.test(document.body.innerText)`, 8000) && (await p.ev(`sessionStorage.getItem('qa_saves')`)) === '1', await p.ev(`sessionStorage.getItem('qa_saves')`));
+    check(S, 'no page errors', !p.errors.length, p.errors);
+    await p.close();
+  }
+
+  // Z5. The form on the thank-you page (28 Dec review): the leads number, what counts as done, quiet saves one at a time, a moved call
+  {
+    const S = 'Z5 leads, line, quiet saves, moved call';
+    const p = await newPage(360, 740, INSTAGRAM);
+    await p.go('/'); await fillStep1(p, 'review.qa@skyline.in', '9876500152', 'Amit Shah'); await pay(p, 'ok');
+    await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000); await bookFirst(p);
+    await p.waitFor(onScreen(1), 10000);
+    await p.send('Page.reload', {}); await p.waitFor(`location.pathname==='/thank-you' && ${onScreen(1)}`, 10000); await sleep(1000);
+    const line = () => p.ev(`document.querySelector('.sf-line').textContent`);
+    // quiet saves take 600 ms here, and are written down
+    await p.ev(`(function(){window.__q={now:0,most:0,sent:[],beacons:[],full:0};const f=window.fetch,b=navigator.sendBeacon.bind(navigator);
+      window.fetch=function(u,o){u=String(u);if(u.indexOf('/api/company-details')>=0)__q.full=__q.now;if(u.indexOf('/api/company-partial')<0)return f(u,o);
+        __q.sent.push(JSON.parse(o.body));__q.now++;__q.most=Math.max(__q.most,__q.now);return new Promise(r=>setTimeout(r,600)).then(()=>f(u,o)).finally(()=>{__q.now--})};
+      navigator.sendBeacon=function(u,d){d.text().then(t=>__q.beacons.push(JSON.parse(t)));return b(u,d)};})();true`);
+    // typed key by key, and in one go (paste, the phone's autofill)
+    const leads = async (text, oneGo) => {
+      await p.ev(`(function(){const e=document.getElementById('td-leads');e.focus();e.select();})()`); await p.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+      for (const t of oneGo ? [text] : text) await p.send('Input.insertText', { text: t });
+      return p.ev(`document.getElementById('td-leads').value`);
+    };
+    await p.ev(`(function(){${SET}s('company','Review Homes');t('business','Broker');s('city','Pune');})()`);
+    for (const [text, want] of [['1,000', '1000'], ['1,00,000', '100000'], ['1 200', '1200'], ['450', '450']]) for (const oneGo of [false, true]) {
+      const got = await leads(text, oneGo);
+      check(S, `leads "${text}" ${oneGo ? 'pasted' : 'typed'} -> ${want}, all 4 done`, got === want && (await line()) === 'All 4 done. Tap Next', [got, await line()]);
+    }
+    await leads('450 ', true); check(S, 'a space after the number (autofill) is fine', (await line()) === 'All 4 done. Tap Next', await line());
+    await p.ev(`document.getElementById('td-company').focus();true`); await sleep(1500);
+    for (const text of ['500-600', '1.5k', '2 lakh', '99999999']) for (const oneGo of [false, true]) {
+      const got = await leads(text, oneGo);
+      await p.ev(`document.querySelector('.td-next').click();true`); await sleep(100);
+      check(S, `leads "${text}" ${oneGo ? 'pasted' : 'typed'}: kept, and "Next" says why`, got === text && await p.ev(`${onScreen(1)} && document.activeElement.id==='td-leads' && getComputedStyle(document.getElementById('td-leads-err')).display!=='none' && document.getElementById('td-leads-err').textContent==='Please enter one number, like 500.'`) && (await line()) === '3 of 4 done. Just 1 more', [got, await line()]);
+    }
+    await sleep(1500);
+    check(S, 'a wrong number is never saved quietly', await p.ev(`__q.sent.every(m=>!m.leads||m.leads==='450') && __q.sent.at(-1).leads===''`), await p.ev(`__q.sent.map(m=>m.leads)`));
+    await leads('', true); check(S, 'emptied: the other message', await p.ev(`document.getElementById('td-leads-err').textContent==='Please enter a number. If you get none, type 0.'`));
+    await leads('450', true);
+    // what counts as done
+    await p.ev(`(function(){document.querySelector('.sf-add-gstin').click();${SET}s('gstin','27AAP');})()`);
+    check(S, 'a half-typed GSTIN: not "All 4 done"', (await line()) === '3 of 4 done. Just 1 more', await line());
+    await p.ev(`(function(){${SET}s('gstin','');t('business','Other');})()`);
+    check(S, 'an empty "Other": not "All 4 done"', (await line()) === '3 of 4 done. Just 1 more', await line());
+    await p.ev(`(function(){${SET}t('business','Broker');s('city','');})()`);
+    check(S, 'no city: no State box', await p.ev(`document.querySelector('.td-state-group').hidden`));
+    await p.ev(`(function(){${SET}s('city','Pune');})()`);
+    check(S, 'a city: the State box, filled in', await p.ev(`!document.querySelector('.td-state-group').hidden && document.getElementById('td-state').value==='Maharashtra'`));
+    await p.ev(`document.querySelector('.td-next').click();true`); await sleep(1500);
+    await p.ev(`(function(){${SET}t('lead_sources','Meta ads');t('lead_sources','Other');t('crm','Zoho');t('first_call','Over 1 day');})()`);
+    check(S, 'an empty "Other" on screen 2: not "All 3 done"', (await line()) === '2 of 3 done. Just 1 more tap', await line());
+    await p.ev(`(function(){${SET}t('lead_sources','Other');})()`); await sleep(1500);
+    // quiet saves: one on the way, only the newest waits; leaving the page does not wait
+    await p.ev(`(function(){__q.sent=[];__q.most=0;${SET}t('crm','Odoo');t('crm','Kylas');t('crm','HubSpot');t('crm','Salesforce');})()`); await sleep(1500);
+    check(S, 'four quick taps: two quiet saves, never two at once, the newest last', await p.ev(`__q.most===1 && __q.sent.map(m=>m.crm).join()==='Odoo,Salesforce'`), await p.ev(`[__q.most,__q.sent.map(m=>m.crm)]`));
+    await p.ev(`(function(){__q.sent=[];__q.beacons=[];${SET}t('crm','Odoo');t('crm','Kylas');window.dispatchEvent(new Event('pagehide'));})()`); await sleep(1500);
+    check(S, 'leaving the page while one is on the way: the newest goes at once, and nothing after it', await p.ev(`__q.beacons.map(m=>m.crm).join()==='Kylas' && __q.sent.map(m=>m.crm).join()==='Odoo'`), await p.ev(`[__q.beacons.map(m=>m.crm),__q.sent.map(m=>m.crm)]`));
+    // 320 px and 30% larger letters
+    await p.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 640, deviceScaleFactor: 1, mobile: true });
+    await p.ev(`document.documentElement.style.fontSize='130%';true`); await sleep(400);
+    const wide = await p.ev(TOO_WIDE);
+    await p.ev(`document.querySelector('.sf-tiles').scrollIntoView({block:'center'});true`); await sleep(300); await p.shot('Z5-tiles-320-large');
+    check(S, '320 px, letters 30% larger: every CRM name fits its tile', wide && !wide.length, wide);
+    await p.ev(`document.documentElement.style.fontSize='';true`);
+    await p.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 740, deviceScaleFactor: 1, mobile: true });
+    // the call is moved while the form is open
+    const was = await p.ev(`document.getElementById('ty-card-time').textContent`);
+    await p.ev(`document.getElementById('ty-resched-link').click();true`);
+    await p.waitFor(`[...document.querySelectorAll('#rs-picker button')].some(b=>/[0-9]:[0-9]/.test(b.textContent)&&!b.disabled)`, 8000);
+    await p.ev(`[...document.querySelectorAll('#rs-picker button')].filter(b=>/[0-9]:[0-9]/.test(b.textContent)&&!b.disabled).pop().click();true`); await sleep(500);
+    await p.ev(`document.getElementById('rs-confirm').click();true`);
+    const moved = await p.waitFor(`document.getElementById('ty-card-time').textContent!==${JSON.stringify(was)}`, 8000);
+    await p.ev(`document.getElementById('rs-done-close').click();true`); await sleep(400);
+    const slotTime = await p.ev(`document.getElementById('ty-card-time').textContent.split(' at ')[1]`);
+    await p.ev(`(function(){${SET}t('crm','Zoho');document.querySelector('.td-submit').click();})()`);
+    await p.waitFor(`!document.querySelector('.sf-finish').hidden`, 5000);
+    check(S, 'the last screen says the new time', moved && (await p.ev(`document.querySelector('.sf-win-when').textContent`)).endsWith(' at ' + slotTime), [was, slotTime, await p.ev(`document.querySelector('.sf-win-when').textContent`)]);
+    check(S, '"Finish booking" did not wait for the quiet save', await p.ev(`__q.full===1`), await p.ev(`__q.full`));
+    check(S, 'no page errors', !p.errors.length, p.errors);
+    await p.close();
+  }
+
+  // Z6. The form's file does not load: one reload by itself, then WhatsApp
+  {
+    const S = 'Z6 the form’s file does not load';
+    const p = await newPage(360, 740, INSTAGRAM);
+    await p.send('Network.enable'); await p.send('Network.setBlockedURLs', { urls: ['*details-form.js*'] });
+    await p.go('/'); await fillStep1(p, 'nofile.qa@skyline.in', '9876500153', 'Amit Shah'); await pay(p, 'ok');
+    await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000); await bookFirst(p);
+    check(S, 'booked: the thank-you page with its button', await p.waitFor(`location.pathname==='/thank-you' && !document.getElementById('ty-final').hidden`, 10000));
+    const tap = async () => { await p.ev(`window.__same=true;document.getElementById('ty-final-btn').click();true`); await p.waitFor(`!window.__same && document.readyState==='complete'`, 8000); await sleep(800); };
+    await tap();
+    check(S, 'still missing after one reload: "Message us on WhatsApp" in place of the button', await p.ev(`document.getElementById('ty-final-btn').hidden && document.querySelector('#ty-final-form .cal-wa').href.indexOf('https://wa.me/91')===0 && document.querySelector('#ty-final-form').innerText.trim()==='Message us on WhatsApp'`), await p.ev(`document.getElementById('ty-final').innerText`));
+    await p.shot('Z6-no-file-360');
+    await p.ev(`window.__same=true`); await sleep(1500);
+    check(S, 'and no more reloads', await p.ev(`window.__same===true`));
+    // it loads the second time: the form opens by itself
+    await p.ev(`sessionStorage.removeItem('sv_form_reload');true`); await p.send('Page.reload', {}); await sleep(2000);
+    await p.send('Network.setBlockedURLs', { urls: [] });
+    await tap();
+    check(S, 'loaded after the reload: the form is open', await p.waitFor(onScreen(1), 5000));
+    check(S, 'no page errors', !p.errors.length, p.errors);
+    await p.close();
   }
 
   const failed = results.filter(r => !r.ok);
