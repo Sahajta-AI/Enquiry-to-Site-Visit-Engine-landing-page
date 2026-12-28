@@ -4393,7 +4393,7 @@ test('Follow-ups, unpaid with a plan: emails and WhatsApp in the order of time, 
     assert.deepStrictEqual(log.map(x => x[1]), ['sent', 'sent', 'next:mid', 'sent', 'sent']);
     assert.deepStrictEqual(log.map(x => x[0]).slice(0, 4), [10, 20, 30, 300]);
     const link = `https://preview.example.test/?u=${(await store.get('unpaidseq:' + id)).code}`;
-    assert.deepStrictEqual(fuSends, [{ action: 'send', track: 'unpaid', step: 'w1', key: `unpaid:${id}:w1`, lead: { first_name: 'Mira', name: 'Mira Shah', email: 'un1@example.com', phone: '+919833300005' }, link, test: true }]);
+    assert.deepStrictEqual(fuSends, [{ action: 'send', track: 'unpaid', step: 'w1', key: `unpaid:${id}:w1`, lead: { first_name: 'Mira', name: 'Mira Shah', email: 'un1@example.com', phone: '+919833300005' }, link, started_at: plus(0), test: true }]);
     const m = mailsTo('un1@example.com');
     assert.deepStrictEqual(m.map(e => e.subject), ['Your call, Mira', 'Your call', 'Re: Your call']);
     assert.strictEqual(m[0].text, `Hi Mira, first\n\n${link}\n\nor open ${link} now`);
@@ -4446,7 +4446,7 @@ test('Follow-ups, paid and no time picked: the plan writes, the founder\'s alert
     const m = mailsTo('ub1@example.com');
     assert.deepStrictEqual(m.map(e => e.subject), ['About pick', 'About again'], 'none of the built-in ones');
     assert.ok(m[0].html.includes(`<a href="${link}">Pick your time</a>`));
-    assert.deepStrictEqual(fuSends.map(s => [s.track, s.key, s.link]), [['unbooked', `unbooked:${id}:w`, link]]);
+    assert.deepStrictEqual(fuSends.map(s => [s.track, s.key, s.link, s.started_at]), [['unbooked', `unbooked:${id}:w`, link, plus(0)]]);
     assert.deepStrictEqual(v.notes, ['Paid but no time picked after 5 minutes: the follow-ups set in Claude take over', 'Still no time picked after 24 hours']);
     const alert = sent.filter(e => e.subject === 'Paid but didn’t pick a time');
     assert.strictEqual(alert.length, 1);
@@ -4515,8 +4515,11 @@ test('Follow-ups: the inbox does not answer: tried again after 2, 10, 30 and 120
     let n = 0;
     fuAnswer = async () => { if (!n++) throw new TypeError('fetch failed'); return { ok: true, status: 'skipped', reason: 'already' }; };
     const id = await unpaidPerson('rt2@example.com', '9833300016');
-    await play(100);
+    await play(1000);
     assert.strictEqual((await store.get('unpaidseq:' + id)).done.w, 'sent');
+    assert.deepStrictEqual(fuSends.map(s => s.started_at), [plus(0), plus(0)]);
+    assert.strictEqual(mailsTo('rt2@example.com').length, 1, 'the next message goes');
+    assert.ok(!sent.some(e => /could not be sent/.test(e.subject)));
   });
   // paid between two tries: never sent
   await withPlan(plan, async () => {
@@ -4590,6 +4593,15 @@ test('Follow-ups: /api/follow-ups/stop: signed; any shape of the number; both tr
     await atTime(plus(36), async () => { await stopIt('+919833300022'); await stopIt('+919833300022', { reason: 'replied' }); });
     assert.deepStrictEqual((await play(1000)).map(x => x[1]), ['stopped:stop']);
   });
+  // "replied" from before this sequence, told to us late: ignored. STOP from before it: no WhatsApp
+  for (const [reason, whatsapps] of [['replied', 1], ['stop', 0]]) {
+    await withPlan(plan(), async () => {
+      await unpaidPerson('st6@example.com', '9833300043');
+      await atTime(plus(10), () => stopIt('+919833300043', { reason, sent_at: plus(-30) }));
+      await play(1000);
+      assert.deepStrictEqual([mailsTo('st6@example.com').length, fuSends.length], [1, whatsapps], reason);
+    });
+  }
   // the built-in emails stop too
   await withPlan(null, async () => {
     const a = await unpaidPerson('st4@example.com', '9833300023');
