@@ -4632,6 +4632,12 @@ test('Follow-ups: a plan set half way: it goes on after the last built-in email,
     assert.strictEqual(v.pending.length, 1);
     assert.strictEqual(m.length + mailsTo('hw2@example.com').length, 4);
   });
+  // one that is due at once: its job can't come before its token is saved
+  await withPlan({ unpaid: trk([em('a', 15)]) }, async () => {
+    const at = Date.now();
+    await fu.start('unpaid', 'visit-late', await fu.trackPlan('unpaid'), { lead: { name: 'A', email: 'hw0@example.com', phone: '9833300042' }, startedAt: at - 20 * 60000, tz: '' });
+    assert.ok(published.at(-1).notBefore * 1000 >= at + 5000);
+  });
   // set back to "never changed" while someone is on the plan: they stay on it; a new person gets the built-in emails
   await withPlan({ unpaid: trk([em('a', 15), em('b', 100)]), unbooked: trk([em('x', 3), em('y', 100)]) }, async () => {
     await unpaidPerson('hw3@example.com', '9833300028');
