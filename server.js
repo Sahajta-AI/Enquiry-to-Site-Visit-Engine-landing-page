@@ -575,6 +575,7 @@ const BOOKING_ERROR = 'The booking could not be made. Please pick a time again.'
 app.post('/api/pay/order', async (req, res) => {
   if (!lleads.originAllowed(req)) return res.status(403).json({ ok: false, code: 'origin' });
   const body = req.body || {};
+  const orderAt = Date.now();
   let out;
   try {
     out = await lpayments.createOrder(body, req);
@@ -585,7 +586,7 @@ app.post('/api/pay/order', async (req, res) => {
   res.status(out.status).json(out.body);
   // The page doesn't wait for /api/lead, and leaving for Razorpay can kill it: the lead is saved here if it isn't yet,
   // whatever the answer was. A follow_code's details are already saved.
-  if (out.status !== 400 && !body.follow_code) lafter.after(async () => afterLead(await lleads.saveLead(body, req, { onlyNew: true })));
+  if (out.status !== 400 && !body.follow_code) lafter.after(async () => afterLead(await lleads.saveLead(body, req, orderAt)));
 });
 
 // Checkout said it went through: check the signature and ask Razorpay
@@ -664,15 +665,16 @@ app.post('/api/step3-failed', async (req, res) => {
   try { res.json({ ok: true, result: await lpayments.step3Failed(req.body || {}, req) }); } catch (err) { res.json({ ok: false }); }
 });
 
-// An unpaid follow-up's link (/?u=code), or the visit id this browser kept: the first name and the visit to pay for;
-// nothing else. Never by email or number.
+// An unpaid follow-up's link (/?u=code), or the visit id this browser kept: this reply has the first name and
+// the visit to pay for, never by email or number. The saved email and number go to the page only with the order
+// (/api/pay/order), for Razorpay's window.
 app.post('/api/pay/followup', async (req, res) => {
   if (!lleads.originAllowed(req)) return res.status(403).json({ ok: false });
   const b = req.body || {};
   try {
-    if (!b.code) { // a light limit, as for /api/reschedule
+    if (!b.code) { // a light limit; high, because many buyers on a mobile network share one address
       const ip = lmeta.clientIp(req);
-      if (ip && await lstore.incr('savedlead-ip:' + ip, 10 * 60).catch(() => 1) > 20) return res.status(429).json({ ok: false, code: 'too-many' });
+      if (ip && await lstore.incr('savedlead-ip:' + ip, 10 * 60).catch(() => 1) > 200) return res.status(429).json({ ok: false, code: 'too-many' });
     }
     const f = b.code ? await require('./lib/unpaid').lookup(b.code) : await lpayments.unpaidLead(b.lead_event_id);
     res.json(f ? { ok: true, firstName: f.firstName, lead_event_id: f.id } : { ok: false });

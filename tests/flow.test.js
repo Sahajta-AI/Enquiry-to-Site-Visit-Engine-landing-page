@@ -812,15 +812,27 @@ test('7.1 /api/lead: the server checks every input, not only the form', async ()
   assert.strictEqual(metaCalls.length <= 3, true, 'a Lead for each accepted one only');
 });
 
-test('7.2 (Fee flow 05 point 11, 4 Dec): a trap or a form sent in under 3 seconds (autofill) is still saved, marked "possible bot"; no Meta Lead for it', async () => {
+test('7.2 (Fee flow 05 point 11, 4 Dec): a trap or a form sent in under 1.5 seconds (autofill) is still saved, marked "possible bot"; no Meta Lead for it', async () => {
   reset();
-  for (const over of [{ hp_note: 'x' }, { form_ms: 2999 }, { form_ms: 0 }]) {
+  for (const over of [{ hp_note: 'x' }, { form_ms: 1499 }, { form_ms: 0 }]) {
     const b = lead(over);
     assert.strictEqual((await (await post('/api/lead', b)).json()).ok, true);
     assert.ok(await store.get('lead:' + b.lead_event_id), 'the lead is kept');
   }
   await new Promise(r => setTimeout(r, 100));
   assert.strictEqual(metaCalls.filter(c => c.event.event_name === 'Lead').length, 0, 'no Meta Lead');
+});
+
+test('a fast real buyer (autofill, 1.5 to 3 seconds) is not a "possible bot": the page no longer waits for the email check before it sends; the page has the same limit', async () => {
+  reset();
+  for (const form_ms of [1500, 2500]) {
+    const b = lead({ form_ms });
+    await post('/api/lead', b);
+    await lafter._idle();
+    assert.strictEqual((await store.get('lead:' + b.lead_event_id)).possibleBot, false, String(form_ms));
+    assert.strictEqual(eventsOf('Lead', b.lead_event_id), 1, String(form_ms));
+  }
+  assert.match(fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'app.js'), 'utf8'), /leadBody\.form_ms < 1500;/);
 });
 
 test('5.3 store refuses the write: an error reply so the browser retries, and Shubhang gets the person\'s details', async () => {
@@ -2740,7 +2752,7 @@ test('Fee flow 12: Shubhang\'s full copy is in (3 Dec): no cut-off line left; wi
   } finally { emailsLib.UNPAID_COPY_COMPLETE = true; }
 });
 
-test('Fee flow 12: not paid after 15 min -> 4 emails (+15 min, +8 h, +24 h, +48 h) in one thread with their own /?u= link, "Re:" after the first; the link gives the first name only and pays without the details', async () => {
+test('Fee flow 12: not paid after 15 min -> 4 emails (+15 min, +8 h, +24 h, +48 h) in one thread with their own /?u= link, "Re:" after the first; the link shows the first name only and pays with the saved details', async () => {
   reset();
   await withCopy(async () => {
     const b = lead({ email: 'seq12@example.com', name: 'Meera Nair', whatsapp_number: '9811112202', _unpaid: true });
@@ -2847,7 +2859,7 @@ test('/api/pay/order keeps /api/lead\'s rules: a possible bot gets no Lead and n
   assert.strictEqual(await store.get('lead:' + bad.lead_event_id), null);
 });
 
-test('back in the same browser, unpaid: the visit id gives the first name only and pays with the saved details, also with the unpaid emails off; same event IDs', async () => {
+test('back in the same browser, unpaid: the page shows only the first name, Razorpay gets the saved email and number, also with the unpaid emails off; same event IDs', async () => {
   reset();
   const nudges = process.env.NUDGES_ENABLED;
   process.env.NUDGES_ENABLED = '0';
@@ -2859,7 +2871,7 @@ test('back in the same browser, unpaid: the visit id gives the first name only a
   assert.deepStrictEqual((await saved(b.lead_event_id)).body, { ok: true, firstName: 'Meera', lead_event_id: b.lead_event_id });
   const o = await payOrder({ lead_event_id: b.lead_event_id, consent: true, follow_code: 'saved' });
   await lafter._idle();
-  assert.deepStrictEqual([o.body.checkout.orderId, o.body.checkout.email], [rzpOrders[0].id, 'back1@example.com']);
+  assert.deepStrictEqual([o.body.checkout.orderId, o.body.checkout.email, o.body.checkout.contact], [rzpOrders[0].id, 'back1@example.com', '+919811113304']);
   assert.strictEqual(rzpOrders.length, 1, 'the order they already had');
   assert.strictEqual(eventsOf('Lead', b.lead_event_id), 1);
   assert.strictEqual(metaCalls.filter(m => m.event.event_name === 'InitiateCheckout' && m.event.event_id !== b.lead_event_id + '-checkout').length, 0);
@@ -2881,9 +2893,50 @@ test('back in the same browser, unpaid: the visit id gives the first name only a
   assert.strictEqual((await payOrder({ lead_event_id: b.lead_event_id, consent: true, follow_code: 'saved' })).body.code, 'invalid');
 
   const ip = { 'X-Forwarded-For': '10.7.7.22' };
-  for (let i = 0; i < 20; i++) assert.strictEqual((await saved(crypto.randomUUID(), ip)).status, 200);
+  for (let i = 0; i < 200; i++) assert.strictEqual((await saved(crypto.randomUUID(), ip)).status, 200, 'buyers on one mobile network share an address');
   assert.strictEqual((await saved(crypto.randomUUID(), ip)).status, 429);
   } finally { if (nudges === undefined) delete process.env.NUDGES_ENABLED; else process.env.NUDGES_ENABLED = nudges; }
+});
+
+test('a corrected email before anything was sent: the unpaid emails go to it, at the same times; after email 1 the sequence keeps its address', async () => {
+  reset();
+  await withCopy(async () => {
+    const b = step1({ email: 'typo@exmaple.com', whatsapp_number: '9811113306' });
+    await payOrder(b);
+    await lafter._idle();
+    const was = await store.get('unpaidseq:' + b.lead_event_id);
+    await payOrder(Object.assign({}, b, { email: 'fixed@example.com' }));
+    await lafter._idle();
+    const now = await store.get('unpaidseq:' + b.lead_event_id);
+    assert.deepStrictEqual([now.lead.email, now.startedAt, (await jobsOf('unpaid')).length], ['fixed@example.com', was.startedAt, 1]);
+    await runQueue(() => sent.some(e => /One step left/.test(e.subject)));
+    await payOrder(Object.assign({}, b, { email: 'later@example.com' }));
+    await lafter._idle();
+    assert.strictEqual((await store.get('unpaidseq:' + b.lead_event_id)).lead.email, 'fixed@example.com');
+    assert.deepStrictEqual([...new Set(sent.filter(e => /One step left/.test(e.subject)).map(e => e.to))], ['fixed@example.com']);
+  });
+});
+
+test('a slow first order never puts the old email back over the correction; a correction whose own order is quicker or slower is kept', async () => {
+  const real = lpay.createOrder;
+  // how long the first (typo) and the second (corrected) order take, and whether /api/lead arrives for the correction
+  for (const [slow1, slow2, leadToo] of [[80, 0, true], [80, 0, false], [30, 80, false]]) {
+    reset();
+    await withOdooSpy(async (toOdoo) => {
+      const b = step1({ email: 'old@exmaple.com', whatsapp_number: '9811113307' });
+      const fixed = Object.assign({}, b, { email: 'new@example.com' });
+      lpay.createOrder = async (body, req) => { await new Promise(r => setTimeout(r, body.email === b.email ? slow1 : slow2)); return real(body, req); };
+      try {
+        const first = payOrder(b);
+        await new Promise(r => setTimeout(r, 15));
+        await Promise.all([first, payOrder(fixed), leadToo ? rawPost('/api/lead', fixed) : null]);
+        await lafter._idle();
+      } finally { lpay.createOrder = real; }
+      const way = JSON.stringify([slow1, slow2, leadToo]);
+      assert.strictEqual((await store.get('lead:' + b.lead_event_id)).lead.email, 'new@example.com', way);
+      assert.strictEqual(toOdoo[toOdoo.length - 1].email, 'new@example.com', way);
+    });
+  }
 });
 
 test('back in the same browser after the 26 Dec change: an unpaid ₹352.82 order is replaced by one ₹299 order', async () => {

@@ -133,7 +133,7 @@ pageshow, focus) and whenever the pop-up opens: paid -> step 2 (booked -> /thank
 "Confirming your payment". Closing Razorpay's window never says "no money was taken" until Razorpay shows no payment
 or only a failed one on the order (status `attempt`: none / failed / pending); before checkout opens again the order
 is always checked with Razorpay. /api/pay/order has no bot check (a fast real person is never refused a payment);
-/api/lead still has one (Fee flow 05 point 11): a filled trap field or a form sent in under 3 seconds marks the lead
+/api/lead still has one (Fee flow 05 point 11): a filled trap field or a form sent in under 1.5 seconds marks the lead
 "possible bot" (it is still saved, but gets no server Meta Lead until they pay and no unpaid follow-up emails).
 "Pick your time" emails at 5 minutes and 24 hours (two separate emails).
 Rule for all payment work (Shubhang, 4 Dec night): never miss a payer. A payment is refused only for "already paid"
@@ -147,8 +147,10 @@ once and never blocks, and Pay never waits for it (an answer that isn't here yet
 wait for /api/lead either: /api/pay/order saves the same lead after its reply when /api/lead didn't arrive (or came with
 other details), and Lead goes to Meta once for the same details (`leadevent:`). Razorpay's script gets 10 seconds and one
 more try. Someone who comes back unpaid within 24 hours in the same browser, with step 1's details gone (an in-app
-browser was closed), gets "Welcome back" and pays with the saved details (`follow_code: 'saved'`): the browser keeps only
-the visit id, and /api/pay/followup gives only the first name for it. /api/lead keeps every lead (a trap or a very fast form is marked "possible bot" in Odoo, with
+browser was closed), gets "Welcome back" and pays with the saved details (`follow_code: 'saved'`): the page shows
+only the first name (/api/pay/followup), Razorpay's window opens with the saved email and number (they come with
+/api/pay/order's reply, as for the emailed pay links), and nothing personal stays on the phone once the tab is closed:
+only the visit id (step 1's details are kept in that tab's sessionStorage alone). /api/lead keeps every lead (a trap or a very fast form is marked "possible bot" in Odoo, with
 no Meta Lead and no unpaid follow-up; more than 20 forms from one address in 10 minutes are still saved, with no unpaid
 follow-up and one alert to Shubhang). Every payment that can't start (Razorpay refuses the order, keys not
 set, the store fails) alerts Shubhang per person. "Try again" on the visit's own order doesn't count toward the IP limit
