@@ -4103,6 +4103,14 @@ test('Move the call: nothing is queued or sent for the old call or for "paid but
     assert.deepStrictEqual(inboxPosts.map(p => [p.body.booking_uid, p.body.answers.company]), [[third, 'Skyline Homes']]);
     assert.strictEqual(v.toLead().length, 0);
   });
+  // the numbers come on WhatsApp after the call was moved and before the new time is picked: kept, and not asked again
+  await withRelease('mv3b@example.com', '9822255515', async (v) => {
+    const a = await release(v.uid);
+    assert.strictEqual((await v.whatsapp({ booking_uid: v.uid, answers: ANSWERS, complete: true })).body.matched, true);
+    assert.strictEqual((await v.rec()).company, undefined, 'no call yet');
+    assert.strictEqual((await v.pick(a.body.link)).step3Done, true);
+    assert.strictEqual((await v.rec()).company.city, 'Pune');
+  });
 });
 
 test('Move the call: what is refused, and why', async () => {
