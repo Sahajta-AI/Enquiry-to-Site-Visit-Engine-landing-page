@@ -23,8 +23,8 @@
 
   <link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/syne-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/css/main.css?v=2.20.0">
-  <link rel="stylesheet" href="/css/thank-you.css?v=1.4.0">
+  <link rel="stylesheet" href="/css/main.css?v=2.21.0">
+  <link rel="stylesheet" href="/css/thank-you.css?v=1.5.0">
 
   <!-- The emailed "Complete your details" link (/thank-you?d=code): keep the code in session memory and take it out of
        the address BEFORE the Meta Pixel and Clarity load, so neither records it (Fee flow 05, 5 Dec) -->
@@ -111,11 +111,6 @@
           </p>
           <p class="ty-resched" id="ty-resched" hidden>Need a different time? <a id="ty-resched-link" href="#">Reschedule</a></p>
         </div>
-
-        <a class="ty-watch" id="ty-watch" href="#before" hidden>
-          <span>Watch before your call</span>
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 9.5l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </a>
       </div>
 
       <!-- Pre-call page only: what the call covers (the landing page's call block) -->
@@ -129,63 +124,7 @@
       </div>
     </header>
 
-    <!-- 3. BEFORE YOUR CALL -->
-    <section class="ty-sec ty-grey" id="before" aria-labelledby="before-h">
-      <div class="ty-wrap ty-wrap-wide">
-        <h2 class="ty-h2" id="before-h">Before <span class="ty-hl">your call</span></h2>
-
-        <div class="ty-step" id="ty-video-step" hidden>
-          <p class="ty-step-title"><span>1. Watch this short video</span><span class="ty-watched" id="ty-watched" hidden><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>Watched</span></p>
-          <p class="ty-step-line">What happens on the call, and how to get ready for it.</p>
-          <div class="ty-video">
-            <div class="ty-video-wrap" id="ty-video-wrap">
-              <video id="ty-video" preload="auto" playsinline src="/videos/briefing-v6-540.mp4" poster="/videos/briefing-v6-poster.jpg" aria-label="Before your Lead Conversion Clarity Call"><track kind="captions" label="English" srclang="en" src="/videos/briefing-v6.vtt" default></video>
-              <!-- Phones: a tap on the picture pauses and plays, and our own small control bar (the same as the sales video's) -->
-              <div class="ty-tap" id="ty-tap" aria-hidden="true"></div>
-              <div class="sales-bar" id="ty-bar" hidden>
-                <button type="button" class="sb-btn sb-play" id="ty-sb-play" aria-label="Pause">
-                  <svg class="sb-i-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" fill="currentColor"/></svg>
-                  <svg class="sb-i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l11 7-11 7z" fill="currentColor"/></svg>
-                </button>
-                <span class="sb-time" id="ty-sb-time">0:00 / 0:00</span>
-                <div class="sb-track" id="ty-sb-track"><div class="sb-fill" id="ty-sb-fill"></div></div>
-                <button type="button" class="sb-btn sb-full" id="ty-sb-full" aria-label="Full screen">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                </button>
-              </div>
-              <p class="vid-cap" id="ty-video-cap" aria-hidden="true"></p>
-              <button type="button" class="ty-video-play" id="ty-video-play" aria-label="Play: Before your Lead Conversion Clarity Call">
-                <span class="ty-video-badge"><svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div class="ty-step">
-          <p class="ty-step-title" id="ty-hw-title"><span>Get these 3 numbers ready</span></p>
-          <div class="ty-hw">
-            <div class="ty-hw-row">
-              <span class="ty-ocheck" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-              <div>
-                <p class="ty-hw-head">From last month:</p>
-                <ul class="ty-arrows">
-                  <li><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M5 12h13M13 6.5l5.5 5.5-5.5 5.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Your ad spend</span></li>
-                  <li><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M5 12h13M13 6.5l5.5 5.5-5.5 5.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>How many leads you got</span></li>
-                  <li><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M5 12h13M13 6.5l5.5 5.5-5.5 5.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>How many became site visits</span></li>
-                </ul>
-                <p class="ty-hw-note">The more of these you have, the faster we can find where your leads go cold.</p>
-              </div>
-            </div>
-            <div class="ty-hw-row">
-              <span class="ty-ocheck" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-              <p class="ty-hw-confirm">If you haven’t yet: tap <strong>Confirm</strong> above.</p>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 4. WHAT YOU GET -->
+    <!-- 3. WHAT YOU GET -->
     <section class="ty-sec ty-grey ty-line-top" id="what-you-get" aria-labelledby="wyg-h">
       <div class="ty-wrap ty-wrap-wide">
         <h2 class="ty-h2" id="wyg-h">What you get with <span class="ty-hl">the Warm-Chain System</span></h2>
@@ -205,7 +144,7 @@
       </div>
     </section>
 
-    <!-- 5. LIVE DEMO (hidden until a demo WhatsApp number is set) -->
+    <!-- 4. LIVE DEMO (hidden until a demo WhatsApp number is set) -->
     <section class="ty-sec ty-white" id="live-demo" aria-labelledby="demo-h" hidden>
       <div class="ty-wrap">
         <p class="ty-label"><span class="ty-dot" aria-hidden="true"></span>Live demo</p>
@@ -220,7 +159,7 @@
 
   </main>
 
-  <!-- 7. FOOTER (the landing page's) -->
+  <!-- 5. FOOTER (the landing page's) -->
   <footer class="site-footer" id="site-footer">
     <div class="container footer-inner">
       <div class="footer-brand">
@@ -271,6 +210,6 @@
 
   <script src="/js/gst-states.js?v=1.0.0" defer></script>
   <script src="/js/details-form.js?v=2.1.1" defer></script>
-  <script src="/js/thank-you.js?v=1.6.0" defer></script>
+  <script src="/js/thank-you.js?v=1.7.0" defer></script>
 </body>
 </html>

@@ -164,9 +164,6 @@ function getLatestConfig() {
 
   return {
     WHATSAPP_NUMBER: waNum,
-    BRIEFING_VIDEO_URL: lcfg.briefingVideo().url,
-    BRIEFING_VIDEO_POSTER: lcfg.briefingVideo().poster,
-    BRIEFING_VIDEO_CAPTIONS: lcfg.briefingVideo().captions,
     DEMO_WHATSAPP_NUMBER: (process.env.DEMO_WHATSAPP_NUMBER || '').replace(/[^\d]/g, ''),
     CAL_API_KEY: process.env.CAL_API_KEY || ''
   };
@@ -185,9 +182,6 @@ app.get('/api/config', async (req, res) => {
     clarityId: lcfg.clarityId(),
     newTracking: lcfg.newTracking(),
     whatsappNumber: config.WHATSAPP_NUMBER,
-    briefingVideoUrl: config.BRIEFING_VIDEO_URL,
-    briefingVideoPoster: config.BRIEFING_VIDEO_POSTER,
-    briefingVideoCaptions: config.BRIEFING_VIDEO_CAPTIONS,
     demoWhatsappNumber: config.DEMO_WHATSAPP_NUMBER,
     salesVideoUrl: lcfg.salesVideo().url,
     salesVideoPoster: lcfg.salesVideo().poster,

@@ -128,7 +128,7 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     check(S, 'booked -> step 3', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000), await step(p));
     check(S, 'step 3: "Next" on the first screen, "Finish booking" on the second, no Skip', await p.ev(`document.querySelector('#wizard-step-3 .td-next').textContent==='Next' && document.querySelector('#wizard-step-3 .td-submit').textContent==='Finish booking' && !/skip/i.test(document.getElementById('wizard-step-3').textContent)`));
     await screen1(p, 'Skyline Homes'); await screen2(p);
-    check(S, 'step 3 sent -> /thank-you: no "Payment received", no line under the video, no "One last step" box (step 3 done)', await p.waitFor(`location.pathname==='/thank-you' && !document.getElementById('ty-paid') && !/Payment received/.test(document.body.innerText) && !document.querySelector('.ty-video-title') && document.getElementById('ty-final').hidden`, 10000));
+    check(S, 'step 3 sent -> /thank-you: no "Payment received", no video part or 3 numbers, no "One last step" box (step 3 done)', await p.waitFor(`location.pathname==='/thank-you' && !document.getElementById('ty-paid') && !/Payment received/.test(document.body.innerText) && !document.querySelector('video, #before') && !/before your call|3 numbers/i.test(document.body.innerText) && document.getElementById('ty-final').hidden`, 10000));
     await p.shot('A3-thankyou');
     const st = await get('/__fake/state');
     const bk = st.bookings[st.bookings.length - 1] || {};
@@ -1031,6 +1031,67 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     u.release(); await sleep(800);
     check(S, 'the old tries answer under the open window: the script doesn\'t run again', (await u.ev(`window.__rzpRuns`)) === 1, await u.ev(`window.__rzpRuns`));
     await u.close();
+  }
+
+  // R. Back from Razorpay in Instagram (Shubhang, 28 Dec): "Confirming your payment" from the first paint until the time step;
+  // the landing page is never on the screen, also when our server answers slowly or not at all at first
+  {
+    // Every frame: what is at the middle and near the top of the screen (the cover, the pop-up, or the page itself)
+    const watch = (p) => early(p, `window.__seen=[];(function f(){var b=document.body;if(b){var w=innerWidth/2,top=[innerHeight/2,40].map(function(y){var e=document.elementFromPoint(w,y);
+var m=document.getElementById('intake-modal');return e&&e.closest('.pay-cover')?'cover':m&&m.contains(e)&&getComputedStyle(m).opacity==='1'?'popup':'page'}).join();if(__seen[__seen.length-1]!==top)__seen.push(top)}requestAnimationFrame(f)})()`);
+    const back = (p) => p.ev(`(async function(){const o=__rzpOpts;const r=await (await fetch('/__fake/pay?mode='+(window.__backMode||'ok')+'&order='+o.order_id)).json();
+      const f=document.createElement('form');f.method='POST';f.action=new URL(o.callback_url).pathname;const add=(k,v)=>{const i=document.createElement('input');i.name=k;i.value=v;f.append(i)};
+      if(window.__backMode==='fail'){add('error[code]','BAD_REQUEST_ERROR');add('error[metadata]',JSON.stringify({order_id:o.order_id,payment_id:r.razorpay_payment_id}))}else Object.keys(r).forEach(k=>add(k,r[k]));document.body.append(f);f.submit()})()`);
+    const COVER = `(document.querySelector('.pay-cover')||{}).innerText||''`;
+    for (const [name, slow, n] of [['fast', null, 1], ['slow internet (3 s an answer)', 3000, 2]]) {
+      const S = 'R back from Razorpay, Instagram, ' + name;
+      const p = await newPage(360, 740, INSTAGRAM);
+      await p.go('/'); await fillStep1(p, `return${n}.qa@skyline.in`, '987650020' + n); await pay(p, 'stay');
+      await p.waitFor(`window.__opens===1`, 8000);
+      await watch(p); if (slow) await slowApi(p, { '/api/pay/status': slow });
+      await back(p); await sleep(900);
+      if (slow) { check(S, '"Confirming your payment" fills the screen', await p.ev(`document.documentElement.classList.contains('pay-return')&&/Confirming your payment/.test(${COVER})&&!/Checking/.test(${COVER})`), await p.ev(COVER)); await p.shot('R-cover'); }
+      check(S, 'then "pick a time"', await p.waitFor(`document.querySelector('.wizard-step.active').id==='wizard-step-2'&&!document.documentElement.classList.contains('pay-return')`, 15000), await step(p));
+      await sleep(500);
+      const seen = await p.ev(`__seen`);
+      check(S, 'the landing page was never on the screen', seen && seen.length && !seen.join().includes('page') && seen[0] === 'cover,cover', seen);
+      check(S, 'one Purchase, no code in the address', (await pixel(p)).filter(e => e.name === 'Purchase').length === 1 && await p.ev(`location.search===''`));
+      check(S, 'no page errors', p.errors.length === 0, p.errors); await p.close();
+    }
+    {
+      const S = 'R back from Razorpay, no answer at first';
+      const p = await newPage(360, 740, INSTAGRAM);
+      await p.go('/'); await fillStep1(p, 'return3.qa@skyline.in', '9876500203'); await pay(p, 'stay');
+      await p.waitFor(`window.__opens===1`, 8000); await watch(p);
+      // the first two status calls fail (offline), later ones answer
+      await early(p, `(function(){var rf=window.fetch,n=0;window.fetch=function(u,o){return String(u).startsWith('/api/pay/status')&&++n<=2?Promise.reject(new TypeError('offline')):rf(u,o)}})()`);
+      await back(p);
+      check(S, 'it asks again and opens "pick a time"', await p.waitFor(`document.querySelector('.wizard-step.active')&&document.querySelector('.wizard-step.active').id==='wizard-step-2'&&!document.documentElement.classList.contains('pay-return')`, 15000), await step(p));
+      const seen = await p.ev(`__seen`);
+      check(S, 'the landing page was never on the screen', seen && !seen.join().includes('page'), seen);
+      await p.close();
+    }
+    {
+      const S = 'R back from Razorpay, the payment failed';
+      const p = await newPage(360, 740, INSTAGRAM);
+      await p.go('/'); await fillStep1(p, 'return4.qa@skyline.in', '9876500204'); await pay(p, 'stay');
+      await p.waitFor(`window.__opens===1`, 8000); await p.ev(`window.__backMode='fail'`); await back(p);
+      check(S, 'step 1 with the "didn\'t go through" message, the cover gone', await p.waitFor(`document.querySelector('.wizard-step.active').id==='wizard-step-1'&&!document.getElementById('pay-failed').hidden&&!document.documentElement.classList.contains('pay-return')`, 12000), await step(p));
+      await p.close();
+    }
+    {
+      const S = 'R opened the payment, never paid, page loaded again';
+      const p = await newPage(360, 740, INSTAGRAM);
+      await p.go('/'); await fillStep1(p, 'return5.qa@skyline.in', '9876500205'); await pay(p, 'stay');
+      await p.waitFor(`window.__opens===1`, 8000); await slowApi(p, { '/api/pay/status': 1500 });
+      await p.go('/').catch(() => {});
+      check(S, 'the landing page comes back by itself, no pop-up', await p.waitFor(`!document.documentElement.classList.contains('pay-return')&&!document.getElementById('intake-modal').classList.contains('active')`, 12000));
+      await p.ev(`(function(){const o={v:'1',exp:Date.now()+23*3600e3};sessionStorage.setItem('sv_paying','1');localStorage.setItem('sv_paying',JSON.stringify(o))})()`);
+      await early(p, `document.addEventListener('DOMContentLoaded',function(){window.__cov=document.documentElement.classList.contains('pay-return')})`);
+      await p.go('/');
+      check(S, 'an hour later: the landing page at once, no cover', await p.ev(`window.__cov===false`));
+      await p.close();
+    }
   }
 
   // X. Instagram with storage fully blocked; and the page restored as it was left after Razorpay's page (back button)

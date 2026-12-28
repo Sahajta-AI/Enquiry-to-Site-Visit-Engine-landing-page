@@ -3007,7 +3007,7 @@ test('Fee flow 12: stops at send time: paid (even on another visit), a reply in 
 test('Fee flow 12: the booking email thanks them for the ₹299 when the booking was paid', () => {
   const t0 = require(path.join(tmp, 'lib', 'time.js'));
   const d = t0.describe(new Date(Date.now() + 3 * 86400000), 'Asia/Kolkata');
-  const base = { first: 'Asha', d, meetLink: 'https://meet.google.com/x', rel: 'later', reschedLink: 'r', preCallLink: 'p', waLink: 'w', videoSet: true };
+  const base = { first: 'Asha', d, meetLink: 'https://meet.google.com/x', rel: 'later', reschedLink: 'r', preCallLink: 'p', waLink: 'w' };
   assert.match(emailsLib.bookingEmail(Object.assign({ paid: true }, base)).text, /Thanks for booking your Lead Conversion Clarity Call\.\n\nWe’ve received your ₹299 \(incl\. GST\) application fee\. If we work together, the ₹299 comes off your first bill\.\n\nIt’s scheduled for/);
   assert.match(emailsLib.bookingEmail(Object.assign({ paid: true }, base)).text, /turn into site visits\.\n\nJust so you know, this call isn’t a free consultation\. The setup and the work start once we start working together\.\n\nBefore we meet:/);
   assert.ok(!/₹299|free consultation/.test(emailsLib.bookingEmail(base).text));

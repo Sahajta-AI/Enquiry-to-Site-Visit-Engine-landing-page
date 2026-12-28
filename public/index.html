@@ -40,7 +40,7 @@
   </script>
   <link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/syne-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/css/main.css?v=2.20.0">
+  <link rel="stylesheet" href="/css/main.css?v=2.21.0">
 
   <!-- Links with a code (/?r= a nudge, /?p= "Pick your time", /?u= an unpaid follow-up, /?d= "Complete your details", /?pay_s= back from Razorpay's
        redirect): keep the code in session memory and take it out of the address BEFORE the Meta Pixel and Clarity load,
@@ -59,6 +59,16 @@
           if (/^[A-Za-z0-9_-]{8,64}$/.test(v)) sessionStorage.setItem(keys[k], v);
         });
         if (changed) window.history.replaceState(null, '', u.pathname + (u.search || '') + u.hash);
+        // Back from paying (Shubhang, 28 Dec): never the landing page, "Confirming your payment" from the first paint until
+        // the next step is open (app.js takes it away). Without the code (a reload, a new tab after a UPI app), only if
+        // the payment was started in the last 30 minutes, and then it says "Checking".
+        var root = document.documentElement;
+        if (sessionStorage.getItem('sv_pay_s')) root.classList.add('pay-return');
+        else if (!changed) {
+          var p = JSON.parse(localStorage.getItem('sv_paying') || 'null'); // kept for 24 hours by app.js
+          if (p && p.v === '1' && p.exp - Date.now() > 23.5 * 3600 * 1000) root.classList.add('pay-return', 'pay-check');
+        }
+        setTimeout(function () { root.classList.remove('pay-return'); }, 45000); // never stuck, even if app.js didn't load
       } catch (e) {}
     })();
   </script>
@@ -106,6 +116,12 @@
   <!-- Clarity loads from /js/sv-core.js once /api/config replies; the Meta Pixel is above -->
 </head>
 <body>
+  <!-- Back from Razorpay: covers the page until the next step is open -->
+  <div class="pay-cover" role="status">
+    <span class="paying-spinner" aria-hidden="true"></span>
+    <p class="paying-title"><span class="pay-cover-return">Confirming your payment</span><span class="pay-cover-check">Checking your payment…</span></p>
+    <p class="paying-note">This takes a few seconds. Please don’t close this page.</p>
+  </div>
 
   <main>
     <!-- 5.2 HERO -->
@@ -609,6 +625,6 @@
   <script src="/js/sv-core.js?v=1.0.4" defer></script>
   <script src="/js/gst-states.js?v=1.0.0" defer></script>
   <script src="/js/details-form.js?v=2.1.1" defer></script>
-  <script src="/js/app.js?v=2.29.0" defer></script>
+  <script src="/js/app.js?v=2.30.0" defer></script>
 </body>
 </html>

@@ -26,7 +26,7 @@ The flow, end to end:
    match) and can be changed; for a city we don't know (e.g. "Delhi NCR") it is empty and must be picked; it is hidden
    while there is no city yet, or a whole GSTIN gives the state. Place of supply: the GSTIN's state, else the chosen state, else (older records)
    the city's, else the invoice is held for Shubhang. The city is never written as the customer's address.
-5. **/thank-you**: "Payment received", confirm on WhatsApp, the briefing video; moving the call is limited to 2 moves,
+5. **/thank-you**: "Payment received", confirm on WhatsApp; moving the call is limited to 2 moves,
    counted on our server.
 
 Not paid 15 minutes after step 1: four follow-up emails (+15 min, +8 h, +24 h, +48 h; stop on payment, booking,
@@ -252,8 +252,7 @@ Before `fee-flow` is merged to `main` (only after the row 17 QA passes, Shubhang
      (empty hides the demo), `CLARITY_PROJECT_ID` (Clarity loads only with it and `NEW_TRACKING=on`),
      `APPLICATION_FEE_PAISE` (leave it unset)
    - Videos: `SALES_VIDEO_URL` (unset = the Mux stream in `lib/config.js`; set it only to use another stream),
-     `SALES_VIDEO_POSTER`, `SALES_VIDEO_CAPTIONS`, `BRIEFING_VIDEO_URL`, `BRIEFING_VIDEO_POSTER`,
-     `BRIEFING_VIDEO_CAPTIONS` (all unset = the files shipped with the site; an old value pointing at the old videos
+     `SALES_VIDEO_POSTER`, `SALES_VIDEO_CAPTIONS` (all unset = the files shipped with the site; an old value pointing at the old videos
      must be removed)
 7. Tag the commit that goes live (rollback: `free-call-v1`, below).
 

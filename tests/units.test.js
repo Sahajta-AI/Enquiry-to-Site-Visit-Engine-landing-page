@@ -56,7 +56,7 @@ test('IST day for the daily limit', () => {
 const base = {
   first: 'Asha', d: t.describe(new Date('2026-11-11T10:35:00.000Z'), 'Asia/Kolkata'),
   meetLink: 'https://meet.google.com/abc-defg-hij', reschedLink: 'https://cal.com/reschedule/bk-1',
-  preCallLink: 'https://warmchain.sahajta.com/thank-you', waLink: 'https://wa.me/919731173205?text=YES%2C%20x', videoSet: true
+  preCallLink: 'https://warmchain.sahajta.com/thank-you', waLink: 'https://wa.me/919731173205?text=YES%2C%20x'
 };
 
 test('booking email: subject and key lines are the brief\'s words', () => {
@@ -64,14 +64,14 @@ test('booking email: subject and key lines are the brief\'s words', () => {
   assert.strictEqual(e.subject, 'Your Lead Conversion Clarity Call is scheduled for Wed 11 Nov, 4:05 pm IST');
   assert.match(e.text, /^Hi Asha, it’s Shubhang from Sahajta AI\. Thanks for booking your Lead Conversion Clarity Call\./);
   assert.match(e.text, /It’s scheduled for Wednesday, 11 November, at 4:05 pm IST \(45 minutes\), on Google Meet:\nhttps:\/\/meet\.google\.com\/abc-defg-hij/);
-  assert.match(e.text, /1\. Watch the short video: https:\/\/warmchain\.sahajta\.com\/thank-you/);
+  assert.match(e.text, /1\. See what to expect: https:\/\/warmchain\.sahajta\.com\/thank-you/);
   assert.match(e.text, /If you need to move the time, please reschedule before the call here:\nhttps:\/\/cal\.com\/reschedule\/bk-1/);
   assert.match(e.text, /See you on Wednesday,\nShubhang$/);
   assert.ok(!/confirmed|strategy call|free call|consultation/i.test(e.text));
 });
 
-test('booking email without a video: item 1 says "See what to expect"; no Meet link: the fallback line', () => {
-  const e = emails.bookingEmail(Object.assign({}, base, { videoSet: false, meetLink: '' }));
+test('booking email: item 1 says "See what to expect"; no Meet link: the fallback line', () => {
+  const e = emails.bookingEmail(Object.assign({}, base, { meetLink: '' }));
   assert.match(e.text, /1\. See what to expect: https:\/\/warmchain\.sahajta\.com\/thank-you/);
   assert.match(e.text, /on Google Meet:\nThe Google Meet link is in your calendar invite\./);
 });
@@ -82,14 +82,14 @@ test('booking email HTML: only the three headings in bold, short link text; the 
   assert.strictEqual((html.match(/<b>/g) || []).length, 3);
   assert.match(html, /<b>1\. Map your lead journey<\/b>/);
   assert.match(html, /<a href="https:\/\/meet\.google\.com\/abc-defg-hij">Join on Google Meet<\/a>/);
-  assert.match(html, /1\. <a href="https:\/\/warmchain\.sahajta\.com\/thank-you">Watch the short video<\/a>/);
+  assert.match(html, /1\. <a href="https:\/\/warmchain\.sahajta\.com\/thank-you">See what to expect<\/a>/);
   assert.match(html, /if you haven’t already: <a href="https:\/\/wa\.me\/919731173205\?text=YES%2C%20x">Confirm on WhatsApp<\/a>/);
   assert.match(html, /please reschedule before the call: <a href="https:\/\/cal\.com\/reschedule\/bk-1">Reschedule here<\/a>/);
   assert.ok(!/>https?:\/\//.test(html)); // no long link shown as text
   assert.ok(!/<img|<table|style=/.test(html));
   assert.ok(e.text.includes('https://wa.me/919731173205?text=YES%2C%20x'));
-  assert.ok(e.text.includes('1. Watch the short video: https://warmchain.sahajta.com/thank-you'));
-  const noVideo = emails.toHtml(emails.bookingEmail(Object.assign({}, base, { videoSet: false, meetLink: '' })).htmlText, []);
+  assert.ok(e.text.includes('1. See what to expect: https://warmchain.sahajta.com/thank-you'));
+  const noVideo = emails.toHtml(emails.bookingEmail(Object.assign({}, base, { meetLink: '' })).htmlText, []);
   assert.match(noVideo, /1\. <a href="[^"]+">See what to expect<\/a>/);
   assert.match(noVideo, /The Google Meet link is in your calendar invite\./);
 });
@@ -206,23 +206,6 @@ test('6.2 Cal.com metadata limits: at most 50 keys, keys up to 40 characters, va
   assert.ok(Object.keys(out).length <= 50);
   assert.ok(!('x'.repeat(41) in out));
   assert.strictEqual(out.long, undefined === out.long ? undefined : 'y'.repeat(500));
-});
-
-test('briefing video: hosted file by default, env overrides it, "none" hides it', () => {
-  const lcfg = require(require('path').join(__dirname, '..', 'lib', 'config'));
-  const keep = { u: process.env.BRIEFING_VIDEO_URL, p: process.env.BRIEFING_VIDEO_POSTER, c: process.env.BRIEFING_VIDEO_CAPTIONS };
-  try {
-    delete process.env.BRIEFING_VIDEO_URL; delete process.env.BRIEFING_VIDEO_POSTER; delete process.env.BRIEFING_VIDEO_CAPTIONS;
-    assert.deepStrictEqual(lcfg.briefingVideo(), { url: '/videos/briefing-v6-540.mp4', poster: '/videos/briefing-v6-poster.jpg', captions: '/videos/briefing-v6.vtt' });
-    process.env.BRIEFING_VIDEO_URL = 'https://cdn.example.test/v.mp4';
-    assert.deepStrictEqual(lcfg.briefingVideo(), { url: 'https://cdn.example.test/v.mp4', poster: '', captions: '' });
-    process.env.BRIEFING_VIDEO_URL = 'none';
-    assert.strictEqual(lcfg.briefingVideo().url, '');
-  } finally {
-    for (const [k, v] of [['BRIEFING_VIDEO_URL', keep.u], ['BRIEFING_VIDEO_POSTER', keep.p], ['BRIEFING_VIDEO_CAPTIONS', keep.c]]) {
-      if (v === undefined) delete process.env[k]; else process.env[k] = v;
-    }
-  }
 });
 
 test('sales video: no address plays the Mux stream, "none" hides it; poster and captions ship with the site', () => {
@@ -462,7 +445,7 @@ test('same-day call words: the booking email says "See you today / tomorrow / on
   // New York: it is still Wed 2 Dec there too, and 11 pm Wed 2 Dec NY is "today"; 2 am Thu NY is "tomorrow"
   assert.strictEqual(t.relativeDay(new Date('2026-12-03T04:00:00.000Z'), now, 'America/New_York'), 'today');
   assert.strictEqual(t.relativeDay(new Date('2026-12-03T07:00:00.000Z'), now, 'America/New_York'), 'tomorrow');
-  const base = { first: 'Asha', d: t.describe(new Date('2026-12-02T12:00:00.000Z'), 'Asia/Kolkata'), meetLink: 'https://meet.google.com/x', reschedLink: 'https://cal.com/reschedule/u', preCallLink: 'https://x/thank-you', waLink: 'https://wa.me/1', videoSet: true };
+  const base = { first: 'Asha', d: t.describe(new Date('2026-12-02T12:00:00.000Z'), 'Asia/Kolkata'), meetLink: 'https://meet.google.com/x', reschedLink: 'https://cal.com/reschedule/u', preCallLink: 'https://x/thank-you', waLink: 'https://wa.me/1' };
   const today = emails.bookingEmail(Object.assign({ rel: 'today' }, base)).text;
   assert.match(today, /\nSee you today,\nShubhang$/);
   assert.match(today, /3\. If you can, keep last month’s ad spend, leads and site visits handy\./);

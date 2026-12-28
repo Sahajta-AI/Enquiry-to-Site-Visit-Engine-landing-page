@@ -11,10 +11,6 @@
 
   var settings = {
     whatsappNumber: '919731173205',
-    // Same as the video already in the page's HTML, so it shows and starts at once, and stays if /api/config fails
-    briefingVideoUrl: '/videos/briefing-v6-540.mp4',
-    briefingVideoPoster: '/videos/briefing-v6-poster.jpg',
-    briefingVideoCaptions: '/videos/briefing-v6.vtt',
     demoWhatsappNumber: '',
     calBookingPage: '' // e.g. "shubhang-sethi/enquiry-to-site-visit-engine": the reschedule pop-up needs it
   };
@@ -160,237 +156,14 @@
     try { if (window.SVTrack) window.SVTrack.newEvent(name, params || {}); } catch (e) {}
   }
 
-  // The call is today (in the booking's own zone): no time to gather numbers (Notion, 26 Nov, part 5: same-day calls)
-  function callIsToday() {
-    if (!booking) return false;
-    try {
-      var today = new Intl.DateTimeFormat('en-CA', { timeZone: booking.timezone || 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-      return booking.slotDate === today;
-    } catch (e) { return false; }
-  }
-
-  // "Get these 3 numbers ready" (step 2 with the video), or for a call today one softer line and no list
-  function setHomework() {
-    var title = $('ty-hw-title');
-    var list = document.querySelector('.ty-hw-row');
-    if (!title || !title.firstElementChild) return;
-    var step = settings.briefingVideoUrl ? '2. ' : '';
-    var today = callIsToday();
-    title.firstElementChild.textContent = step + (today ? 'If you can, keep last month’s ad spend, leads and site visits handy.' : 'Get these 3 numbers ready');
-    show(list, !today);
-  }
-
   // ---------- Settings-driven parts ----------
   function applySettings() {
-    var hasVideo = !!settings.briefingVideoUrl;
-
-    show($('ty-video-step'), hasVideo);
-    if (!hasVideo) {
-      var v = $('ty-video');
-      if (v && v.getAttribute('src')) { v.removeAttribute('src'); v.load(); }
-    }
-    show($('ty-watch'), hasVideo);
-
-    setHomework();
-    if (hasVideo) {
-      setupVideo();
-      useVideoFile();
-    }
-
     var demo = String(settings.demoWhatsappNumber || '').replace(/\D/g, '');
     if (demo) {
       $('btn-demo').setAttribute('href', 'https://wa.me/' + demo + '?text=' + encodeURIComponent('Hi'));
       $('btn-demo').addEventListener('click', function () { track('DemoTap'); });
       show($('live-demo'), true);
     }
-  }
-
-  // ---------- Video (our own player, nothing downloads until play) ----------
-  var videoReady = false;
-
-  function ownCaptions(video, box) {
-    if (!video || !box) return;
-    function wire() {
-      var t = video.textTracks && video.textTracks[0];
-      if (!t) return false;
-      t.mode = 'hidden'; // loaded and timed, but not drawn by the browser
-      // One line at a time, like the sales video (Shubhang, 18 Nov): only the newest caption, and a 2-line caption
-      // is shown as 2 one-line captions, its time shared by the length of each line (one long line got cut with "...")
-      var shown = null;
-      function draw() {
-        var cues = t.activeCues, text = '';
-        var cue = cues && cues.length ? cues[cues.length - 1] : null;
-        if (cue) {
-          var parts = String(cue.text).split('\n').map(function (l) { return l.trim(); }).filter(Boolean);
-          var total = parts.reduce(function (n, l) { return n + l.length; }, 0) || 1;
-          var at = cue.startTime, now = video.currentTime;
-          for (var i = 0; i < parts.length; i++) {
-            var end = i === parts.length - 1 ? cue.endTime : at + (cue.endTime - cue.startTime) * parts[i].length / total;
-            if (now < end || i === parts.length - 1) { text = parts[i]; break; }
-            at = end;
-          }
-        }
-        if (text === shown) return;
-        shown = text;
-        box.textContent = text;
-        box.classList.toggle('is-on', !!text);
-      }
-      t.addEventListener('cuechange', draw);
-      video.addEventListener('timeupdate', draw);
-      video.addEventListener('seeked', draw);
-      draw();
-      return true;
-    }
-    if (!wire()) {
-      if (video.textTracks && video.textTracks.addEventListener) video.textTracks.addEventListener('addtrack', wire);
-    }
-    // Some browsers reset the mode when the track loads: keep it ours
-    video.addEventListener('loadedmetadata', function () { var t = video.textTracks[0]; if (t && t.mode !== 'hidden') t.mode = 'hidden'; });
-  }
-
-  // Phones: our control bar (play/pause, time, seek, full screen). It hides 3 seconds after the last tap while
-  // playing, shows on a tap, and stays while paused; a tap on the picture pauses and plays.
-  function setupBar(wrap, video, bar) {
-    var playBtn = $('ty-sb-play'), timeEl = $('ty-sb-time'), trackEl = $('ty-sb-track'), fillEl = $('ty-sb-fill'), fullBtn = $('ty-sb-full');
-    var tap = $('ty-tap');
-    var toggle = function () { if (video.paused) video.play().catch(function () {}); else video.pause(); };
-    var clock = function (t) { t = Math.max(0, Math.floor(t || 0)); var s2 = t % 60; return Math.floor(t / 60) + ':' + (s2 < 10 ? '0' : '') + s2; };
-    var drawBar = function () {
-      var d = isFinite(video.duration) ? video.duration : 0;
-      timeEl.textContent = clock(video.currentTime) + ' / ' + clock(d);
-      fillEl.style.width = (d ? (video.currentTime / d) * 100 : 0) + '%';
-    };
-    var drawPlay = function () {
-      bar.classList.toggle('is-paused', video.paused);
-      playBtn.setAttribute('aria-label', video.paused ? 'Play' : 'Pause');
-    };
-    ['timeupdate', 'durationchange', 'seeked', 'loadedmetadata'].forEach(function (ev) { video.addEventListener(ev, drawBar); });
-    ['play', 'pause', 'ended'].forEach(function (ev) { video.addEventListener(ev, drawPlay); });
-    playBtn.addEventListener('click', toggle);
-    if (tap) tap.addEventListener('click', toggle);
-
-    var seekTo = function (x) {
-      var r = trackEl.getBoundingClientRect(), d = video.duration;
-      if (!isFinite(d) || !r.width) return;
-      video.currentTime = Math.min(1, Math.max(0, (x - r.left) / r.width)) * d;
-      drawBar();
-    };
-    var dragging = false;
-    trackEl.addEventListener('pointerdown', function (e) { dragging = true; if (trackEl.setPointerCapture) trackEl.setPointerCapture(e.pointerId); seekTo(e.clientX); });
-    trackEl.addEventListener('pointermove', function (e) { if (dragging) seekTo(e.clientX); });
-    ['pointerup', 'pointercancel'].forEach(function (ev) { trackEl.addEventListener(ev, function () { dragging = false; }); });
-
-    // Full screen: the phone's own full-screen player (iPhones only allow that one), with its own controls
-    fullBtn.addEventListener('click', function () {
-      if (video.webkitEnterFullscreen && !video.requestFullscreen) { video.webkitEnterFullscreen(); return; }
-      if (video.requestFullscreen) {
-        video.controls = true;
-        video.requestFullscreen().catch(function () { video.controls = false; if (video.webkitEnterFullscreen) video.webkitEnterFullscreen(); });
-      } else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
-    });
-    document.addEventListener('fullscreenchange', function () { if (!document.fullscreenElement) video.controls = false; });
-
-    var barTimer = 0;
-    var barUp = function () {
-      if (bar.hidden) return;
-      wrap.classList.add('bar-up');
-      clearTimeout(barTimer);
-      barTimer = setTimeout(function () { if (!video.paused) wrap.classList.remove('bar-up'); }, 3000);
-    };
-    ['pointerdown', 'touchstart'].forEach(function (ev) { wrap.addEventListener(ev, barUp, { passive: true }); });
-    video.addEventListener('play', function () { setTimeout(barUp, 0); });
-    video.addEventListener('pause', function () { clearTimeout(barTimer); wrap.classList.add('bar-up'); });
-    drawBar(); drawPlay();
-  }
-
-  function setupVideo() {
-    if (videoReady) return;
-    videoReady = true;
-
-    var wrap = $('ty-video-wrap');
-    var video = $('ty-video');
-    var playBtn = $('ty-video-play');
-
-    // Captions on from the start, drawn by us at the very bottom of the picture (the browser's own captions
-    // jump up over the video's text whenever its control bar shows; Shubhang 15 Nov)
-    ownCaptions(video, $('ty-video-cap'));
-
-    // "Watched" belongs to this booking (a new booking starts fresh); the pre-call page has its own
-    var b = readBooking();
-    var watchKey = 'sv_watched:' + (b ? [b.slotDate, b.slotTime, b.rescheduleUrl || ''].join('|') : 'pre-call');
-    var watched = false;
-    try { watched = sessionStorage.getItem(watchKey) === '1'; sessionStorage.removeItem('sv_watched'); } catch (e) {}
-    show($('ty-watched'), watched);
-
-    // Phones and tablets (touch, no mouse) get our own control bar and tap-to-pause, the same as the sales video
-    // (an iPhone's own inline player has no pause). Laptops keep the browser's own controls.
-    var touch = !!(window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches);
-    var bar = $('ty-bar');
-    var useBar = touch && !!bar;
-    var showControls = function () {
-      wrap.classList.add('has-controls');
-      if (useBar) { bar.hidden = false; wrap.classList.add('has-bar'); }
-      else video.controls = true;
-    };
-
-    // Our gold button only starts the video. From then on the controls take over and our layer is
-    // removed completely (a layer left over the picture drew a hard line across it, Shubhang 15 Nov)
-    playBtn.addEventListener('click', function () {
-      showControls();
-      video.play().catch(function () {});
-    });
-
-    var started = false, sent90 = false;
-    video.addEventListener('play', function () {
-      wrap.classList.add('is-playing');
-      showControls();
-      if (!started) { started = true; track('PreCallVideoStart'); }
-    });
-
-    if (useBar) setupBar(wrap, video, bar);
-    video.addEventListener('pause', function () { wrap.classList.remove('is-playing'); });
-    video.addEventListener('ended', function () { wrap.classList.remove('is-playing'); });
-
-    // "Watched" shows only after 90% of the video was actually played (skipping ahead doesn't count),
-    // and stays after a reload for this booking (session memory)
-    var playedSeconds = function () {
-      var r = video.played, total = 0;
-      for (var i = 0; r && i < r.length; i++) total += r.end(i) - r.start(i);
-      return total;
-    };
-    video.addEventListener('timeupdate', function () {
-      if (!video.duration || !isFinite(video.duration)) return;
-      if (playedSeconds() / video.duration < 0.9) return;
-      if (!sent90) { sent90 = true; track('PreCallVideo90'); }
-      if (!watched) {
-        watched = true;
-        try { sessionStorage.setItem(watchKey, '1'); } catch (e) {}
-        show($('ty-watched'), true);
-      }
-    });
-  }
-
-  // The page already loads the hosted video (so it starts at once) and it is kept as it is. Only a different file
-  // set in the settings replaces it (and it is never swapped once someone has pressed play).
-  function useVideoFile() {
-    var video = $('ty-video');
-    var url = settings.briefingVideoUrl;
-    if (!url || video.getAttribute('src') === url || !video.paused || video.currentTime > 0) return;
-    video.setAttribute('src', url);
-    if (settings.briefingVideoPoster) video.setAttribute('poster', settings.briefingVideoPoster);
-    else video.removeAttribute('poster');
-    var oldCap = video.querySelector('track');
-    if (oldCap) oldCap.parentNode.removeChild(oldCap);
-    if (settings.briefingVideoCaptions) {
-      var cap = document.createElement('track');
-      cap.kind = 'captions';
-      cap.label = 'English';
-      cap.srclang = 'en';
-      cap.src = settings.briefingVideoCaptions;
-      cap.default = true;
-      video.appendChild(cap);
-    }
-    video.load();
   }
 
   // The new time from Cal.com, in the booking's own zone: "2026-11-21" and "10:30 AM", as the page keeps them
@@ -413,7 +186,6 @@
     else if (data && data.fromPicker) booking.rescheduleUrl = null;
     try { sessionStorage.setItem('sv_booked', JSON.stringify(booking)); } catch (e) {}
     renderTop();
-    setHomework(); // moved to or from today
     wireButtonLinksOnly();
   }
 
@@ -762,13 +534,12 @@
   renderTop();
   wireButtons();
   wireReschedule();
-  applySettings(); // shows the hosted video at once; the settings below can only hide it or swap the file
 
   fetch('/api/config')
     .then(function (r) { return r.json(); })
     .then(function (data) {
       if (!data) return;
-      ['whatsappNumber', 'briefingVideoUrl', 'briefingVideoPoster', 'briefingVideoCaptions', 'demoWhatsappNumber', 'calBookingPage'].forEach(function (k) {
+      ['whatsappNumber', 'demoWhatsappNumber', 'calBookingPage'].forEach(function (k) {
         if (typeof data[k] === 'string') settings[k] = data[k];
       });
       wireButtonLinksOnly();

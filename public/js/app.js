@@ -147,6 +147,17 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   setWaLinks();
 
+  // Back from Razorpay: "Confirming your payment" covers the page (index.html's head puts it there) until the next step is
+  // open. The short wait lets the pop-up finish opening under it, so the landing page never shows in between.
+  const root = document.documentElement;
+  const covered = () => root.classList.contains('pay-return');
+  let starting = true;  // the first check of the payment is still to come
+  let leaving = false;  // on the way to the thank-you page
+  function uncover() {
+    if (covered()) setTimeout(() => { if (!starting && !leaving && !checkingPayment && !isPolling()) root.classList.remove('pay-return'); }, 400);
+  }
+  window.addEventListener('pageshow', (e) => { if (e.persisted) { leaving = false; root.classList.remove('pay-return'); } });
+
   // 1. Pop-up: reopening returns to where they were; after paying, step 2; after booking, the thank-you page
   let lastOpener = null;
 
@@ -264,6 +275,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (step === '1') { preloadMonthSlots(); updatePayButton(); }
     if (step === '2') { renderTimeZoneLine(); loadCalComEmbed(); if (wizardState.paid && !wizardState.booked) leaveArmed = true; }
     if (step === '3') openStep3();
+    uncover();
   }
 
   // 3. Step 1: details
@@ -827,6 +839,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const note = document.getElementById('paying-note');
     if (slow) slow.hidden = !on;
     if (note) note.hidden = on;
+    if (on) root.classList.remove('pay-return'); // the WhatsApp link must be seen
   }
 
   // mode 'verify': after Razorpay's success (a payment exists). mode 'check': after Razorpay's window was closed, or the
@@ -954,6 +967,7 @@ document.addEventListener('DOMContentLoaded', () => {
     keep.del('sv_paying');
     wizardState.paid = true;
     wizardState.booked = true;
+    leaving = true;
     window.location.assign(bookedHome());
   }
 
@@ -1611,6 +1625,8 @@ document.addEventListener('DOMContentLoaded', () => {
     lastPaymentCheck = Date.now();
     try {
       const { data } = await api('/api/pay/status?lead_event_id=' + encodeURIComponent(id), undefined, 8000);
+      // No answer (bad internet) right after paying: keep asking, never the landing page
+      if ((!data || !data.ok) && covered()) { wizardState.lead_event_id = id; openModal(null); startPolling('check'); return; }
       if (!data || !data.ok || data.status === 'none') return;
       wizardState.lead_event_id = id;
       if (typeof data.test === 'boolean') wizardState.payTest = data.test; // Fee flow 08 point 2: after a reload, new tab or redirect
@@ -1649,6 +1665,7 @@ document.addEventListener('DOMContentLoaded', () => {
       startPolling('check'); // created / pending (or not known yet): "Confirming", asked again every 2 s
     } finally {
       checkingPayment = false;
+      uncover();
     }
   }
 
@@ -1791,11 +1808,16 @@ document.addEventListener('DOMContentLoaded', () => {
   })();
 
   (async () => {
-    if (await tryDetails()) return;
-    if (await tryPayCode()) return;
-    if (await tryResume()) return;
-    await tryPayReturn();
-    await tryFollowUp();
+    try {
+      if (await tryDetails()) return;
+      if (await tryPayCode()) return;
+      if (await tryResume()) return;
+      await tryPayReturn();
+      await tryFollowUp();
+    } finally {
+      starting = false;
+      uncover();
+    }
   })();
 
 

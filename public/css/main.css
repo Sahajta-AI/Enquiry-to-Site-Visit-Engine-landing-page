@@ -2494,6 +2494,25 @@ html.hero-zoomed .cta-box .cta-fee { font-size: 0.875rem; }
 .paying-note[hidden],
 .paying-slow[hidden] { display: none; }
 
+/* Back from Razorpay (index.html's head sets .pay-return): over the page and the pop-up (100) until the next step is open */
+.pay-cover { display: none; }
+.pay-return { overflow: hidden; }
+.pay-return .pay-cover {
+  position: fixed;
+  inset: 0;
+  z-index: 150;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 1.5rem;
+  background: var(--cream);
+}
+.pay-cover-check,
+.pay-check .pay-cover-return { display: none; }
+.pay-check .pay-cover-check { display: inline; }
+
 /* Step 2 and 3: the paid line */
 .paid-banner {
   display: flex;
