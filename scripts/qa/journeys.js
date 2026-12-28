@@ -1034,6 +1034,52 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     await q.close();
   }
 
+  // Z3. "Move the call" (28 Dec): Shubhang frees a paid call -> the lead's link -> a new time without paying, twice
+  {
+    const S = 'Z3 move the call'; const email = 'move.qa@skyline.in';
+    const mine = (st) => st.bookings.filter(b => b.email === email);
+    const release = async (uid) => {
+      const raw = JSON.stringify({ booking_uid: uid });
+      const r = await fetch(BASE + '/api/bookings/release', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-sahajta-signature': crypto.createHmac('sha256', 'inboxfake').update(raw).digest('hex') }, body: raw });
+      return { status: r.status, body: await r.json() };
+    };
+    const cancelled = (b) => calHook({ triggerEvent: 'BOOKING_CANCELLED', payload: { uid: b.uid, eventTypeId: 7785231, startTime: b.start, organizer: { email: 'host@sahajta.com' }, attendees: [{ name: b.name, email: b.email, timeZone: 'Asia/Kolkata' }], metadata: b.metadata } });
+    const at = (p, id) => p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='${id}'`, 10000);
+    const p = await newPage(390, 844);
+    await p.go('/'); await fillStep1(p, email, '9876500141', 'Mohan Move'); await pay(p, 'ok');
+    await at(p, 'wizard-step-2'); await bookFirst(p);
+    check(S, 'paid and booked', await at(p, 'wizard-step-3'), await step(p));
+    const orders = (await get('/__fake/state')).orders;
+    const first = mine(await get('/__fake/state')).slice(-1)[0];
+    const r1 = await release(first.uid);
+    const path1 = '/' + String(r1.body.link || '').split('/').pop();
+    check(S, 'moved: Cal.com cancelled, the answer has a /?p= link', r1.status === 200 && r1.body.ok && /^\/\?p=/.test(path1) && mine(await get('/__fake/state'))[0].status === 'cancelled', [r1.status, Object.keys(r1.body)]);
+    await cancelled(first); await sleep(800);
+    // opened from WhatsApp on another phone
+    const q = await newPage(390, 844);
+    await q.go(path1);
+    check(S, 'the link opens "pick a time"', await at(q, 'wizard-step-2'), await step(q));
+    await bookFirst(q);
+    check(S, 'a new time without paying -> step 3 (not filled yet)', await at(q, 'wizard-step-3') && (await get('/__fake/state')).orders === orders, await step(q));
+    await q.waitFor(onScreen(1), 5000); await screen1(q, 'Move Homes'); await sleep(900); await screen2(q);
+    check(S, 'step 3 sent -> the thank-you page', await q.waitFor(`location.pathname==='/thank-you' && /You’re booked, Mohan/.test(document.body.innerText)`, 10000), await q.ev(`location.pathname`));
+    const second = mine(await get('/__fake/state')).slice(-1)[0];
+    const r2 = await release(second.uid);
+    const path2 = '/' + String(r2.body.link || '').split('/').pop();
+    await cancelled(second); await cancelled(first); await sleep(800);
+    const t = await newPage(1366, 768);
+    await t.go(path2);
+    check(S, 'moved again: the link opens "pick a time"', r2.status === 200 && await at(t, 'wizard-step-2'), [r2.status, await step(t)]);
+    await bookFirst(t);
+    check(S, 'picked again without paying: straight to the thank-you page, step 3 is not asked again', await t.waitFor(`location.pathname==='/thank-you' && /You’re booked, Mohan/.test(document.body.innerText)`, 10000), [await t.ev(`location.pathname`), await step(t)]);
+    await cancelled(second); await get('/__fake/tick');
+    const st = await get('/__fake/state');
+    check(S, 'one payment, three bookings, only the last one is on', st.orders === orders && mine(st).length === 3 && mine(st).filter(b => b.status !== 'cancelled').length === 1 && mine(st)[2].status !== 'cancelled', mine(st).map(b => b.status || 'on'));
+    check(S, 'nobody is told "who cancelled" or "can book again", and no "pick your time" email', !st.mail.some(m => /Who cancelled|can book again/.test(m.subject) || (m.to === email && /pick a time|still needs a time|cancel/i.test(m.subject))), st.mail.filter(m => m.to === email || /cancel|again/.test(m.subject)).map(m => m.subject));
+    check(S, 'no page errors', !p.errors.length && !q.errors.length && !t.errors.length, p.errors.concat(q.errors, t.errors));
+    await p.close(); await q.close(); await t.close();
+  }
+
   const failed = results.filter(r => !r.ok);
   fs.writeFileSync(`${OUT}/results.json`, JSON.stringify(results, null, 1));
   console.log(`\n${results.length - failed.length}/${results.length} checks passed`);

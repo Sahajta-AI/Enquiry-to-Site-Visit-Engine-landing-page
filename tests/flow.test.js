@@ -43,12 +43,19 @@ const realFetch = global.fetch;
 const sent = [];           // emails Gmail "sent"
 const alertsSent = [];     // Resend backup alerts
 const published = [];      // QStash publishes
+let fuPlan = null;          // the WhatsApp inbox's follow-up plan
+let fuPlanStatus = 200;    // what it answers when asked for the plan
+let fuPlanReads = 0;
+const fuSends = [];        // WhatsApp follow-ups it was asked to send
+let fuAnswer = null;       // async (body) => its answer, with `http` for another status
 const inboxPosts = [];     // step 3's answers sent to the WhatsApp inbox
 let inboxStatus = 200;     // what the inbox answers, or 'down'
 let publishDown = false;   // the queue refuses new jobs
 const calBookingPosts = [];
 const calCancels = [];      // bookings our code cancelled in Cal.com
 let calCancelFails = false;
+let calOnCancel = null;     // what happens inside Cal.com's cancel: async (uid) => an answer, a throw, or nothing (it goes through)
+const calMovedTo = {};     // uid -> the booking it was moved to, in Cal.com's own record
 const metaCalls = [];      // events sent to Meta
 let calMode = 'ok';        // 'ok' | 'refuse' | 'timeout'
 let slotsMode = 'ok';      // 'ok' | 'fail'
@@ -109,13 +116,17 @@ global.fetch = async (url, opts) => {
   if (/api\.cal\.com\/v2\/bookings\/[^?]+$/.test(url) && (opts.method || 'GET') === 'GET') {
     const uid = decodeURIComponent(url.split('/').pop());
     if (calDown.has(uid)) return json({ error: 'down' }, 503);
-    return json({ data: { status: calStatus[uid] || 'accepted', start: calStart[uid] || '2027-11-10T10:35:00.000Z', meetingUrl: calNoMeet.has(uid) ? '' : 'https://meet.google.com/live-link', eventTypeId: calEventType[uid] || 7785231, ...(calMeta[uid] ? { metadata: calMeta[uid] } : {}), ...(uid === 'bk-move' ? { attendees: [{ email: 'move@example.com' }] } : {}),
+    return json({ data: { status: calStatus[uid] || 'accepted', start: calStart[uid] || '2027-11-10T10:35:00.000Z', meetingUrl: calNoMeet.has(uid) ? '' : 'https://meet.google.com/live-link', eventTypeId: calEventType[uid] || 7785231, ...(calMeta[uid] ? { metadata: calMeta[uid] } : {}), ...(calMovedTo[uid] ? { rescheduledToUid: calMovedTo[uid] } : {}), ...(uid === 'bk-move' ? { attendees: [{ email: 'move@example.com' }] } : {}),
       // Fee flow 13 (6 Dec): who moved or cancelled it, as Cal.com's own record says (calWho), and the host
       rescheduledByEmail: (calWho[uid] || {}).moved || '', cancelledByEmail: (calWho[uid] || {}).cancelled || '', hosts: [{ email: 'shubhang@sahajta.com' }] } });
   }
   if (/api\.cal\.com\/v2\/bookings\/[^/?]+\/cancel$/.test(url) && opts.method === 'POST') {
     if (calCancelFails) return json({ error: 'refused' }, 400);
-    calCancels.push({ uid: decodeURIComponent(url.split('/').slice(-2)[0]), reason: JSON.parse(opts.body).cancellationReason });
+    const uid = decodeURIComponent(url.split('/').slice(-2)[0]);
+    const other = calOnCancel && await calOnCancel(uid);
+    if (other) return other;
+    calCancels.push({ uid, reason: JSON.parse(opts.body).cancellationReason });
+    calStatus[uid] = 'cancelled';
     return json({ status: 'success' });
   }
   if (/api\.cal\.com\/v2\/bookings\/[^/?]+\/reschedule$/.test(url) && opts.method === 'POST') {
@@ -204,6 +215,14 @@ global.fetch = async (url, opts) => {
     inboxPosts.push({ raw: opts.body, signature: opts.headers['x-sahajta-signature'], body: JSON.parse(opts.body) });
     if (inboxStatus === 'down') throw new TypeError('fetch failed');
     return json({ ok: inboxStatus < 300 }, inboxStatus);
+  }
+  if (url === 'https://sahajta-whatsapp-inbox.vercel.app/api/follow-ups') {
+    const b = JSON.parse(opts.body);
+    assert.strictEqual(opts.headers['x-sahajta-signature'], sign(opts.body, 'inboxsec'), 'signed');
+    if (b.action === 'plan') { fuPlanReads++; return fuPlanStatus === 200 ? json({ ok: true, plan: fuPlan }) : json({ ok: false }, fuPlanStatus); }
+    fuSends.push(b);
+    const a = (fuAnswer && await fuAnswer(b)) || { ok: true, status: 'sent' };
+    return json(a, a.http || 200);
   }
   if (url === 'https://api.resend.com/emails') {
     alertsSent.push(JSON.parse(opts.body));
@@ -320,7 +339,7 @@ async function runQueue(until) {
     results.push((await r.json()).result);
   }
 }
-const reset = () => { store._resetMemory(); sent.length = alertsSent.length = published.length = calBookingPosts.length = calCancels.length = 0; calCancelFails = false; for (const k of Object.keys(threads)) delete threads[k]; for (const k of Object.keys(calStatus)) delete calStatus[k]; for (const k of Object.keys(calEventType)) delete calEventType[k]; rescheduleCalls.length = 0; takenStarts.length = 0; refuseStarts.length = 0; noNewUid = false; for (const k of Object.keys(calStart)) delete calStart[k]; for (const k of Object.keys(calMeta)) delete calMeta[k]; for (const k of Object.keys(calWho)) delete calWho[k]; calDown.clear(); calWhoPinned.clear(); rescheduleTimesOut = false; calNoMeet.clear(); for (const k of Object.keys(calByEmail)) delete calByEmail[k]; gmailFailures = 0; gmailFailStatus = 500; gmailLateReply = false; publishDown = false; metaCalls.length = 0; calMode = 'ok'; slotsMode = 'ok'; calUpcoming.length = 0; calUpcomingDown = false; slotGone = false; phoneSearchDown = false; searchHangs = false; monthSlots = {}; eventNotice = 960; rzpOrders.length = 0; for (const k of Object.keys(rzpPayments)) delete rzpPayments[k]; rzpOrderDown = false; rzpMissingStatus = 400; metaDownFor = 0; metaDownStatus = 503; metaLeadDelay = 0; };
+const reset = () => { store._resetMemory(); fuPlan = null; fuPlanStatus = 200; fuPlanReads = 0; fuSends.length = 0; fuAnswer = null; sent.length = alertsSent.length = published.length = calBookingPosts.length = calCancels.length = 0; calCancelFails = false; calOnCancel = null; for (const k of Object.keys(calMovedTo)) delete calMovedTo[k]; for (const k of Object.keys(threads)) delete threads[k]; for (const k of Object.keys(calStatus)) delete calStatus[k]; for (const k of Object.keys(calEventType)) delete calEventType[k]; rescheduleCalls.length = 0; takenStarts.length = 0; refuseStarts.length = 0; noNewUid = false; for (const k of Object.keys(calStart)) delete calStart[k]; for (const k of Object.keys(calMeta)) delete calMeta[k]; for (const k of Object.keys(calWho)) delete calWho[k]; calDown.clear(); calWhoPinned.clear(); rescheduleTimesOut = false; calNoMeet.clear(); for (const k of Object.keys(calByEmail)) delete calByEmail[k]; gmailFailures = 0; gmailFailStatus = 500; gmailLateReply = false; publishDown = false; metaCalls.length = 0; calMode = 'ok'; slotsMode = 'ok'; calUpcoming.length = 0; calUpcomingDown = false; slotGone = false; phoneSearchDown = false; searchHangs = false; monthSlots = {}; eventNotice = 960; rzpOrders.length = 0; for (const k of Object.keys(rzpPayments)) delete rzpPayments[k]; rzpOrderDown = false; rzpMissingStatus = 400; metaDownFor = 0; metaDownStatus = 503; metaLeadDelay = 0; };
 
 test('8.1: a booking sends the first email at once; the same webhook twice sends one; a wrong secret sends none', async () => {
   reset();
@@ -4160,3 +4179,801 @@ test('Step 3 from everywhere at the same moment: no answer is lost and it is fin
     assert.strictEqual(v.done().length, 1);
   });
 });
+
+// ---------- "Move the call" (28 Dec): POST /api/bookings/release from the WhatsApp inbox ----------
+const release = async (uid, secret) => {
+  const raw = JSON.stringify({ event: 'release_call', booking_uid: uid, sent_at: new Date().toISOString() });
+  const r = await rawPost('/api/bookings/release', raw, secret === null ? {} : { 'x-sahajta-signature': sign(raw, secret || 'inboxsec') });
+  const out = { status: r.status, body: await r.json() };
+  await lafter._idle();
+  return out;
+};
+const cancelHook = (uid, email, md, over) => JSON.stringify({ triggerEvent: 'BOOKING_CANCELLED', payload: Object.assign({
+  uid, eventTypeId: 7785231, startTime: '2027-11-10T10:35:00.000Z', cancelledBy: 'shubhang@sahajta.com', organizer: { email: 'shubhang@sahajta.com' },
+  attendees: [{ name: 'Mo Ver', email, timeZone: 'Asia/Kolkata' }], metadata: md
+}, over || {}) });
+const codeOf = (link) => link.split('/?p=')[1];
+// withInbox, plus: pick (a new time through the link, never paying) and what the person was emailed
+async function withRelease(email, phone, fn) {
+  await withInbox(email, phone, async (v) => {
+    sent.length = published.length = 0;
+    const md = { paid: 'yes', lead_event_id: v.id };
+    await fn(Object.assign(v, {
+      md, uid: (await v.rec()).booking.uid,
+      cancelled: (uid, over) => sendWebhook(cancelHook(uid, email, md, over)),
+      pick: async (link) => { const r = await (await rawPost('/api/submit-lead', slotFor({ pay_code: codeOf(link), slotTime: '03:00 PM' }))).json(); await lafter._idle(); return r; },
+      opens: async (link) => (await rawPost('/api/pay/resume', { code: codeOf(link) })).json(),
+      toLead: () => sent.filter(e => e.to === email),
+      alerts: () => sent.filter(e => e.to === 'alerts@example.test').map(e => e.subject)
+    }));
+  });
+}
+const freed = (rec) => rec.status === 'paid' && !rec.booking;
+
+test('Move the call: the call leaves the calendar, the link books a new time with the same payment, again and again; no email, no alert, no move used, the one free re-book stays; the same request twice gives the same link', async () => {
+  await withRelease('mv1@example.com', '9822255501', async (v) => {
+    assert.deepStrictEqual([(await release(v.uid, 'other')).status, (await release(v.uid, null)).status], [401, 401]);
+    delete process.env.SITE_SHARED_SECRET;
+    assert.strictEqual((await release(v.uid)).status, 503);
+    process.env.SITE_SHARED_SECRET = 'inboxsec';
+    assert.strictEqual(calCancels.length, 0);
+
+    await store.update('pay:' + v.id, { moves: 1, reentitled: { at: 1, reason: 'x' } }); // one move and the free re-book used before
+    const orders = rzpOrders.length;
+    let uid = v.uid;
+    for (let round = 1; round <= 3; round++) {
+      const a = await release(uid);
+      assert.deepStrictEqual([a.status, a.body.ok, a.body.status], [200, true, 'released']);
+      assert.match(a.body.link, /^https:\/\/preview\.example\.test\/\?p=[A-Za-z0-9_-]{22}$/);
+      assert.deepStrictEqual(calCancels.map(c => c.uid).at(-1), uid);
+      await v.cancelled(uid);
+      const rec = await v.rec();
+      assert.ok(freed(rec));
+      assert.deepStrictEqual([rec.moves, rec.reentitled.at], [1, 1]);
+      assert.deepStrictEqual((await release(uid)).body, { ok: true, status: 'already', link: a.body.link });
+      assert.strictEqual(calCancels.length, round, 'never cancelled twice');
+      assert.deepStrictEqual(await v.opens(a.body.link), { ok: true, firstName: 'Pay' });
+      // the same phone, the site opened again; and another phone or visit: never a second payment
+      const st = await payStatus('lead_event_id=' + v.id);
+      assert.deepStrictEqual([st.status, st.booked, st.used, st.cancelCheck], ['paid', false, undefined, undefined]);
+      assert.strictEqual((await payOrder(v.b)).body.paid, true);
+      assert.deepStrictEqual([v.toLead().length, v.alerts()], [0, []]);
+      const other = await payOrder(step1({ email: round === 1 ? 'mv1@example.com' : 'else@example.com', whatsapp_number: '9822255501' }));
+      assert.deepStrictEqual([other.status, other.body.code], [409, 'already-paid']);
+      await lafter._idle();
+      sent.length = 0;
+      const booked = await v.pick(a.body.link);
+      assert.strictEqual(booked.success, true);
+      const now = await v.rec();
+      assert.ok(now.booking.uid && now.booking.uid !== uid);
+      assert.strictEqual((await release(uid)).body.status, 'already', 'the old uid never touches the new call');
+      assert.strictEqual((await v.rec()).booking.uid, now.booking.uid);
+      uid = now.booking.uid;
+    }
+    assert.strictEqual(rzpOrders.length, orders, 'no new order');
+    // the new booking gets its normal email
+    sent.length = 0;
+    await sendWebhook(webhookBody({ uid, attendees: [{ name: 'Pay Person', email: 'mv1@example.com', timeZone: 'Asia/Kolkata' }], metadata: v.md }));
+    assert.strictEqual(v.toLead().length, 1);
+    assert.match(v.toLead()[0].subject, /^Your Lead Conversion Clarity Call is scheduled/);
+  });
+});
+
+test('Move the call: Cal.com\'s webhooks before our code is done, twice and hours later never count as a cancel, a new booking or a move, and never touch the new call', async () => {
+  await withRelease('mv2@example.com', '9822255502', async (v) => {
+    calWho[v.uid] = { cancelled: 'shubhang@sahajta.com' };
+    calOnCancel = async (uid) => { calStatus[uid] = 'cancelled'; calOnCancel = null; await v.cancelled(uid); calCancels.push({ uid }); return json({ status: 'success' }); };
+    const a = await release(v.uid);
+    assert.deepStrictEqual([a.body.ok, a.body.status], [true, 'released']);
+    await v.cancelled(v.uid);
+    assert.ok(freed(await v.rec()));
+    assert.strictEqual((await v.rec()).reentitled, undefined);
+    // the first webhooks of the old booking, late: no booking email, not linked again
+    await sendWebhook(webhookBody({ uid: v.uid, attendees: [{ name: 'Mo', email: 'mv2@example.com', timeZone: 'Asia/Kolkata' }], metadata: v.md }));
+    await sendWebhook(movedHook(v.uid, 'bk-before', 'mv2@example.com', v.md));
+    assert.ok(freed(await v.rec()));
+    await v.pick(a.body.link);
+    const now = (await v.rec()).booking.uid;
+    await v.cancelled(v.uid);
+    await sendWebhook(movedHook(v.uid, 'bk-before', 'mv2@example.com', v.md));
+    const rec = await v.rec();
+    assert.deepStrictEqual([rec.booking.uid, rec.booking.cancelledAt, rec.booking.cancelPending, rec.reentitled, rec.moves || 0], [now, undefined, undefined, undefined, 0]);
+    assert.deepStrictEqual([v.toLead().length, v.alerts()], [0, []]);
+    // the new call cancelled by the host the usual way: the usual rules, still once
+    calWho[now] = { cancelled: 'shubhang@sahajta.com' }; calStatus[now] = 'cancelled';
+    await v.cancelled(now);
+    assert.ok((await v.rec()).reentitled);
+    assert.deepStrictEqual(v.alerts(), ['Their payment can book again']);
+  });
+});
+
+test('Move the call: nothing is queued or sent for the old call or for "paid but did not pick"; step 3 answered before is not asked again and reaches the inbox for the new booking; not answered: its emails go for the new call', async () => {
+  await withRelease('mv3@example.com', '9822255503', async (v) => {
+    const a = await release(v.uid);
+    for (const n of [1, 2]) {
+      assert.strictEqual(await lpay.runRecovery(v.id, n), 'skipped:released');
+      assert.strictEqual(await lpay.runDetailsEmail(v.id, n, v.uid), 'skipped:not-booked');
+    }
+    const b = await v.pick(a.body.link);
+    assert.deepStrictEqual([b.step3Done, /^[A-Za-z0-9_-]{22}$/.test(b.detailsCode)], [false, true]);
+    const second = (await v.rec()).booking.uid;
+    assert.strictEqual(await lpay.runDetailsEmail(v.id, 1, v.uid), 'skipped:other-booking');
+    assert.ok((await jobsOf('details-email')).some(j => j.payload.uid === second && j.payload.n === 1));
+    await v.submit(ANSWERS);
+    const c = await release(second);
+    assert.strictEqual((await v.rec()).company.company, 'Skyline Homes', 'kept');
+    inboxPosts.length = published.length = 0;
+    const d = await v.pick(c.body.link);
+    assert.strictEqual(d.step3Done, true);
+    assert.deepStrictEqual((await jobsOf('details-email')).length, 0);
+    await runQueue();
+    const third = (await v.rec()).booking.uid;
+    assert.deepStrictEqual(inboxPosts.map(p => [p.body.booking_uid, p.body.answers.company]), [[third, 'Skyline Homes']]);
+    assert.strictEqual(v.toLead().length, 0);
+  });
+  // the numbers come on WhatsApp after the call was moved and before the new time is picked: kept, and not asked again
+  await withRelease('mv3b@example.com', '9822255515', async (v) => {
+    const a = await release(v.uid);
+    assert.strictEqual((await v.whatsapp({ booking_uid: v.uid, answers: ANSWERS, complete: true })).body.matched, true);
+    assert.strictEqual((await v.rec()).company, undefined, 'no call yet');
+    assert.strictEqual((await v.pick(a.body.link)).step3Done, true);
+    assert.strictEqual((await v.rec()).company.city, 'Pune');
+  });
+});
+
+test('Move the call: what is refused, and why', async () => {
+  await withRelease('mv4@example.com', '9822255504', async (v) => {
+    const code = async (uid) => { const r = await release(uid); assert.strictEqual(r.status, 200); return r.body.ok ? r.body.status : r.body.code; };
+    const n = calCancels.length;
+    calEventType['bk-elsewhere'] = 42;
+    assert.deepStrictEqual([await code(''), await code('bk-elsewhere'), await code('bk-free')], ['not-found', 'not-found', 'not-paid']);
+    calStart[v.uid] = new Date(Date.now() - 60000).toISOString();
+    assert.strictEqual(await code(v.uid), 'call-over', 'started a minute ago');
+    delete calStart[v.uid];
+    calStatus[v.uid] = 'cancelled';
+    assert.strictEqual(await code(v.uid), 'cancelled', 'before its webhook');
+    await v.cancelled(v.uid, { cancelledBy: 'mv4@example.com' });
+    assert.strictEqual(await code(v.uid), 'cancelled');
+    assert.strictEqual((await payStatus('lead_event_id=' + v.id)).used, true, 'their own cancel still uses the payment');
+    await store.update('pay:' + v.id, { status: 'refunded' });
+    assert.strictEqual(await code(v.uid), 'refunded');
+    assert.strictEqual(calCancels.length, n, 'nothing was cancelled');
+  });
+  // the host cancelled it by hand (the usual free re-book): final too
+  await withRelease('mv4b@example.com', '9822255505', async (v) => {
+    calWho[v.uid] = { cancelled: 'shubhang@sahajta.com' }; calStatus[v.uid] = 'cancelled';
+    await v.cancelled(v.uid);
+    assert.ok((await v.rec()).reentitled);
+    assert.deepStrictEqual((await release(v.uid)).body, { ok: false, code: 'cancelled' });
+  });
+});
+
+test('Move the call: a refund after it: nothing to cancel, no "still has a call" alert, and the link says why; asked again: refunded', async () => {
+  await withRelease('mv5@example.com', '9822255506', async (v) => {
+    const a = await release(v.uid);
+    const rec = await v.rec();
+    await rzpHook({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_mv5', payment_id: rec.paymentId, amount: 29900 } }, payment: { entity: rzpPayments[rec.paymentId] } } });
+    await lafter._idle();
+    assert.strictEqual((await v.rec()).status, 'refunded');
+    assert.strictEqual(calCancels.length, 1);
+    assert.deepStrictEqual(v.alerts(), []);
+    assert.deepStrictEqual(await v.opens(a.body.link), { ok: false, reason: 'refunded' });
+    assert.deepStrictEqual((await release(v.uid)).body, { ok: false, code: 'refunded' });
+  });
+});
+
+test('Move the call: after a move, the old uid and the new one both find the call; a move whose webhook never came; a booking Shubhang made by hand in Cal.com', async () => {
+  await withRelease('mv6@example.com', '9822255507', async (v) => {
+    await sendWebhook(movedHook('bk-mv6-b', v.uid, 'mv6@example.com', v.md));
+    const a = await release(v.uid);
+    assert.deepStrictEqual([a.body.status, calCancels.at(-1).uid], ['released', 'bk-mv6-b']);
+    assert.strictEqual((await release('bk-mv6-b')).body.status, 'already');
+    await v.pick(a.body.link);
+    const c = (await v.rec()).booking.uid;
+    for (const old of [v.uid, 'bk-mv6-b']) assert.strictEqual((await release(old)).body.status, 'already');
+    assert.strictEqual((await v.rec()).booking.uid, c, 'the new call is left alone');
+    // moved at Cal.com, the webhook lost: the call that is on is the one that goes, and the late webhook changes nothing
+    calStatus[c] = 'cancelled'; calMovedTo[c] = 'bk-mv6-d';
+    assert.deepStrictEqual([(await release(c)).body.status, calCancels.at(-1).uid], ['released', 'bk-mv6-d']);
+    await sendWebhook(movedHook('bk-mv6-d', c, 'mv6@example.com', v.md));
+    await v.cancelled(c, { rescheduled: true });
+    await v.cancelled('bk-mv6-d');
+    assert.ok(freed(await v.rec()));
+    // Shubhang books them by hand with a new time: the payment is used by it, and it can be moved like any other
+    sent.length = 0;
+    await sendWebhook(webhookBody({ uid: 'bk-hand', attendees: [{ name: 'Mo', email: 'mv6@example.com', timeZone: 'Asia/Kolkata' }], metadata: {} }));
+    assert.strictEqual((await v.rec()).booking.uid, 'bk-hand');
+    assert.strictEqual((await release('bk-hand')).body.status, 'released');
+    sent.length = 0;
+    await sendWebhook(cancelHook('bk-hand', 'mv6@example.com', {}));
+    assert.ok(freed(await v.rec()));
+    assert.deepStrictEqual(v.alerts(), []);
+  });
+});
+
+test('Move the call: Cal.com slow or down, the store failing half way, two requests at once: the payment is free only when the call is off, and it always ends right', async () => {
+  const timeout = () => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); };
+  // too slow, but it did cancel: asked, and done
+  await withRelease('mv7@example.com', '9822255508', async (v) => {
+    calOnCancel = async (uid) => { calStatus[uid] = 'cancelled'; timeout(); };
+    assert.strictEqual((await release(v.uid)).body.status, 'released');
+    assert.ok(freed(await v.rec()));
+  });
+  // too slow and can't be asked either: "try again", the payment untouched; its webhook finishes it and Shubhang gets the link
+  await withRelease('mv8@example.com', '9822255509', async (v) => {
+    calOnCancel = async (uid) => { calDown.add(uid); timeout(); };
+    assert.deepStrictEqual(await release(v.uid), { status: 503, body: { ok: false, code: 'try-again' } });
+    assert.strictEqual((await v.rec()).booking.uid, v.uid);
+    await v.cancelled(v.uid);
+    assert.ok(freed(await v.rec()));
+    assert.deepStrictEqual(v.alerts(), ['A call was moved after all']);
+    assert.match(sent.at(-1).text, /\/\?p=[A-Za-z0-9_-]{22}/);
+    assert.strictEqual((await release(v.uid)).body.status, 'already');
+  });
+  // no webhook and nobody asks again: our own check 2 minutes later finishes it
+  await withRelease('mv9@example.com', '9822255510', async (v) => {
+    calOnCancel = async (uid) => { calDown.add(uid); timeout(); };
+    await release(v.uid);
+    calDown.clear(); calStatus[v.uid] = 'cancelled';
+    published.splice(0, published.length, ...published.filter(p => !p.ran).slice(-1));
+    assert.deepStrictEqual(await runQueue(), ['released']);
+    assert.ok(freed(await v.rec()));
+  });
+  // Cal.com refused and the call is still on: nothing changed, and a later cancel by the lead is the lead's
+  await withRelease('mv10@example.com', '9822255511', async (v) => {
+    calCancelFails = true;
+    assert.strictEqual((await release(v.uid)).status, 503);
+    assert.strictEqual((await payStatus('lead_event_id=' + v.id)).booked, true);
+    published.splice(0, published.length, ...published.slice(-1));
+    assert.deepStrictEqual(await runQueue(), ['still-on']);
+    calStatus[v.uid] = 'cancelled';
+    await v.cancelled(v.uid, { cancelledBy: 'mv10@example.com' });
+    assert.strictEqual((await payStatus('lead_event_id=' + v.id)).used, true);
+  });
+  // Cal.com can't be asked at all: nothing is touched
+  await withRelease('mv11@example.com', '9822255512', async (v) => {
+    calDown.add(v.uid);
+    assert.strictEqual((await release(v.uid)).status, 503);
+    assert.deepStrictEqual([calCancels.length, (await v.rec()).booking.uid], [0, v.uid]);
+  });
+  // the store fails at each write after the cancel, one after another: asked again, it ends the same
+  await withRelease('mv12@example.com', '9822255513', async (v) => {
+    const real = { set: store.set, update: store.update };
+    const failing = ['paycode:', 'paidemail:', 'pay:', 'released:'];
+    let off = false;
+    calOnCancel = async (uid) => { off = true; calOnCancel = null; calStatus[uid] = 'cancelled'; return json({ status: 'success' }); };
+    const bad = (k) => { if (off && failing.length && String(k).startsWith(failing[0])) { failing.shift(); throw new Error('store down'); } };
+    store.set = async (k, ...r) => { bad(k); return real.set(k, ...r); };
+    store.update = async (k, ...r) => { if (String(k).startsWith('pay:')) bad(k); return real.update(k, ...r); };
+    try {
+      for (let i = 0; i < 4; i++) assert.strictEqual((await release(v.uid)).status, 503, 'try ' + i);
+      const r = await release(v.uid);
+      assert.strictEqual(r.body.ok, true);
+      assert.deepStrictEqual(await v.opens(r.body.link), { ok: true, firstName: 'Pay' });
+      assert.ok(await store.get('paidemail:mv12@example.com'));
+    } finally { Object.assign(store, real); }
+    await v.cancelled(v.uid);
+    assert.strictEqual((await v.rec()).reentitled, undefined);
+  });
+  // two at once: one cancel, both get the link
+  await withRelease('mv13@example.com', '9822255514', async (v) => {
+    const [x, y] = await Promise.all([release(v.uid), release(v.uid)]);
+    assert.deepStrictEqual([x.body.status, y.body.status].sort(), ['already', 'released']);
+    assert.strictEqual(x.body.link, y.body.link);
+    assert.strictEqual(calCancels.length, 1);
+  });
+});
+
+// ---------- The follow-ups set from Claude (28 Dec): lib/followups.js ----------
+const fu = require(path.join(tmp, 'lib', 'followups.js'));
+const unpaidJs = require(path.join(tmp, 'lib', 'unpaid.js'));
+const em = (id, afterMinutes, over) => Object.assign({ id, on: true, channel: 'email', afterMinutes, subject: 'About ' + id, text: `Hi {first_name}, ${id}\n\n{link}\n\nor open {link} now` }, over);
+const wa = (id, afterMinutes, over) => Object.assign({ id, on: true, channel: 'whatsapp', afterMinutes, template: 'tpl_' + id }, over);
+const trk = (steps, over) => Object.assign({ on: true, sendFrom: '08:00', sendTo: '21:00', minGapMinutes: 0, stopOnReply: true, steps }, over);
+const DAY1 = '2026-12-29T04:30:00.000Z'; // Tue 10 am IST
+const plus = (min, from) => new Date(Date.parse(from || DAY1) + min * 60000).toISOString();
+// The clock goes from job to job, as the queue would bring them. Gives [minutes after `from`, result] of each follow-up job
+async function play(untilMin, from) {
+  const log = [];
+  const end = Date.parse(plus(untilMin, from));
+  for (let i = 0; i < 80; i++) {
+    const next = published.filter(p => !p.ran && p.notBefore * 1000 <= end).sort((a, b) => a.notBefore - b.notBefore)[0];
+    if (!next) return log;
+    const job = await store.get('job:' + next.jobId);
+    if (!job) { next.ran = true; continue; }
+    await atTime(new Date(next.notBefore * 1000 + 1000).toISOString(), async () => {
+      next.ran = true;
+      if (!/^(followup|unpaid|unpaid-reminder|pay-recovery)$/.test(job.kind)) return;
+      let r;
+      try { r = await tasksLib.runJob(job); } catch (e) { r = 'thrown: ' + e.message; }
+      await lafter._idle();
+      if (job.kind === 'followup') log.push([Math.round((next.notBefore * 1000 - Date.parse(from || DAY1)) / 60000), r]);
+    });
+  }
+  throw new Error('the jobs never end');
+}
+const tasksLib = require(path.join(tmp, 'lib', 'tasks.js'));
+async function withPlan(plan, fn) {
+  reset();
+  const odl = require(path.join(tmp, 'lib', 'odooleads.js'));
+  const real = [odl.notePerson, odl.paymentPendingReminder, process.env.NUDGE_DAILY_LIMIT];
+  const notes = [], pending = [];
+  odl.notePerson = async (p, html) => { notes.push(html); return 'noted'; };
+  odl.paymentPendingReminder = async (p) => { pending.push([p.email, new Date(Date.now()).toISOString()]); return 'done'; };
+  process.env.SITE_SHARED_SECRET = 'inboxsec';
+  process.env.NUDGE_DAILY_LIMIT = '50';
+  fuPlan = plan;
+  try { await fn({ notes, pending }); } finally {
+    [odl.notePerson, odl.paymentPendingReminder] = real; process.env.NUDGE_DAILY_LIMIT = real[2];
+    delete process.env.SITE_SHARED_SECRET; fuPlan = null;
+  }
+}
+// Step 1 done at `at`, with the tick on record (an order was opened) unless noTick
+async function unpaidPerson(email, phone, at, over) {
+  const b = step1(Object.assign({ email, whatsapp_number: phone, name: 'Mira Shah' }, over));
+  await atTime(at || DAY1, async () => {
+    if (!(over && over.noTick)) await store.set('pay:' + b.lead_event_id, { leadEventId: b.lead_event_id, status: 'failed', consentAt: new Date().toISOString(), name: b.name, email, phone }, { ttl: 90 * 86400 });
+    await unpaidJs.arm(b.lead_event_id, b);
+  });
+  return b.lead_event_id;
+}
+// Paid at `at`, no time picked
+async function paidPerson(email, phone, at, over) {
+  const id = crypto.randomUUID();
+  await atTime(at || DAY1, async () => {
+    const rec = Object.assign({ leadEventId: id, status: 'paid', amount: 29900, paymentId: 'pay_' + id.slice(0, 8), orderId: 'o', paidAt: Date.now(), consentAt: new Date().toISOString(), name: 'Mira Shah', email, phone, timezone: 'Asia/Kolkata', test: true }, over);
+    await store.set('pay:' + id, rec, { ttl: 90 * 86400 });
+    await lpay._afterPaid(id, rec, 'test');
+  });
+  return id;
+}
+const mailsTo = (email) => sent.filter(e => e.to === email);
+const stopIt = async (phone, over, secret) => {
+  const raw = JSON.stringify(Object.assign({ event: 'stop_follow_ups', phone, reason: 'stop' }, over));
+  const r = await rawPost('/api/follow-ups/stop', raw, secret === null ? {} : { 'x-sahajta-signature': sign(raw, secret || 'inboxsec') });
+  return { status: r.status, body: await r.json() };
+};
+
+test('Follow-ups, no plan: exactly the emails of before, at the same times, no WhatsApp: null, each track null, the inbox down or not there, no secret', async () => {
+  const runs = [];
+  for (const [plan, status, secret] of [[null, 200, false], [null, 200, true], [{ unpaid: null, unbooked: null }, 200, true], [null, 503, true], [null, 404, true]]) {
+    await withPlan(plan, async (v) => {
+      fuPlanStatus = status;
+      if (!secret) delete process.env.SITE_SHARED_SECRET;
+      const a = await unpaidPerson('np1@example.com', '9833300001');
+      const b = await paidPerson('np2@example.com', '9833300002');
+      await play(4000);
+      assert.strictEqual(fuSends.length, 0);
+      if (!secret) assert.strictEqual(fuPlanReads, 0, 'never asked');
+      const same = (s) => s.replace(/(\?|%3F)[up](=|%3D)[A-Za-z0-9_-]{22}/g, '?LINK').replace(/m\d+@/g, 'm@');
+      runs.push(JSON.stringify([sent.map(e => [e.to, e.subject, same(e.text), same(e.html)]), v.notes.map(same), v.pending,
+        published.map(p => p.notBefore - Date.parse(DAY1) / 1000), (await store.get('unpaidseq:' + a)).stopped, await store.get('unbookedseq:' + b)]));
+      assert.strictEqual(mailsTo('np1@example.com').length, 4);
+      assert.strictEqual(mailsTo('np2@example.com').length, 2);
+    });
+  }
+  for (const r of runs) assert.strictEqual(r, runs[0]);
+});
+
+test('Follow-ups: the built-in texts copied into a plan go out at the same times as the built-in emails, also in the evening and at night', async () => {
+  const copy = {
+    unpaid: trk([15, 495, 1455, 2895].map((m, i) => em('e' + i, m, { subject: i ? 'Re: One step left: book your call' : 'One step left: book your call' })), { minGapMinutes: 240 }),
+    unbooked: trk([em('pick', 5, { anyHour: true }), em('remind', 1445)])
+  };
+  for (const at of ['2026-12-29T04:30:00.000Z', '2026-12-29T15:20:00.000Z', '2026-12-29T17:30:00.000Z', '2026-12-29T21:00:00.000Z']) {
+    const times = [];
+    for (const plan of [null, copy]) {
+      await withPlan(plan, async () => {
+        const log = [];
+        const real = require(path.join(tmp, 'lib', 'gmail.js'));
+        const send = real.send;
+        real.send = async (m) => { if (m.to.startsWith('cp')) log.push(m.to + ' ' + Math.round((Date.now() - Date.parse(at)) / 60000)); return send(m); };
+        try {
+          await unpaidPerson('cp1@example.com', '9833300003', at);
+          await paidPerson('cp2@example.com', '9833300004', at, { timezone: 'Asia/Dubai' });
+          await play(5000, at);
+        } finally { real.send = send; }
+        times.push(log.sort());
+      });
+    }
+    assert.strictEqual(times[0].length, 6);
+    assert.deepStrictEqual(times[1], times[0], at);
+  }
+});
+
+test('Follow-ups, unpaid with a plan: emails and WhatsApp in the order of time, with the pay link, the button line and the thread; "Payment pending" as before', async () => {
+  await withPlan({ unpaid: trk([wa('w1', 10), em('late', 600, { subject: 'Re: Your call' }), em('first', 20, { subject: 'Your call, {first_name}' }), em('off', 30, { on: false }), em('mid', 300, { subject: 'Your call' })], { minGapMinutes: 60 }), unbooked: null }, async (v) => {
+    const id = await unpaidPerson('un1@example.com', '9833300005');
+    const log = await play(5000);
+    assert.deepStrictEqual(log.map(x => x[1]), ['sent', 'sent', 'next:mid', 'sent', 'sent']);
+    assert.deepStrictEqual(log.map(x => x[0]).slice(0, 4), [10, 20, 30, 300]);
+    const link = `https://preview.example.test/?u=${(await store.get('unpaidseq:' + id)).code}`;
+    assert.deepStrictEqual(fuSends, [{ action: 'send', track: 'unpaid', step: 'w1', key: `unpaid:${id}:w1`, lead: { first_name: 'Mira', name: 'Mira Shah', email: 'un1@example.com', phone: '+919833300005' }, link, started_at: plus(0), test: true }]);
+    const m = mailsTo('un1@example.com');
+    assert.deepStrictEqual(m.map(e => e.subject), ['Your call, Mira', 'Your call', 'Re: Your call']);
+    assert.strictEqual(m[0].text, `Hi Mira, first\n\n${link}\n\nor open ${link} now`);
+    assert.ok(m[0].html.includes(`<a href="${link}">Book your call</a>`) && m[0].html.includes(`or open <a href="${link}">${link}</a> now`));
+    assert.deepStrictEqual(v.pending, [['un1@example.com', plus(1455).replace('00.000Z', '01.000Z')]]);
+    assert.deepStrictEqual(await (await rawPost('/api/pay/followup', { code: link.split('?u=')[1] })).json(), { ok: true, firstName: 'Mira', lead_event_id: id });
+  });
+});
+
+test('Follow-ups: hours, the gap for each channel, anyHour, the lead\'s own zone, and the night rule for unpaid people', async () => {
+  const at = async (track, tr, start, over) => {
+    let out;
+    await withPlan({ [track]: tr }, async () => {
+      const id = track === 'unpaid' ? await unpaidPerson('hr@example.com', '9833300006', start) : await paidPerson('hr@example.com', '9833300006', start, over);
+      out = (await play(20000, start)).filter(x => x[1] === 'sent').map(x => x[0]);
+      assert.ok(id);
+    });
+    return out;
+  };
+  // 10 am IST. Hours 12:00 to 13:00
+  assert.deepStrictEqual(await at('unpaid', trk([wa('a', 5), wa('b', 200)], { sendFrom: '12:00', sendTo: '13:00' }), DAY1), [120, 120 + 1440]);
+  // the gap is per channel; two at the same minute both go
+  assert.deepStrictEqual(await at('unpaid', trk([wa('a', 5), em('b', 5), wa('c', 6), em('d', 7)], { minGapMinutes: 100 }), DAY1), [5, 5, 105, 105]);
+  // any hour (00:00 to 00:00): unpaid people still sleep; paid people get it
+  const night = '2026-12-29T18:30:00.000Z'; // midnight IST
+  const any = { sendFrom: '00:00', sendTo: '00:00' };
+  assert.deepStrictEqual(await at('unpaid', trk([wa('a', 5)], any), night), [480]);
+  assert.deepStrictEqual(await at('unpaid', trk([wa('a', 5, { anyHour: true })]), night), [5]);
+  assert.deepStrictEqual(await at('unbooked', trk([wa('a', 5)], any), night), [5]);
+  assert.deepStrictEqual(await at('unbooked', trk([wa('a', 5, { anyHour: true }), em('b', 60)]), night), [5, 480]);
+  // midnight IST is 10:30 pm in Dubai: 8 am there is 9:30 am IST. Hours over midnight
+  assert.deepStrictEqual(await at('unbooked', trk([em('b', 60)]), night, { timezone: 'Asia/Dubai' }), [570]);
+  assert.deepStrictEqual(await at('unbooked', trk([em('b', 60)], { sendFrom: '22:00', sendTo: '02:00' }), night), [60]);
+  // hours that are all at night never hang: 8 am
+  assert.deepStrictEqual(await at('unpaid', trk([em('b', 60)], { sendFrom: '22:00', sendTo: '23:00' }), night), [480]);
+  // 30 days: longer than a queued job lives, so it wakes up in between
+  await withPlan({ unbooked: trk([em('b', 43200)]) }, async () => {
+    await paidPerson('hr30@example.com', '9833300007');
+    assert.ok((await play(43300)).length >= 5);
+    assert.strictEqual(mailsTo('hr30@example.com').length, 1);
+  });
+});
+
+test('Follow-ups, paid and no time picked: the plan writes, the founder\'s alert and Odoo notes stay; it ends when they book, are refunded, or their call was moved', async () => {
+  const plan = { unbooked: trk([em('pick', 5), wa('w', 60), em('again', 1500)]) };
+  await withPlan(plan, async (v) => {
+    const id = await paidPerson('ub1@example.com', '9833300008');
+    await play(5000);
+    const link = `https://preview.example.test/?p=${(await store.get('pay:' + id)).recoveryCode}`;
+    const m = mailsTo('ub1@example.com');
+    assert.deepStrictEqual(m.map(e => e.subject), ['About pick', 'About again'], 'none of the built-in ones');
+    assert.ok(m[0].html.includes(`<a href="${link}">Pick your time</a>`));
+    assert.deepStrictEqual(fuSends.map(s => [s.track, s.key, s.link, s.started_at]), [['unbooked', `unbooked:${id}:w`, link, plus(0)]]);
+    assert.deepStrictEqual(v.notes, ['Paid but no time picked after 5 minutes: the follow-ups set in Claude take over', 'Still no time picked after 24 hours']);
+    const alert = sent.filter(e => e.subject === 'Paid but didn’t pick a time');
+    assert.strictEqual(alert.length, 1);
+    assert.match(alert[0].text, /They get the follow-ups you set in Claude\./);
+  });
+  for (const [change, why] of [
+    [{ booking: { uid: 'bk-x', start: '2027-11-10T10:35:00.000Z' } }, 'booked'], [{ status: 'refunded' }, 'refunded'],
+    [{ released: { uid: 'bk-y', at: 1 } }, 'released'], [{ reentitled: { at: 1 } }, 'booked']
+  ]) {
+    await withPlan(plan, async () => {
+      const id = await paidPerson('ub2@example.com', '9833300009');
+      await play(10);
+      await store.update('pay:' + id, change);
+      assert.deepStrictEqual(await play(5000), [[60, 'stopped:' + why]]);
+      assert.strictEqual(fuSends.length, 0);
+    });
+  }
+});
+
+test('Follow-ups: the fee of before 26 Dec always gets the built-in emails and no WhatsApp', async () => {
+  await withPlan({ unbooked: trk([em('pick', 5), wa('w', 60)]) }, async () => {
+    const id = await paidPerson('old1@example.com', '9833300010', DAY1, { amount: 35282 });
+    await play(5000);
+    assert.deepStrictEqual(mailsTo('old1@example.com').map(e => e.subject)[0], 'Got your fee. Next: pick a time');
+    assert.strictEqual(mailsTo('old1@example.com').length, 2);
+    assert.strictEqual(fuSends.length, 0);
+    assert.strictEqual(await store.get('unbookedseq:' + id), null);
+  });
+});
+
+test('Follow-ups: one track set, the other never: each on its own', async () => {
+  await withPlan({ unpaid: null, unbooked: trk([wa('w', 6)]) }, async () => {
+    await unpaidPerson('tr1@example.com', '9833300011');
+    await paidPerson('tr2@example.com', '9833300012');
+    await play(5000);
+    assert.strictEqual(mailsTo('tr1@example.com').length, 4);
+    assert.strictEqual(mailsTo('tr2@example.com').length, 0);
+    assert.deepStrictEqual(fuSends.map(s => s.lead.email), ['tr2@example.com']);
+  });
+});
+
+test('Follow-ups: WhatsApp only with the step 1 tick on record; without it the emails still go', async () => {
+  await withPlan({ unpaid: trk([wa('w', 5), em('e', 10)]), unbooked: trk([wa('w', 6)]) }, async () => {
+    await unpaidPerson('ct1@example.com', '9833300013', DAY1, { noTick: true });
+    await paidPerson('ct2@example.com', '9833300014', DAY1, { consentAt: '' });
+    await play(100);
+    assert.strictEqual(fuSends.length, 0);
+    assert.strictEqual(mailsTo('ct1@example.com').length, 1);
+  });
+});
+
+test('Follow-ups: the inbox does not answer: tried again after 2, 10, 30 and 120 minutes with the same key, checked again each time; then skipped with one alert, and the next message goes', async () => {
+  const plan = { unpaid: trk([wa('w', 10), em('e', 400)]) };
+  await withPlan(plan, async () => {
+    fuAnswer = async () => ({ http: 503, ok: false, code: 'try-again' });
+    await unpaidPerson('rt1@example.com', '9833300015');
+    const log = await play(1000);
+    assert.deepStrictEqual(log.map(x => x[1]), ['retry-queued', 'retry-queued', 'retry-queued', 'retry-queued', 'next:e', 'sent']);
+    assert.strictEqual(new Set(fuSends.map(s => s.key)).size, 1);
+    assert.strictEqual(fuSends.length, 5);
+    assert.strictEqual(sent.filter(e => e.subject === 'A follow-up message could not be sent').length, 1);
+    assert.strictEqual(mailsTo('rt1@example.com').length, 1);
+  });
+  // the answer was lost, then "already": it counts as sent, once
+  await withPlan(plan, async () => {
+    let n = 0;
+    fuAnswer = async () => { if (!n++) throw new TypeError('fetch failed'); return { ok: true, status: 'skipped', reason: 'already' }; };
+    const id = await unpaidPerson('rt2@example.com', '9833300016');
+    await play(1000);
+    assert.strictEqual((await store.get('unpaidseq:' + id)).done.w, 'sent');
+    assert.deepStrictEqual(fuSends.map(s => s.started_at), [plus(0), plus(0)]);
+    assert.strictEqual(mailsTo('rt2@example.com').length, 1, 'the next message goes');
+    assert.ok(!sent.some(e => /could not be sent/.test(e.subject)));
+  });
+  // paid between two tries: never sent
+  await withPlan(plan, async () => {
+    fuAnswer = async () => ({ http: 503, ok: false });
+    const id = await unpaidPerson('rt3@example.com', '9833300017');
+    await play(10);
+    await store.update('pay:' + id, { status: 'paid' });
+    assert.deepStrictEqual((await play(1000)).map(x => x[1]), ['stopped:paid']);
+    assert.strictEqual(fuSends.length, 1);
+  });
+  // a wrong signature is the same each time: no retry
+  await withPlan(plan, async () => {
+    fuAnswer = async () => ({ http: 401, ok: false });
+    await unpaidPerson('rt4@example.com', '9833300018');
+    await play(1000);
+    assert.strictEqual(fuSends.length, 1);
+    assert.strictEqual(mailsTo('rt4@example.com').length, 1);
+  });
+});
+
+test('Follow-ups: what the inbox skipped: "off" and the like go on; "opted_out" ends everything; "replied" as the plan says', async () => {
+  for (const [reason, over, end] of [['off', {}, 1], ['no_template', {}, 1], ['no_number', {}, 1], ['opted_out', { stopOnReply: false }, 0], ['replied', {}, 0], ['replied', { stopOnReply: false }, 1]]) {
+    await withPlan({ unpaid: trk([wa('w', 10), em('e', 20)], over) }, async () => {
+      fuAnswer = async () => ({ ok: true, status: 'skipped', reason });
+      await unpaidPerson('sk1@example.com', '9833300019');
+      await play(1000);
+      assert.strictEqual(fuSends.length, 1);
+      assert.strictEqual(mailsTo('sk1@example.com').length, end, reason);
+    });
+  }
+});
+
+test('Follow-ups: /api/follow-ups/stop: signed; any shape of the number; both tracks; known or not; "replied" as the plan says; a new form in the next week gets emails only', async () => {
+  const plan = (over) => ({ unpaid: trk([em('e', 30), wa('w', 40)], over), unbooked: trk([em('e', 30), wa('w', 40)], over) });
+  await withPlan(plan(), async () => {
+    assert.deepStrictEqual([(await stopIt('+919833300020', {}, 'other')).status, (await stopIt('+919833300020', {}, null)).status], [401, 401]);
+    delete process.env.SITE_SHARED_SECRET;
+    assert.strictEqual((await stopIt('+919833300020')).status, 503);
+    process.env.SITE_SHARED_SECRET = 'inboxsec';
+    assert.deepStrictEqual((await stopIt('')).body, { ok: true, matched: false });
+    // not known yet by number, stopped all the same
+    await unpaidPerson('st1@example.com', '098333 00020');
+    await paidPerson('st2@example.com', '9833300021');
+    await atTime(plus(10), async () => {
+      assert.deepStrictEqual((await stopIt('+919833300020')).body, { ok: true, matched: false });
+      await stopIt('+91 98333 00021', { reason: 'replied' });
+    });
+    assert.deepStrictEqual((await play(1000)).map(x => x[1]).sort(), ['stopped:replied', 'stopped:stop']);
+    assert.strictEqual(mailsTo('st1@example.com').length + mailsTo('st2@example.com').length + fuSends.length, 0);
+    // three days later they fill the form again: emails, no WhatsApp
+    const again = plus(3 * 1440);
+    await unpaidPerson('st1@example.com', '9833300020', again);
+    await play(1000, again);
+    assert.strictEqual(mailsTo('st1@example.com').length, 1);
+    assert.strictEqual(fuSends.length, 0);
+    // after the week the inbox is asked; it still says "opted_out": WhatsApp is off, the emails go
+    fuAnswer = async () => ({ ok: true, status: 'skipped', reason: 'opted_out' });
+    const later = plus(12 * 1440);
+    const id = await unpaidPerson('st1@example.com', '9833300020', later);
+    await play(1000, later);
+    assert.strictEqual(fuSends.length, 1);
+    assert.strictEqual((await store.get('unpaidseq:' + id)).stopped, undefined);
+    assert.deepStrictEqual((await stopIt('+919833300020')).body, { ok: true, matched: true });
+  });
+  // the plan goes on after a WhatsApp reply; STOP still ends it, also when "replied" comes after it
+  await withPlan(plan({ stopOnReply: false }), async () => {
+    await unpaidPerson('st3@example.com', '9833300022');
+    await atTime(plus(10), () => stopIt('+919833300022', { reason: 'replied' }));
+    await play(35);
+    assert.strictEqual(mailsTo('st3@example.com').length, 1);
+    await atTime(plus(36), async () => { await stopIt('+919833300022'); await stopIt('+919833300022', { reason: 'replied' }); });
+    assert.deepStrictEqual((await play(1000)).map(x => x[1]), ['stopped:stop']);
+  });
+  // "replied" from before this sequence, told to us late: ignored. STOP from before it: no WhatsApp
+  for (const [reason, whatsapps] of [['replied', 1], ['stop', 0]]) {
+    await withPlan(plan(), async () => {
+      await unpaidPerson('st6@example.com', '9833300043');
+      await atTime(plus(10), () => stopIt('+919833300043', { reason, sent_at: plus(-30) }));
+      await play(1000);
+      assert.deepStrictEqual([mailsTo('st6@example.com').length, fuSends.length], [1, whatsapps], reason);
+    });
+  }
+  // the built-in emails stop too
+  await withPlan(null, async () => {
+    const a = await unpaidPerson('st4@example.com', '9833300023');
+    await paidPerson('st5@example.com', '9833300024');
+    await atTime(plus(1), async () => { await stopIt('+919833300023'); await stopIt('+919833300024'); });
+    await play(5000);
+    assert.strictEqual(mailsTo('st4@example.com').length + mailsTo('st5@example.com').length, 0);
+    assert.strictEqual((await store.get('unpaidseq:' + a)).stopped, 'stop');
+    assert.match(sent.find(e => e.subject === 'Paid but didn’t pick a time').text, /They wrote on WhatsApp, so no email went to them\./);
+    assert.ok(!sent.some(e => /could not be sent/.test(e.subject)));
+  });
+});
+
+test('Follow-ups: a reply or a bounce under any of the plan\'s emails stops both channels and is noted', async () => {
+  await withPlan({ unpaid: trk([em('a', 10), em('b', 20), wa('w', 30)], { stopOnReply: false }) }, async (v) => {
+    const id = await unpaidPerson('rp1@example.com', '9833300025');
+    await play(20);
+    const rec = await store.get('unpaidseq:' + id);
+    assert.notStrictEqual(rec.sent['p:a'].threadId, rec.sent['p:b'].threadId, 'two subjects, two threads');
+    threads[rec.sent['p:b'].threadId].push('m9999');
+    assert.deepStrictEqual((await play(1000)).map(x => x[1]), ['stopped:replied']);
+    assert.strictEqual(fuSends.length, 0);
+    assert.deepStrictEqual(v.notes, ['Replied to the unpaid follow-up: the messages stopped. Read their reply.']);
+    assert.deepStrictEqual(await play(5000), []);
+    assert.deepStrictEqual(v.pending, [], 'they replied: no "Payment pending"');
+  });
+});
+
+test('Follow-ups: a plan set half way: it goes on after the last built-in email, never the same twice, never all the missed ones at once', async () => {
+  await withPlan(null, async (v) => {
+    await unpaidPerson('hw1@example.com', '9833300026');
+    await paidPerson('hw2@example.com', '9833300027');
+    await play(20); // email 1 of each went
+    fuPlan = { unpaid: trk([em('a', 15), em('b', 60), wa('w1', 70), em('c', 480), wa('w2', 90), em('d', 1455)], { minGapMinutes: 240 }), unbooked: trk([em('x', 5), wa('y', 2000)]) };
+    await play(5000);
+    const m = mailsTo('hw1@example.com');
+    assert.deepStrictEqual(m.map(e => e.subject), ['One step left: book your call', 'About c', 'About d']);
+    assert.deepStrictEqual(fuSends.map(s => s.step), ['w2', 'y']);
+    assert.strictEqual(mailsTo('hw2@example.com').length, 1);
+    assert.strictEqual(v.pending.length, 1);
+    assert.strictEqual(m.length + mailsTo('hw2@example.com').length, 4);
+  });
+  // one that is due at once: its job can't come before its token is saved
+  await withPlan({ unpaid: trk([em('a', 15)]) }, async () => {
+    const at = Date.now();
+    await fu.start('unpaid', 'visit-late', await fu.trackPlan('unpaid'), { lead: { name: 'A', email: 'hw0@example.com', phone: '9833300042' }, startedAt: at - 20 * 60000, tz: '' });
+    assert.ok(published.at(-1).notBefore * 1000 >= at + 5000);
+  });
+  // set back to "never changed" while someone is on the plan: they stay on it; a new person gets the built-in emails
+  await withPlan({ unpaid: trk([em('a', 15), em('b', 100)]), unbooked: trk([em('x', 3), em('y', 100)]) }, async () => {
+    await unpaidPerson('hw3@example.com', '9833300028');
+    await paidPerson('hw4@example.com', '9833300029');
+    await play(4);
+    fuPlan = null;
+    await play(5000);
+    assert.deepStrictEqual(mailsTo('hw3@example.com').map(e => e.subject), ['About a', 'About b']);
+    assert.deepStrictEqual(mailsTo('hw4@example.com').map(e => e.subject), ['About x', 'About y']);
+    const day3 = plus(3 * 1440);
+    await unpaidPerson('hw5@example.com', '9833300030', day3);
+    await play(20, day3);
+    assert.deepStrictEqual(mailsTo('hw5@example.com').map(e => e.subject), ['One step left: book your call']);
+  });
+});
+
+test('Follow-ups: a change of the plan counts from the next message on; the inbox down: the plan it gave last, never the built-in emails', async () => {
+  await withPlan({ unpaid: trk([em('a', 10), em('b', 100), em('c', 200), em('d', 300)]) }, async () => {
+    await unpaidPerson('ch1@example.com', '9833300031');
+    await play(10);
+    fuPlan = { unpaid: trk([em('a', 10), em('new', 50), em('b', 100, { subject: 'Changed' }), em('c', 200, { on: false }), em('d', 260)]) };
+    await play(100);
+    fuPlanStatus = 503;
+    await play(5000);
+    assert.deepStrictEqual(mailsTo('ch1@example.com').map(e => e.subject), ['About a', 'Changed', 'About d']);
+    const day2 = plus(1440);
+    await unpaidPerson('ch2@example.com', '9833300032', day2);
+    await play(1000, day2);
+    assert.deepStrictEqual(mailsTo('ch2@example.com').map(e => e.subject), ['About a', 'About new', 'Changed', 'About d']);
+  });
+  // the track switched off: nothing goes, and it can be switched on again for the messages still to come
+  await withPlan({ unpaid: trk([em('a', 10), em('b', 100)], { on: false }) }, async (v) => {
+    await unpaidPerson('ch3@example.com', '9833300033');
+    await play(50);
+    fuPlan.unpaid.on = true;
+    await play(5000);
+    assert.deepStrictEqual(mailsTo('ch3@example.com').map(e => e.subject), ['About b']);
+    assert.strictEqual(v.pending.length, 1, '"Payment pending" does not depend on the plan');
+  });
+});
+
+test('Follow-ups: the same job twice, at once or later, sends once; a crash after sending never sends again; Gmail refusing is tried again', async () => {
+  await withPlan({ unpaid: trk([em('a', 10), wa('w', 11)]) }, async () => {
+    const id = await unpaidPerson('dd1@example.com', '9833300034');
+    const job = (await jobsOf('followup'))[0];
+    await atTime(plus(10.1), async () => {
+      const r = await Promise.allSettled([tasksLib.runJob(job), tasksLib.runJob(job)]);
+      assert.deepStrictEqual(r.map(x => x.status).sort(), ['fulfilled', 'rejected'], 'the second comes back later');
+      assert.strictEqual(await tasksLib.runJob(job), 'old-job');
+    });
+    assert.strictEqual(mailsTo('dd1@example.com').length, 1);
+    await play(1000);
+    assert.strictEqual(fuSends.length, 1);
+    assert.strictEqual((await store.get('unpaidseq:' + id)).token, 'end');
+  });
+  await withPlan({ unpaid: trk([em('a', 10), em('b', 20)]) }, async () => {
+    await unpaidPerson('dd2@example.com', '9833300035');
+    const job = (await jobsOf('followup'))[0];
+    await atTime(plus(10.1), async () => {
+      publishDown = true;
+      await assert.rejects(tasksLib.runJob(job));
+      publishDown = false;
+      assert.match(await tasksLib.runJob(job), /^next:b$/);
+    });
+    published.filter(p => p.jobId === job.jobId).forEach(p => { p.ran = true; });
+    await play(1000);
+    assert.deepStrictEqual(mailsTo('dd2@example.com').map(e => e.subject), ['About a', 'About b']);
+  });
+  await withPlan({ unpaid: trk([em('a', 10)]) }, async () => {
+    gmailFailures = 1; gmailFailStatus = 403;
+    await unpaidPerson('dd3@example.com', '9833300036');
+    assert.deepStrictEqual((await play(1000)).map(x => x[1]), ['retry-queued', 'sent']);
+    assert.strictEqual(mailsTo('dd3@example.com').length, 1);
+  });
+});
+
+test('Follow-ups: one sequence per person, the daily limit, and a broken part of the plan', async () => {
+  const plan = { unpaid: trk([em('a', 10), wa('w', 20)]) };
+  await withPlan(plan, async (v) => {
+    await unpaidPerson('one1@example.com', '9833300037');
+    await play(10);
+    await unpaidPerson('other@example.com', '+91 98333 00037', plus(12));
+    await play(5000);
+    assert.strictEqual(mailsTo('one1@example.com').length, 1);
+    assert.strictEqual(mailsTo('other@example.com').length, 0);
+    assert.strictEqual(fuSends.length, 1);
+    assert.strictEqual(v.pending.length, 1);
+  });
+  await withPlan(plan, async (v) => {
+    process.env.NUDGE_DAILY_LIMIT = '1';
+    await unpaidPerson('lim1@example.com', '9833300038');
+    await unpaidPerson('lim2@example.com', '9833300039', plus(1));
+    await play(5000);
+    assert.strictEqual(mailsTo('lim2@example.com').length + fuSends.filter(s => s.lead.email === 'lim2@example.com').length, 0);
+    assert.strictEqual(v.pending.length, 2, 'he is still told to WhatsApp both');
+    assert.ok(sent.some(e => e.subject === 'Unpaid follow-up: daily limit reached'));
+  });
+  await withPlan({ unpaid: trk([em('a', 10), em('a', 20), em('BAD ID', 30), em('no-text', 40, { text: '' }), wa('no-tpl', 50, { template: '' }), em('z', 0), wa('ok', 60)]) }, async () => {
+    await unpaidPerson('br1@example.com', '9833300040');
+    await play(1000);
+    assert.strictEqual(mailsTo('br1@example.com').length, 1);
+    assert.deepStrictEqual(fuSends.map(s => s.step), ['ok']);
+    assert.strictEqual(sent.filter(e => e.subject === 'A follow-up message can’t be used').length, 1);
+  });
+});
+
+test('Follow-ups through the site: step 1 starts it, paying ends it and starts the other, booking ends that; "already paid" is not sent on top of it', async () => {
+  await withPlan({ unpaid: trk([em('a', 15), wa('w', 60)], { sendFrom: '00:00', sendTo: '00:00' }), unbooked: trk([em('p', 5, { anyHour: true }), wa('q', 60, { anyHour: true })]) }, async () => {
+    const b = step1({ email: 'site1@example.com', whatsapp_number: '9833300041' });
+    await rawPost('/api/lead', b);
+    await lafter._idle();
+    assert.strictEqual((await jobsOf('followup')).length, 1);
+    assert.strictEqual((await jobsOf('unpaid')).length, 0);
+    await payNow(b);
+    await lafter._idle();
+    const jobs = await jobsOf('followup');
+    assert.deepStrictEqual(jobs.map(j => j.payload.track), ['unpaid', 'unbooked']);
+    const due = (i) => new Date(jobs[i].notBefore * 1000 + 1000).toISOString();
+    await atTime(due(1), async () => assert.strictEqual(await tasksLib.runJob(jobs[1]), 'sent'));
+    await atTime(due(0), async () => assert.strictEqual(await tasksLib.runJob(jobs[0]), 'stopped:paid'));
+    assert.deepStrictEqual(mailsTo('site1@example.com').map(e => e.subject), ['About p']);
+    const again = await payOrder(step1({ email: 'site1@example.com', whatsapp_number: '9833300041' }));
+    assert.strictEqual(again.body.code, 'already-paid');
+    assert.strictEqual(mailsTo('site1@example.com').length, 1);
+    await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id }));
+    await lafter._idle();
+    const last = (await jobsOf('followup')).at(-1);
+    await atTime(new Date(last.notBefore * 1000 + 1000).toISOString(), async () => assert.strictEqual(await tasksLib.runJob(last), 'stopped:booked'));
+    assert.strictEqual(fuSends.length, 0);
+  });
+});
+
