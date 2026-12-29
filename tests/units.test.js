@@ -468,3 +468,8 @@ test('Step 3 State box (21 Dec): the browser\'s state list and cities are the se
   assert.deepStrictEqual(box('Pune', '27AAPFU0939F1ZV', 'Karnataka'), { show: false, value: '' }, 'a GSTIN gives the state');
   assert.deepStrictEqual(box('Pune', '97AAPFU0939F1ZO', ''), { show: true, value: 'Maharashtra' }, 'a GSTIN code that names no state: the box stays');
 });
+
+test('first name in the emails: a leading title is skipped, as in the WhatsApp inbox', () => {
+  for (const n of ['Dr Shekhar', 'dr. Shekhar Rao', 'Dr.Shekhar', 'Prof. Dr. Shekhar Rao', 'CA Shekhar', '  Er  Shekhar ', 'Mrs Shekhar', 'Adv. Shekhar']) assert.strictEqual(emails.firstName(n), 'Shekhar', n);
+  for (const [n, want] of [['Drishti Rao', 'Drishti'], ['Camila', 'Camila'], ['Dr', 'Dr'], ['Mr & Mrs Rao', 'Mr'], ['Dr डॉली', 'डॉली'], ['', ''], [undefined, '']]) assert.strictEqual(emails.firstName(n), want, String(n));
+});

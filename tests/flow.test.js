@@ -1510,7 +1510,7 @@ test('Fee flow 06.1 order: no tick, bad details and other sites are refused (no 
   assert.deepStrictEqual(rzpOrders[0], { id: c.orderId, status: 'created', amount: 29900, currency: 'INR', receipt: b.lead_event_id, notes: { lead_event_id: b.lead_event_id, email: 'pay@example.com' } });
   const rec = await store.get('pay:' + b.lead_event_id);
   assert.strictEqual(rec.status, 'created');
-  assert.strictEqual(rec.termsVersion, '2026-12-26');
+  assert.strictEqual(rec.termsVersion, '2026-12-29');
   assert.ok(rec.consentAt && rec.ip && rec.ua);
   assert.deepStrictEqual(await store.get('order:' + c.orderId), { id: b.lead_event_id, amount: 29900 });
   await lafter._idle();
