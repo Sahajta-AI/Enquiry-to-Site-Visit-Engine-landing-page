@@ -40,7 +40,7 @@
   </script>
   <link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/syne-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/css/main.css?v=2.21.0">
+  <link rel="stylesheet" href="/css/main.css?v=2.22.0">
 
   <!-- Links with a code (/?r= a nudge, /?p= "Pick your time", /?u= an unpaid follow-up, /?d= "Complete your details", /?pay_s= back from Razorpay's
        redirect): keep the code in session memory and take it out of the address BEFORE the Meta Pixel and Clarity load,
@@ -136,21 +136,23 @@
              Hosted on a video service (SALES_VIDEO_URL); until that is set, the placeholder shows. -->
         <div class="video-panel has-video" id="sales-panel">
           <span class="video-panel-text" id="sales-placeholder" hidden>Video coming soon</span>
-          <video id="sales-video" class="sales-video" playsinline muted preload="none" poster="/videos/sales-poster-start.webp"
-                 aria-label="How the Warm-Chain System gets you more site visits"></video>
+          <!-- The player (Shubhang, 29 Dec): media-chrome (our own copy, loaded by app.js once the video plays) draws one bar and
+               one big play button, the same on phones and laptops. They show only after "Click for sound". -->
+          <media-controller id="sales-player" class="sales-player" nomutedpref novolumepref nosubtitleslangpref nohotkeys>
+            <video slot="media" id="sales-video" class="sales-video" playsinline muted preload="none" poster="/videos/sales-poster-start.webp"
+                   aria-label="How the Warm-Chain System gets you more site visits"></video>
+            <div slot="centered-chrome" class="sales-big"><media-play-button></media-play-button></div>
+            <div slot="centered-chrome" class="sales-wait" noautohide><media-loading-indicator noautohide></media-loading-indicator></div>
+            <media-control-bar>
+              <media-play-button></media-play-button>
+              <media-time-display></media-time-display>
+              <media-time-range></media-time-range>
+              <media-mute-button></media-mute-button>
+              <media-playback-rate-button></media-playback-rate-button>
+              <media-fullscreen-button></media-fullscreen-button>
+            </media-control-bar>
+          </media-controller>
           <div class="sales-tap" id="sales-tap" aria-hidden="true"></div>
-          <!-- Phones: our own small control bar (play/pause, time, seek, full screen), the same on every phone -->
-          <div class="sales-bar" id="sales-bar" hidden>
-            <button type="button" class="sb-btn sb-play" id="sb-play" aria-label="Pause">
-              <svg class="sb-i-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" fill="currentColor"/></svg>
-              <svg class="sb-i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l11 7-11 7z" fill="currentColor"/></svg>
-            </button>
-            <span class="sb-time" id="sb-time">0:00 / 0:00</span>
-            <div class="sb-track" id="sb-track"><div class="sb-fill" id="sb-fill"></div></div>
-            <button type="button" class="sb-btn sb-full" id="sb-full" aria-label="Full screen">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </button>
-          </div>
           <p class="vid-cap" id="sales-cap" aria-hidden="true"></p>
           <!-- Shown only when the phone blocks autoplay (low-power mode, data saver): plays the video with sound -->
           <button type="button" class="sales-play-badge" id="sales-play-badge" aria-label="Play the video">
@@ -625,6 +627,6 @@
   <script src="/js/sv-core.js?v=1.0.4" defer></script>
   <script src="/js/gst-states.js?v=1.0.0" defer></script>
   <script src="/js/details-form.js?v=2.1.1" defer></script>
-  <script src="/js/app.js?v=2.30.1" defer></script>
+  <script src="/js/app.js?v=2.31.0" defer></script>
 </body>
 </html>

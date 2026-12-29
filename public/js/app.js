@@ -1967,9 +1967,22 @@ document.addEventListener('DOMContentLoaded', () => {
     };
     const ensureSource = () => sourceReady || (sourceReady = attachSource(cfgUrl).then(() => { attached = true; }));
 
-    // Phones and tablets (touch, no mouse) get our own control bar
-    const touch = window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches;
-    const salesBar = document.getElementById('sales-bar');
+    // The control bar and the big play button are media-chrome's (our own copy), the same on phones and laptops. It loads once
+    // the video plays or is tapped, so it never holds up the page or the video. Not there (blocked, a very old browser): the browser's own bar.
+    const player = document.getElementById('sales-player');
+    const checkBar = () => { salesVideo.controls = withSound && !(window.customElements && window.customElements.get('media-controller')); };
+    let barAsked = false;
+    const loadBar = () => {
+      if (barAsked) return;
+      barAsked = true;
+      const s = document.createElement('script');
+      s.src = '/js/vendor/media-chrome-4.19.3.min.js';
+      s.async = true;
+      s.onload = () => { player.fullscreenElement = salesPanel; checkBar(); }; // the whole panel: our captions come along
+      s.onerror = checkBar;
+      document.head.appendChild(s);
+    };
+    salesVideo.addEventListener('playing', loadBar);
 
     let wantSound = false;
     const startWithSound = () => {
@@ -1978,8 +1991,11 @@ document.addEventListener('DOMContentLoaded', () => {
       salesBtn.hidden = true;
       salesPanel.classList.add('has-sound');
       salesVideo.muted = false;
-      // Laptops: the browser's own control bar. Phones: ours (each phone's own bar is different; an iPhone's has no pause)
-      if (touch && salesBar) salesBar.hidden = false; else salesVideo.controls = true;
+      player.removeAttribute('nohotkeys'); // space, arrows, m and f work on the player from now on
+      loadBar();
+      setTimeout(checkBar, 3000); // still loading after 3 seconds: the browser's own bar until it is there
+      // Show the bar for a moment when the sound comes on (media-chrome takes this like a mouse move)
+      if (window.PointerEvent) player.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'mouse' }));
       showCaptions();
       track.event('VSLStart');
       const playFromStart = () => { salesVideo.currentTime = 0; salesVideo.play().catch(() => {}); };
@@ -1993,74 +2009,16 @@ document.addEventListener('DOMContentLoaded', () => {
     const playBadge = document.getElementById('sales-play-badge');
     if (playBadge) playBadge.addEventListener('click', startWithSound);
 
-    // Phones: the video's own controls take every tap on the picture, so a tap never paused it.
-    // An invisible layer over the picture (the bottom strip stays free for the control bar) takes the tap instead:
-    // before the sound is on it starts it with sound, after that it pauses and plays.
+    // Before the sound is on, a tap anywhere on the picture starts it with sound (an invisible layer takes the tap)
     const tapLayer = document.getElementById('sales-tap');
-    if (tapLayer) {
-      tapLayer.addEventListener('click', () => {
-        if (!withSound) { startWithSound(); return; }
+    if (tapLayer) tapLayer.addEventListener('click', startWithSound);
+    // After that a tap on the picture pauses and plays (Shubhang, 18 Nov). media-chrome does it for a mouse; on touch it only shows the bar
+    if (window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches) {
+      salesVideo.addEventListener('click', () => {
+        if (!withSound || salesVideo.controls) return;
         if (salesVideo.paused) salesVideo.play().catch(() => {}); else salesVideo.pause();
       });
     }
-
-    // Our phone control bar
-    if (salesBar) {
-      const playBtn = document.getElementById('sb-play');
-      const timeEl = document.getElementById('sb-time');
-      const trackEl = document.getElementById('sb-track');
-      const fillEl = document.getElementById('sb-fill');
-      const fullBtn = document.getElementById('sb-full');
-      const clock = (t) => { t = Math.max(0, Math.floor(t || 0)); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); };
-      const drawBar = () => {
-        const d = isFinite(salesVideo.duration) ? salesVideo.duration : 0;
-        timeEl.textContent = clock(salesVideo.currentTime) + ' / ' + clock(d);
-        fillEl.style.width = (d ? (salesVideo.currentTime / d) * 100 : 0) + '%';
-      };
-      const drawPlay = () => {
-        salesBar.classList.toggle('is-paused', salesVideo.paused);
-        playBtn.setAttribute('aria-label', salesVideo.paused ? 'Play' : 'Pause');
-      };
-      ['timeupdate', 'durationchange', 'seeked', 'loadedmetadata'].forEach(ev => salesVideo.addEventListener(ev, drawBar));
-      ['play', 'pause', 'ended'].forEach(ev => salesVideo.addEventListener(ev, drawPlay));
-      playBtn.addEventListener('click', () => { if (salesVideo.paused) salesVideo.play().catch(() => {}); else salesVideo.pause(); });
-      // Seek: tap or drag along the bar
-      const seekTo = (x) => {
-        const r = trackEl.getBoundingClientRect();
-        const d = salesVideo.duration;
-        if (!isFinite(d) || !r.width) return;
-        salesVideo.currentTime = Math.min(1, Math.max(0, (x - r.left) / r.width)) * d;
-        drawBar();
-      };
-      let dragging = false;
-      trackEl.addEventListener('pointerdown', (e) => { dragging = true; trackEl.setPointerCapture && trackEl.setPointerCapture(e.pointerId); seekTo(e.clientX); });
-      trackEl.addEventListener('pointermove', (e) => { if (dragging) seekTo(e.clientX); });
-      ['pointerup', 'pointercancel'].forEach(ev => trackEl.addEventListener(ev, () => { dragging = false; }));
-      // Full screen: the phone's own full-screen player (iPhones only allow that one), with its own controls
-      fullBtn.addEventListener('click', () => {
-        if (salesVideo.webkitEnterFullscreen && !salesVideo.requestFullscreen) { salesVideo.webkitEnterFullscreen(); return; }
-        if (salesVideo.requestFullscreen) {
-          salesVideo.controls = true;
-          salesVideo.requestFullscreen().catch(() => { salesVideo.controls = false; if (salesVideo.webkitEnterFullscreen) salesVideo.webkitEnterFullscreen(); });
-        } else if (salesVideo.webkitEnterFullscreen) salesVideo.webkitEnterFullscreen();
-      });
-      document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && touch) salesVideo.controls = false; });
-      drawBar(); drawPlay();
-    }
-
-    // While the control bar shows (paused, or just after the mouse or a finger moved over the video),
-    // the caption moves up above it, so it never covers the seek bar; then it goes back to the very bottom.
-    let barTimer = 0;
-    const barUp = () => {
-      if (!withSound) return;
-      salesPanel.classList.add('bar-up');
-      clearTimeout(barTimer);
-      barTimer = setTimeout(() => { if (!salesVideo.paused) salesPanel.classList.remove('bar-up'); }, 2800);
-    };
-    ['pointermove', 'pointerdown', 'touchstart'].forEach(ev => salesPanel.addEventListener(ev, barUp, { passive: true }));
-    salesBtn.addEventListener('click', () => setTimeout(barUp, 0)); // show the bar for a moment when the sound comes on
-    salesVideo.addEventListener('pause', () => { if (withSound) { clearTimeout(barTimer); salesPanel.classList.add('bar-up'); } });
-    salesVideo.addEventListener('play', barUp);
 
     salesVideo.addEventListener('timeupdate', () => {
       if (!withSound || !salesVideo.duration || !isFinite(salesVideo.duration)) return;

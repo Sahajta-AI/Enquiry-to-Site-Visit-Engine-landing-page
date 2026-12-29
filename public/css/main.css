@@ -422,93 +422,64 @@ html.hero-zoomed .cta-box .cta-fee { font-size: 0.875rem; }
   transition: bottom 0.2s ease;
 }
 .vid-cap.is-on { opacity: 1; }
-/* The control bar is showing: the caption sits just above it, so the seek bar stays clear */
-.video-panel.bar-up .vid-cap { bottom: calc(2.5% + 52px); }
+/* The control bar is showing (paused, or just after a move or a tap): the caption sits just above it */
+.has-sound .sales-player:not([userinactive]) ~ .vid-cap,
+.has-sound .sales-player[mediapaused] ~ .vid-cap { bottom: calc(2.5% + 46px); }
 
-/* Phones: an invisible layer that takes taps on the picture (tap to pause/play); the bottom strip is the control bar's */
+/* Before the sound is on: an invisible layer, so a tap anywhere on the picture starts it with sound */
 .sales-tap { display: none; }
-@media (hover: none) and (pointer: coarse) {
-  .video-panel.has-video .sales-tap {
-    display: block;
-    position: absolute;
-    inset: 0;
-    z-index: 1;
-    -webkit-tap-highlight-color: transparent;
-  }
-  /* While our bar shows the caption sits just above it; when the bar hides it goes back to the very bottom */
-  .video-panel.bar-up .vid-cap { bottom: 46px; }
-}
-
-/* Phones: our own control bar (Shubhang, 18 Nov): play/pause, time, seek bar, full screen */
-.sales-bar {
+.video-panel.has-video:not(.has-sound) .sales-tap {
+  display: block;
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 3;
-  height: 44px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 6px 0 4px;
-  background: linear-gradient(transparent, rgba(0, 0, 0, 0.6));
-  color: #fff;
-  font-family: var(--font-sans);
-}
-.sales-bar[hidden] { display: none; }
-/* It hides a few seconds after the last tap while the video plays, and shows on a tap or while paused (app.js: bar-up) */
-.sales-bar { opacity: 0; pointer-events: none; transition: opacity 0.25s ease; }
-.video-panel.bar-up .sales-bar { opacity: 1; pointer-events: auto; }
-.sb-btn {
-  flex: none;
-  width: 40px;
-  height: 40px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: #fff;
+  inset: 0;
+  z-index: 1;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
-.sb-btn svg { width: 24px; height: 24px; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.4)); }
-.sb-full svg { width: 20px; height: 20px; }
-.sb-play .sb-i-play { display: none; }
-.sales-bar.is-paused .sb-i-play { display: block; }
-.sales-bar.is-paused .sb-i-pause { display: none; }
-.sb-time { flex: none; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5); }
-.sb-track {
-  flex: 1;
-  height: 28px; /* a big tap area around a thin line */
-  position: relative;
-  cursor: pointer;
-  touch-action: none;
-}
-.sb-track::before,
-.sb-fill {
-  content: "";
+
+/* The sales video's player (media-chrome): one gold bar and a big play button in the middle, on every screen (Shubhang, 29 Dec) */
+.sales-player {
   position: absolute;
-  left: 0;
-  top: 50%;
-  height: 4px;
-  margin-top: -2px;
-  border-radius: 2px;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  --sales-gold: rgba(217, 183, 91, 0.9); /* --gold, see-through */
+  --media-background-color: transparent;
+  --media-primary-color: var(--ink);
+  --media-secondary-color: transparent;
+  --media-control-background: transparent;
+  --media-control-hover-background: rgba(255, 255, 255, 0.25);
+  --media-range-bar-color: var(--ink);
+  --media-range-track-background: rgba(18, 18, 18, 0.28);
+  --media-range-track-height: 4px;
+  --media-time-range-buffered-color: rgba(18, 18, 18, 0.25);
+  --media-range-thumb-background: var(--ink);
+  --media-range-thumb-width: 12px;
+  --media-range-thumb-height: 12px;
+  --media-font-family: var(--font-sans);
+  --media-font-size: 14px;
+  --media-font-weight: 600;
+  --media-preview-time-background: var(--sales-gold);
+  --media-tooltip-display: none;
+  -webkit-tap-highlight-color: transparent;
 }
-.sb-track::before { right: 0; background: rgba(255, 255, 255, 0.35); }
-.sb-fill { width: 0; background: #fff; }
-.sb-fill::after { /* the handle */
-  content: "";
-  position: absolute;
-  right: -6px;
-  top: 50%;
-  width: 12px;
-  height: 12px;
-  margin-top: -6px;
-  border-radius: 50%;
-  background: #fff;
-}
+.sales-player media-control-bar { background: var(--sales-gold); padding: 0 4px; align-items: center; }
+.sales-player media-time-range { flex: 1; min-width: 0; }
+.sales-big,
+.sales-wait { display: flex; align-items: center; justify-content: center; }
+.sales-big media-play-button { width: 19.5cqw; min-width: 76px; height: 11cqw; min-height: 50px; padding: 0; background: var(--sales-gold); border-radius: 3px; --media-button-icon-height: clamp(30px, 6cqw, 72px); }
+.sales-wait { position: absolute; inset: 0; pointer-events: none; --media-icon-color: #fff; }
+/* Only one of the two, and nothing before the sound is on or before media-chrome is there */
+.sales-player:not([mediapaused]) .sales-big,
+.sales-player[mediapaused] .sales-wait,
+.video-panel:not(.has-sound) .sales-player > :not(video) { display: none; }
+.sales-player:not(:defined) > :not(video) { display: none; }
+
+/* Full screen (iPhones use their own full-screen player) */
+.video-panel:fullscreen { width: 100%; height: 100%; aspect-ratio: auto; border-radius: 0; }
+.video-panel:fullscreen .sales-video { object-fit: contain; }
+.video-panel:fullscreen .vid-cap { font-size: clamp(0.8125rem, 2.1cqw, 2rem); }
 
 /* "Click for sound": a see-through gold block, centred over the video (Shubhang's reference, 16 Nov) */
 .sales-sound-btn {
@@ -547,23 +518,25 @@ html.hero-zoomed .cta-box .cta-fee { font-size: 0.875rem; }
   top: 50%;
   transform: translate(-50%, -50%);
   z-index: 2;
-  width: 68px;
-  height: 68px;
+  width: 19.5cqw;
+  min-width: 76px;
+  height: 11cqw;
+  min-height: 50px;
   border: none;
-  border-radius: 50%;
-  background: var(--gold);
+  border-radius: 3px;
+  background: rgba(217, 183, 91, 0.9);
   color: var(--ink);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding-left: 4px;
-  box-shadow: 0 8px 24px -8px rgba(0, 0, 0, 0.5);
+  padding: 0;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
 .video-panel.autoplay-blocked:not(.has-sound) .sales-sound-btn { display: none; }
 .sales-sound-btn:focus-visible { outline: 3px solid var(--cream); outline-offset: 3px; }
 
+.sales-play-badge svg { width: clamp(30px, 6cqw, 72px); height: auto; }
 .sales-sound-btn svg { width: 1.2em; height: 1.2em; flex: none; }
 
 .video-panel-text {

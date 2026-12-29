@@ -1338,6 +1338,82 @@ var m=document.getElementById('intake-modal');return e&&e.closest('.pay-cover')?
     await p.close();
   }
 
+  // Z7. The sales video's player (29 Dec): the muted start, then one bar and a big play button, the same on a phone and a laptop
+  {
+    // A short video of our own instead of the Mux stream, so this never waits for the internet
+    const LOCAL = `(function(){var rf=window.fetch;window.fetch=function(u,o){if(String(u)!=='/api/config')return rf(u,o);return rf(u,o).then(function(r){return r.json()}).then(function(c){
+c.salesVideoUrl='/videos/briefing-v6-540.mp4';c.salesVideoCaptions='/videos/briefing-v6.vtt';return new Response(JSON.stringify(c),{headers:{'Content-Type':'application/json'}})})};
+document.addEventListener('playing',function(e){if(e.target.id==='sales-video'&&!window.__first)window.__first=performance.now()},true)})()`;
+    const V = `document.getElementById('sales-video')`;
+    const inBar = (t) => `#sales-player media-control-bar media-${t}`;
+    const PARTS = ['play-button', 'time-display', 'time-range', 'mute-button', 'playback-rate-button', 'fullscreen-button'];
+    const SEEN = `(function(){const b=document.getElementById('sales-panel').getBoundingClientRect();return ${JSON.stringify(PARTS.map(inBar))}.every(s=>{const r=document.querySelector(s).getBoundingClientRect();return r.width>15&&r.height>15&&r.left>=b.left-1&&r.right<=b.right+1&&r.bottom<=b.bottom+1})})()`;
+    const BIG = `document.querySelector('.sales-big').offsetWidth>70`;
+    for (const [name, W, H, phone] of [['small phone', 320, 640, true], ['phone', 360, 740, true], ['laptop', 1280, 720, false]]) {
+      const S = 'Z7 video player, ' + name;
+      const p = await newPage(W, H, phone ? INSTAGRAM : null);
+      if (phone) { await p.send('Emulation.setTouchEmulationEnabled', { enabled: true }); await p.send('Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' }); }
+      await p.send('Page.bringToFront'); await early(p, LOCAL);
+      const tap = async (expr) => { const at = await p.ev(expr);
+        if (phone) await touch(p, at); else for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await p.send('Input.dispatchMouseEvent', { type, x: at[0], y: at[1], button: 'left', clickCount: type === 'mouseMoved' ? 0 : 1 });
+        await sleep(350); };
+      const picture = `(r=>[r.left+r.width/2,r.top+r.height*0.25])(document.getElementById('sales-panel').getBoundingClientRect())`;
+      await p.go('/');
+      check(S, 'starts on its own without sound, "Click for sound" over it, no bar', await p.waitFor(`!${V}.paused && ${V}.muted && !!document.querySelector('#sales-sound-btn').offsetWidth && !document.querySelector('#sales-player media-control-bar').offsetWidth && !${V}.controls`, 6000));
+      check(S, 'media-chrome is asked for only after the video plays', await p.waitFor(`!!customElements.get('media-controller') && performance.getEntriesByType('resource').find(e=>/media-chrome/.test(e.name)).startTime >= window.__first`, 6000));
+      await p.waitFor(`${V}.currentTime>2.5`, 6000);
+      await tap(picture);
+      check(S, 'a tap: from the start, with sound, at 1x, the bar shows with all six parts', await p.ev(`!${V}.muted && !${V}.paused && ${V}.currentTime<1.5 && ${V}.playbackRate===1 && ${SEEN}`), await p.ev(`[${V}.muted,${V}.paused,${V}.currentTime,${SEEN}]`));
+      check(S, 'never the browser’s own bar', await p.ev(`!${V}.controls`));
+      await p.shot(`Z7-playing-${W}`);
+      await tap(picture);
+      check(S, 'a tap on the picture pauses: the big play button and the bar show, the caption sits above the bar', await p.ev(`${V}.paused && ${BIG} && ${SEEN} && document.getElementById('sales-cap').getBoundingClientRect().bottom <= document.querySelector('#sales-player media-control-bar').getBoundingClientRect().top + 1`), await p.ev(`[${V}.paused,${BIG},${SEEN}]`));
+      await p.shot(`Z7-paused-${W}`);
+      await tap(middle(inBar('playback-rate-button')));
+      check(S, 'the speed changes', await p.ev(`${V}.playbackRate===1.2`), await p.ev(`${V}.playbackRate`));
+      await tap(middle(inBar('mute-button')));
+      check(S, 'mute works', await p.ev(`${V}.muted`)); await tap(middle(inBar('mute-button')));
+      await tap(middle(inBar('time-range')));
+      check(S, 'a tap in the middle of the line jumps to the middle', await p.ev(`Math.abs(${V}.currentTime/${V}.duration-0.5)<0.06`), await p.ev(`${V}.currentTime/${V}.duration`));
+      await tap(middle('.sales-big media-play-button'));
+      check(S, 'the big button plays on, with sound, and goes away', await p.waitFor(`!${V}.paused && !${V}.muted && !document.querySelector('.sales-big').offsetWidth`, 3000));
+      check(S, 'the bar hides while it plays', await p.waitFor(`document.getElementById('sales-player').hasAttribute('userinactive') && getComputedStyle(document.querySelector('#sales-player media-control-bar')).opacity==='0'`, 6000));
+      const before = await p.ev(`document.getElementById('sales-panel').offsetWidth`);
+      await tap(picture); if (await p.ev(`!${V}.paused`)) await tap(picture);
+      await tap(middle(inBar('fullscreen-button'))); await sleep(700);
+      check(S, 'full screen: our own bar and captions, the whole picture', await p.ev(`(document.fullscreenElement||{}).id==='sales-panel' && !${V}.controls && ${SEEN} && document.getElementById('sales-panel').getBoundingClientRect().width>=innerWidth-1`), await p.ev(`[(document.fullscreenElement||{}).id,${SEEN},document.getElementById('sales-panel').getBoundingClientRect().width,innerWidth]`));
+      await p.shot(`Z7-full-${W}`);
+      await tap(middle(inBar('fullscreen-button'))); await sleep(900);
+      check(S, 'and back, the same size as before', await p.ev(`!document.fullscreenElement && Math.abs(document.getElementById('sales-panel').offsetWidth-${before})<2`), await p.ev(`document.getElementById('sales-panel').offsetWidth`));
+      check(S, 'one VSLStart only', (await pixel(p)).filter(e => e.name === 'VSLStart').length === 1, await pixel(p));
+      check(S, 'no page errors', !p.errors.length, p.errors);
+      await p.close();
+    }
+    {
+      const S = 'Z7 media-chrome does not load';
+      const p = await newPage(360, 740, INSTAGRAM);
+      await p.send('Emulation.setTouchEmulationEnabled', { enabled: true }); await p.send('Page.bringToFront'); await early(p, LOCAL);
+      await p.send('Network.enable'); await p.send('Network.setBlockedURLs', { urls: ['*media-chrome*'] });
+      await p.go('/'); await p.waitFor(`!${V}.paused`, 6000); await touch(p, await p.ev(middle('#sales-sound-btn')));
+      check(S, 'it still plays with sound, with the browser’s own bar', await p.waitFor(`!${V}.paused && !${V}.muted && ${V}.controls`, 6000), await p.ev(`[${V}.paused,${V}.muted,${V}.controls]`));
+      check(S, 'no page errors', !p.errors.length, p.errors);
+      await p.close();
+    }
+    {
+      const S = 'Z7 the phone blocks the muted start';
+      const p = await newPage(360, 740, INSTAGRAM);
+      await p.send('Emulation.setTouchEmulationEnabled', { enabled: true }); await p.send('Page.bringToFront'); await early(p, LOCAL);
+      await early(p, `(function(){var rp=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(){return this.muted?Promise.reject(new DOMException('no','NotAllowedError')):rp.call(this)}})()`);
+      await p.go('/');
+      check(S, 'the first picture with the big play button', await p.waitFor(`${V}.paused && !!document.getElementById('sales-play-badge').offsetWidth && !document.getElementById('sales-sound-btn').offsetWidth`, 5000));
+      await p.shot('Z7-blocked-360');
+      await touch(p, await p.ev(middle('#sales-play-badge')));
+      check(S, 'a tap plays it with sound, with our bar', await p.waitFor(`!${V}.paused && !${V}.muted && !${V}.controls && ${SEEN}`, 6000), await p.ev(`[${V}.paused,${V}.muted,${V}.controls,${SEEN}]`));
+      check(S, 'no page errors', !p.errors.length, p.errors);
+      await p.close();
+    }
+  }
+
   const failed = results.filter(r => !r.ok);
   fs.writeFileSync(`${OUT}/results.json`, JSON.stringify(results, null, 1));
   console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
