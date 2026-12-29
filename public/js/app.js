@@ -2021,13 +2021,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Before the sound is on, a tap anywhere on the picture starts it with sound (an invisible layer takes the tap)
     const tapLayer = document.getElementById('sales-tap');
     if (tapLayer) tapLayer.addEventListener('click', startWithSound);
-    // After that a tap on the picture pauses and plays (Shubhang, 18 Nov). media-chrome does it for a mouse; on touch it only shows the bar
-    if (window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches) {
-      salesVideo.addEventListener('click', () => {
-        if (!withSound || salesVideo.controls) return;
-        if (salesVideo.paused) salesVideo.play().catch(() => {}); else salesVideo.pause();
-      });
-    }
+    // After that a tap on the picture only shows or hides the bar, it never pauses (Shubhang, 29 Dec): gesturesdisabled in index.html
 
     salesVideo.addEventListener('timeupdate', () => {
       if (!withSound || !salesVideo.duration || !isFinite(salesVideo.duration)) return;

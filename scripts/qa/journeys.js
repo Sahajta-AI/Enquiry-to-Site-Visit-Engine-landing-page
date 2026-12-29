@@ -1368,7 +1368,11 @@ document.addEventListener('playing',function(e){if(e.target.id==='sales-video'&&
       check(S, 'never the browser’s own bar', await p.ev(`!${V}.controls`));
       await p.shot(`Z7-playing-${W}`);
       await tap(picture);
-      check(S, 'a tap on the picture pauses: the big play button and the bar show, the caption sits above the bar', await p.ev(`${V}.paused && ${BIG} && ${SEEN} && document.getElementById('sales-cap').getBoundingClientRect().bottom <= document.querySelector('#sales-player media-control-bar').getBoundingClientRect().top + 1`), await p.ev(`[${V}.paused,${BIG},${SEEN}]`));
+      const hid = await p.ev(`document.getElementById('sales-player').hasAttribute('userinactive')`);
+      if (phone) await tap(picture);
+      check(S, 'a tap on the picture never pauses; on a phone it hides the bar and shows it again', hid === phone && await p.ev(`!${V}.paused && !${V}.muted && !document.getElementById('sales-player').hasAttribute('userinactive') && ${SEEN}`), [hid, await p.ev(`${V}.paused`)]);
+      await tap(middle(inBar('play-button')));
+      check(S, 'the play button in the bar pauses: the big play button and the bar show, the caption sits above the bar', await p.ev(`${V}.paused && ${BIG} && ${SEEN} && document.getElementById('sales-cap').getBoundingClientRect().bottom <= document.querySelector('#sales-player media-control-bar').getBoundingClientRect().top + 1`), await p.ev(`[${V}.paused,${BIG},${SEEN}]`));
       await p.shot(`Z7-paused-${W}`);
       await tap(middle(inBar('playback-rate-button')));
       check(S, 'the speed changes', await p.ev(`${V}.playbackRate===1.2`), await p.ev(`${V}.playbackRate`));
@@ -1388,7 +1392,8 @@ document.addEventListener('playing',function(e){if(e.target.id==='sales-video'&&
       const before = await p.ev(`document.getElementById('sales-panel').offsetWidth`);
       await tap(picture);
       check(S, 'the caption never covers the bar, also while it fades in and out', await p.ev(`clearInterval(__iv),__seen>20&&__over===0`), await p.ev(`[__seen,__over]`));
-      if (await p.ev(`!${V}.paused`)) await tap(picture);
+      check(S, 'that tap shows the bar and the video plays on', await p.ev(`!${V}.paused && !document.getElementById('sales-player').hasAttribute('userinactive')`));
+      await tap(middle(inBar('play-button')));
       await tap(middle(inBar('fullscreen-button'))); await sleep(700);
       check(S, 'full screen: our own bar and captions, the whole picture', await p.ev(`(document.fullscreenElement||{}).id==='sales-panel' && !${V}.controls && ${SEEN} && document.getElementById('sales-panel').getBoundingClientRect().width>=innerWidth-1`), await p.ev(`[(document.fullscreenElement||{}).id,${SEEN},document.getElementById('sales-panel').getBoundingClientRect().width,innerWidth]`));
       await p.shot(`Z7-full-${W}`);
@@ -1429,7 +1434,7 @@ document.addEventListener('playing',function(e){if(e.target.id==='sales-video'&&
     const S = 'Z8 /booked';
     const V = `document.getElementById('sales-video')`;
     const video = (url) => `(function(){var rf=window.fetch;window.fetch=function(u,o){if(String(u)!=='/api/config')return rf(u,o);return rf(u,o).then(function(r){return r.json()}).then(function(c){
-c.salesVideoUrl='/videos/main-test.mp4';c.bookedVideoUrl='${url}';c.bookedVideoPoster='/videos/briefing-v6-poster.jpg';c.bookedVideoCaptions='/videos/briefing-v6.vtt';return new Response(JSON.stringify(c),{headers:{'Content-Type':'application/json'}})})}})()`;
+c.salesVideoUrl='/videos/main-test.mp4';c.bookedVideoUrl='${url}';c.bookedVideoPoster='/videos/briefing-v6-poster.jpg';c.bookedVideoCaptions='/videos/briefing-v6.vtt';c.metaPixelId='1234567890';return new Response(JSON.stringify(c),{headers:{'Content-Type':'application/json'}})})}})()`;
     const words = `(function(){document.getElementById('sales-cap').textContent='';return document.querySelector('main').innerText.replace(/\\s+/g,' ')})()`;
     const p = await newPage(360, 740, INSTAGRAM);
     await p.go('/'); const main = await p.ev(words);
@@ -1446,6 +1451,8 @@ c.salesVideoUrl='/videos/main-test.mp4';c.bookedVideoUrl='${url}';c.bookedVideoP
     check(S, 'the same words as the main page', main.length > 500 && booked === main);
     check(S, 'search engines are told not to list it', (await fetch(BASE + '/booked')).headers.get('x-robots-tag') === 'noindex' && !(await fetch(BASE + '/')).headers.get('x-robots-tag'));
     await q.shot('Z8-booked-360');
+    await q.ev(`document.getElementById('sales-sound-btn').click();true`); await sleep(1500);
+    check(S, 'nothing goes to Meta: no Pixel, no events, also after the video starts with sound; the main page still sends PageView', await q.ev(`!window.fbq && !document.querySelector('script[src*="fbevents"]') && !${V}.muted`) && (await pixel(p)).some(e => e.name === 'PageView'), [await q.ev(`typeof window.fbq`), await pixel(p)]);
     await q.ev(`window.__same=true;true`); await q.send('Page.reload', {}); await sleep(3500);
     check(S, 'a reload stays there too', await q.ev(`!window.__same && location.pathname==='/booked'`));
     await q.ev(`document.querySelector('.js-open-modal').click();true`);

@@ -78,6 +78,7 @@
        One PageView here; sv-core.js sees window.svPixel and never loads the Pixel or sends PageView again. -->
   <script>
     (function () {
+      if (/^\/booked\/?$/.test(window.location.pathname)) return; // people who already booked are not counted again (Shubhang, 29 Dec)
       try {
         var live = window.location.hostname === 'warmchain.sahajta.com';
         var id = live ? '909588332098654' : '2385483675575249';
@@ -138,7 +139,7 @@
           <span class="video-panel-text" id="sales-placeholder" hidden>Video coming soon</span>
           <!-- The player (Shubhang, 29 Dec): media-chrome (our own copy, loaded by app.js once the video plays) draws one bar and
                one big play button, the same on phones and laptops. They show only after "Click for sound". -->
-          <media-controller id="sales-player" class="sales-player" nomutedpref novolumepref nosubtitleslangpref nohotkeys>
+          <media-controller id="sales-player" class="sales-player" nomutedpref novolumepref nosubtitleslangpref nohotkeys gesturesdisabled>
             <video slot="media" id="sales-video" class="sales-video" playsinline muted preload="none" poster="/videos/sales-v6-poster.webp"
                    aria-label="How the Warm-Chain System gets you more site visits"></video>
             <script>if (/^\/booked\/?$/.test(location.pathname)) document.getElementById('sales-video').poster = '/videos/booked-poster-start.webp'; // its own first picture from the first paint</script>
@@ -625,9 +626,9 @@
     </div>
   </div>
 
-  <script src="/js/sv-core.js?v=1.0.4" defer></script>
+  <script src="/js/sv-core.js?v=1.0.5" defer></script>
   <script src="/js/gst-states.js?v=1.0.0" defer></script>
   <script src="/js/details-form.js?v=2.1.1" defer></script>
-  <script src="/js/app.js?v=2.33.0" defer></script>
+  <script src="/js/app.js?v=2.34.0" defer></script>
 </body>
 </html>

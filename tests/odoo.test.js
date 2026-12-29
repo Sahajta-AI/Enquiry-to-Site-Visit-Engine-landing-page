@@ -1802,7 +1802,7 @@ test('Fee flow 11 (Shubhang, 2 Dec: no payment tags): paying adds the payment no
   assert.strictEqual(await ol.onPaid(person, { amount: 352.82, base: 299, paymentId: 'pay_ABC123', paidAt: Date.parse('2026-12-01T06:30:00Z') }), 'done');
   assert.ok(!l.tags || !l.tags.length, 'no "Fee paid" tag');
   assert.ok(!odooCalls.some(c => c.model === 'crm.tag' && /Unpaid|Fee paid/.test(JSON.stringify(c.a))), 'never even looked up');
-  assert.ok(notes.some(n => n.id === l.id && /^₹352\.82 application fee paid \(₹299 \+ ₹53\.82 GST\) · Razorpay pay_ABC123 · .+ · deduct ₹299 from the first invoice$/.test(n.body)));
+  assert.ok(notes.some(n => n.id === l.id && /^₹352\.82 application fee paid \(₹299 \+ ₹53\.82 GST\) · Razorpay pay_ABC123 · .+ · deduct ₹299 before GST \(₹352\.82 with GST\)$/.test(n.body)));
   assert.strictEqual(openActs(l.id).filter(x => x.summary === 'Payment pending: WhatsApp them').length, 0, 'marked done');
 
   const c = { company: 'Skyline Homes', role: 'Director', city: 'Bengaluru', gstin: '', leads: '1,000–3,000', problem: 'No-shows' };
@@ -1982,7 +1982,7 @@ test('26 Dec ₹299: a ₹299 payment is invoiced with the "(incl. GST)" product
   const person = { email: 'note299@example.in', phone: '9876500299' };
   await ol.onLead({ leadEventId: crypto.randomUUID(), name: 'Note Person', company: '', email: person.email, phone: person.phone, attrib: {} });
   assert.strictEqual(await ol.onPaid(person, { amount: 299, base: rzp.baseRupees(29900), paymentId: 'pay_N299', paidAt: Date.now() }), 'done');
-  assert.ok(notes.some(n => /^₹299 application fee paid \(₹253\.39 \+ ₹45\.61 GST\) · Razorpay pay_N299 · .+ · deduct ₹253\.39 from the first invoice$/.test(n.body)));
+  assert.ok(notes.some(n => /^₹299 application fee paid \(₹253\.39 \+ ₹45\.61 GST\) · Razorpay pay_N299 · .+ · deduct ₹253\.39 before GST \(₹299 with GST\)$/.test(n.body)));
 });
 
 test('Fee flow 11 review (3 Dec): a draft whose total is not exactly ₹352.82 stays a draft (no post, no payment, no email) and Shubhang is told once; fixed later, the draft is used', async () => {

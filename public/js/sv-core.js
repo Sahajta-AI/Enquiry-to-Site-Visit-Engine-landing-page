@@ -56,7 +56,7 @@
 
   // ---------- Config, then the Pixel ----------
   function loadPixel(id) {
-    if (!id || pixelLoaded) return;
+    if (!id || pixelLoaded || /^\/booked\/?$/.test(window.location.pathname)) return; // /booked: no Meta events (Shubhang, 29 Dec)
     /* Meta's standard base code, with the ID from the server */
     !function (f, b, e, v, n, t, s) {
       if (f.fbq) return; n = f.fbq = function () { n.callMethod ? n.callMethod.apply(n, arguments) : n.queue.push(arguments); };
