@@ -1987,6 +1987,11 @@ document.addEventListener('DOMContentLoaded', () => {
       document.head.appendChild(s);
     };
     salesVideo.addEventListener('playing', loadBar);
+    // Full screen on an Android phone: sideways, as the browser did by itself with its own player (iPhones and laptops refuse this, that is fine)
+    document.addEventListener('fullscreenchange', () => {
+      const o = window.screen.orientation;
+      if (document.fullscreenElement === salesPanel && o && o.lock) o.lock('landscape').catch(() => {});
+    });
 
     let wantSound = false;
     const startWithSound = () => {

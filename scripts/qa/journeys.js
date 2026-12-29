@@ -1354,6 +1354,7 @@ document.addEventListener('playing',function(e){if(e.target.id==='sales-video'&&
       const p = await newPage(W, H, phone ? INSTAGRAM : null);
       if (phone) { await p.send('Emulation.setTouchEmulationEnabled', { enabled: true }); await p.send('Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' }); }
       await p.send('Page.bringToFront'); await early(p, LOCAL);
+      await early(p, `if(window.ScreenOrientation)ScreenOrientation.prototype.lock=function(o){window.__turn=o;return Promise.reject(new DOMException('no','NotSupportedError'))}`);
       const tap = async (expr) => { const at = await p.ev(expr);
         if (phone) await touch(p, at); else for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await p.send('Input.dispatchMouseEvent', { type, x: at[0], y: at[1], button: 'left', clickCount: type === 'mouseMoved' ? 0 : 1 });
         await sleep(350); };
@@ -1371,18 +1372,27 @@ document.addEventListener('playing',function(e){if(e.target.id==='sales-video'&&
       await p.shot(`Z7-paused-${W}`);
       await tap(middle(inBar('playback-rate-button')));
       check(S, 'the speed changes', await p.ev(`${V}.playbackRate===1.2`), await p.ev(`${V}.playbackRate`));
+      // A finger rarely hits the middle: every button takes a tap over the bar's full height
+      const edge = (y) => `((r,b)=>[r.left+r.width/2,${y}])(document.querySelector('${inBar('playback-rate-button')}').getBoundingClientRect(),document.querySelector('#sales-player media-control-bar').getBoundingClientRect())`;
+      await tap(edge('b.top+4')); await tap(edge('b.bottom-4'));
+      check(S, 'the speed also changes with a tap at the top and at the bottom edge of the bar', await p.ev(`${V}.playbackRate===1.7`), await p.ev(`${V}.playbackRate`));
       await tap(middle(inBar('mute-button')));
       check(S, 'mute works', await p.ev(`${V}.muted`)); await tap(middle(inBar('mute-button')));
       await tap(middle(inBar('time-range')));
       check(S, 'a tap in the middle of the line jumps to the middle', await p.ev(`Math.abs(${V}.currentTime/${V}.duration-0.5)<0.06`), await p.ev(`${V}.currentTime/${V}.duration`));
       await tap(middle('.sales-big media-play-button'));
       check(S, 'the big button plays on, with sound, and goes away', await p.waitFor(`!${V}.paused && !${V}.muted && !document.querySelector('.sales-big').offsetWidth`, 3000));
+      // The bar fades out slowly: as long as any of it shows, the caption stays above it
+      await p.ev(`window.__over=0;window.__seen=0;window.__iv=setInterval(()=>{const b=document.querySelector('#sales-player media-control-bar'),c=document.getElementById('sales-cap');if(+getComputedStyle(b).opacity>0.02){__seen++;if(c.getBoundingClientRect().bottom>b.getBoundingClientRect().top+1)__over++}},30);true`);
       check(S, 'the bar hides while it plays', await p.waitFor(`document.getElementById('sales-player').hasAttribute('userinactive') && getComputedStyle(document.querySelector('#sales-player media-control-bar')).opacity==='0'`, 6000));
       const before = await p.ev(`document.getElementById('sales-panel').offsetWidth`);
-      await tap(picture); if (await p.ev(`!${V}.paused`)) await tap(picture);
+      await tap(picture);
+      check(S, 'the caption never covers the bar, also while it fades in and out', await p.ev(`clearInterval(__iv),__seen>20&&__over===0`), await p.ev(`[__seen,__over]`));
+      if (await p.ev(`!${V}.paused`)) await tap(picture);
       await tap(middle(inBar('fullscreen-button'))); await sleep(700);
       check(S, 'full screen: our own bar and captions, the whole picture', await p.ev(`(document.fullscreenElement||{}).id==='sales-panel' && !${V}.controls && ${SEEN} && document.getElementById('sales-panel').getBoundingClientRect().width>=innerWidth-1`), await p.ev(`[(document.fullscreenElement||{}).id,${SEEN},document.getElementById('sales-panel').getBoundingClientRect().width,innerWidth]`));
       await p.shot(`Z7-full-${W}`);
+      check(S, 'full screen asks the phone to turn the video sideways', await p.ev(`window.__turn==='landscape'`), await p.ev(`String(window.__turn)`));
       await tap(middle(inBar('fullscreen-button'))); await sleep(900);
       check(S, 'and back, the same size as before', await p.ev(`!document.fullscreenElement && Math.abs(document.getElementById('sales-panel').offsetWidth-${before})<2`), await p.ev(`document.getElementById('sales-panel').offsetWidth`));
       check(S, 'one VSLStart only', (await pixel(p)).filter(e => e.name === 'VSLStart').length === 1, await pixel(p));

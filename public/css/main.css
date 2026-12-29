@@ -419,12 +419,12 @@ html.hero-zoomed .cta-box .cta-fee { font-size: 0.875rem; }
   text-overflow: ellipsis;
   pointer-events: none;
   opacity: 0;
-  transition: bottom 0.2s ease;
+  transition: bottom 0.2s ease 1s; /* down only once the bar has faded out (media-chrome takes 1s) */
 }
 .vid-cap.is-on { opacity: 1; }
 /* The control bar is showing (paused, or just after a move or a tap): the caption sits just above it */
 .has-sound .sales-player:not([userinactive]) ~ .vid-cap,
-.has-sound .sales-player[mediapaused] ~ .vid-cap { bottom: calc(2.5% + 46px); }
+.has-sound .sales-player[mediapaused] ~ .vid-cap { bottom: calc(2.5% + 46px); transition: none; }
 
 /* Before the sound is on: an invisible layer, so a tap anywhere on the picture starts it with sound */
 .sales-tap { display: none; }
@@ -464,7 +464,7 @@ html.hero-zoomed .cta-box .cta-fee { font-size: 0.875rem; }
   --media-tooltip-display: none;
   -webkit-tap-highlight-color: transparent;
 }
-.sales-player media-control-bar { background: var(--sales-gold); padding: 0 4px; align-items: center; }
+.sales-player media-control-bar { background: var(--sales-gold); padding: 0 4px; } /* the buttons fill the bar's height: easy to hit with a finger */
 .sales-player media-time-range { flex: 1; min-width: 0; }
 .sales-big,
 .sales-wait { display: flex; align-items: center; justify-content: center; }
