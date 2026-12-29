@@ -37,6 +37,9 @@ document.addEventListener('DOMContentLoaded', () => {
     del: (k) => { try { sessionStorage.removeItem(k); } catch (e) {} }
   };
 
+  // /booked (Shubhang, 29 Dec): this same page with the video for people who already booked. It never moves them to the thank-you page by itself
+  const bookedPage = /^\/booked\/?$/.test(window.location.pathname);
+
   // Fee flow 05 point 1 (Shubhang, 4 Dec): the visit id and the "paying" flag are also kept in localStorage for 24 hours.
   // A UPI app often returns as a reloaded or new tab with an empty sessionStorage: the payment must still be found.
   // Only these two values (an id and a flag) go there, never a name, email or number.
@@ -1641,7 +1644,8 @@ document.addEventListener('DOMContentLoaded', () => {
         if (data.booked) {
           wizardState.booked = true;
           // Point 7 (6 Dec): booked with step 3 not saved (the tab was closed on step 3): straight to /thank-you?d=
-          if (modalOpen || wasPaying || data.detailsCode) onBookedElsewhere();
+          if (modalOpen || (!bookedPage && (wasPaying || data.detailsCode))) onBookedElsewhere();
+          else keep.del('sv_paying');
           return;
         }
         if (!modalOpen && (wasPaying || checkoutOpen)) openModal(null);
@@ -1792,7 +1796,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Point 7 (6 Dec): a reload on step 3 (it can't be closed) goes on to the thank-you page with the form open
     let reloaded = false;
     try { const nav = performance.getEntriesByType('navigation')[0]; reloaded = !!nav && nav.type === 'reload'; } catch (e) {}
-    if (reloaded && bk.needsDetails && /^[A-Za-z0-9_-]{16,64}$/.test(bookedDetails) && !ss.get('sv_details') && !ss.get('sv_paycode') && !ss.get('sv_resume')) {
+    if (reloaded && !bookedPage && bk.needsDetails && /^[A-Za-z0-9_-]{16,64}$/.test(bookedDetails) && !ss.get('sv_details') && !ss.get('sv_paycode') && !ss.get('sv_resume')) {
       window.location.replace(bookedHome());
       return;
     }
@@ -2053,6 +2057,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     const setUp = (cfg) => {
+      if (bookedPage && cfg) cfg = { salesVideoUrl: cfg.bookedVideoUrl, salesVideoPoster: cfg.bookedVideoPoster, salesVideoCaptions: cfg.bookedVideoCaptions };
       const url = cfg && cfg.salesVideoUrl;
       cfgUrl = url || '';
       if (!url) {

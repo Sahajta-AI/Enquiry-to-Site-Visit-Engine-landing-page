@@ -75,6 +75,13 @@ app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
+// The same landing page with the booked leads' video (Shubhang, 29 Dec); app.js picks the video by the address
+app.get('/booked', (req, res) => {
+  res.setHeader('X-Robots-Tag', 'noindex');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
 app.get('/privacy-policy', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'privacy-policy.html'));
 });
@@ -185,7 +192,10 @@ app.get('/api/config', async (req, res) => {
     demoWhatsappNumber: config.DEMO_WHATSAPP_NUMBER,
     salesVideoUrl: lcfg.salesVideo().url,
     salesVideoPoster: lcfg.salesVideo().poster,
-    salesVideoCaptions: lcfg.salesVideo().captions
+    salesVideoCaptions: lcfg.salesVideo().captions,
+    bookedVideoUrl: lcfg.BOOKED_VIDEO.url,
+    bookedVideoPoster: lcfg.BOOKED_VIDEO.poster,
+    bookedVideoCaptions: lcfg.BOOKED_VIDEO.captions
   });
 });
 

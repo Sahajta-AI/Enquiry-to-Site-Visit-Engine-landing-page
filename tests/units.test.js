@@ -224,6 +224,16 @@ test('sales video: no address plays the Mux stream, "none" hides it; poster and 
   } finally { if (keep === undefined) delete process.env.SALES_VIDEO_URL; else process.env.SALES_VIDEO_URL = keep; }
 });
 
+test('/booked: its own video or none, never the main one; once the address is set, its poster and captions are on the site', () => {
+  const root = require('path').join(__dirname, '..');
+  const lcfg = require(root + '/lib/config');
+  const { url, poster, captions } = lcfg.BOOKED_VIDEO;
+  assert.ok(url === '' || /^https:\/\/stream\.mux\.com\/[A-Za-z0-9]+\.m3u8$/.test(url));
+  assert.notStrictEqual(url, lcfg.salesVideo().url);
+  if (url) [poster, captions].forEach(f => assert.ok(require('fs').existsSync(root + '/public' + f), f + ' is missing'));
+  assert.ok(require('fs').readFileSync(root + '/public/index.html', 'utf8').includes(`.poster = '${poster}'`), 'index.html has the same poster');
+});
+
 test('Fee flow 12: the "Didn\'t book" email has step 1\'s details and the payment\'s status (no Q1/Q2 lines)', () => {
   const lead = { name: 'Asha Rao', email: 'a@x.com', whatsapp_number: '9876543210' };
   const e = emails.leaveEmail('didnt_book', lead, '', 'paid');

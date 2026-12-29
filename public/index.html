@@ -141,6 +141,7 @@
           <media-controller id="sales-player" class="sales-player" nomutedpref novolumepref nosubtitleslangpref nohotkeys>
             <video slot="media" id="sales-video" class="sales-video" playsinline muted preload="none" poster="/videos/sales-poster-start.webp"
                    aria-label="How the Warm-Chain System gets you more site visits"></video>
+            <script>if (/^\/booked\/?$/.test(location.pathname)) document.getElementById('sales-video').poster = '/videos/booked-poster-start.webp'; // its own first picture from the first paint</script>
             <div slot="centered-chrome" class="sales-big"><media-play-button></media-play-button></div>
             <div slot="centered-chrome" class="sales-wait" noautohide><media-loading-indicator noautohide></media-loading-indicator></div>
             <media-control-bar>
@@ -627,6 +628,6 @@
   <script src="/js/sv-core.js?v=1.0.4" defer></script>
   <script src="/js/gst-states.js?v=1.0.0" defer></script>
   <script src="/js/details-form.js?v=2.1.1" defer></script>
-  <script src="/js/app.js?v=2.31.0" defer></script>
+  <script src="/js/app.js?v=2.32.0" defer></script>
 </body>
 </html>

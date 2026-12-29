@@ -253,7 +253,7 @@ Before `fee-flow` is merged to `main` (only after the row 17 QA passes, Shubhang
      `APPLICATION_FEE_PAISE` (leave it unset)
    - Videos: `SALES_VIDEO_URL` (unset = the Mux stream in `lib/config.js`; set it only to use another stream),
      `SALES_VIDEO_POSTER`, `SALES_VIDEO_CAPTIONS` (all unset = the files shipped with the site; an old value pointing at the old videos
-     must be removed)
+     must be removed). `/booked` is the same page with the video for people who already booked: `BOOKED_VIDEO` in `lib/config.js`
 7. Tag the commit that goes live (rollback: `free-call-v1`, below).
 
 ---

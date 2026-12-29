@@ -1414,6 +1414,41 @@ document.addEventListener('playing',function(e){if(e.target.id==='sales-video'&&
     }
   }
 
+  // Z8. /booked (29 Dec): the same page with the booked leads' video; someone who just booked stays on it
+  {
+    const S = 'Z8 /booked';
+    const V = `document.getElementById('sales-video')`;
+    const video = (url) => `(function(){var rf=window.fetch;window.fetch=function(u,o){if(String(u)!=='/api/config')return rf(u,o);return rf(u,o).then(function(r){return r.json()}).then(function(c){
+c.salesVideoUrl='/videos/main-test.mp4';c.bookedVideoUrl='${url}';c.bookedVideoPoster='/videos/briefing-v6-poster.jpg';c.bookedVideoCaptions='/videos/briefing-v6.vtt';return new Response(JSON.stringify(c),{headers:{'Content-Type':'application/json'}})})}})()`;
+    const words = `(function(){document.getElementById('sales-cap').textContent='';return document.querySelector('main').innerText.replace(/\\s+/g,' ')})()`;
+    const p = await newPage(360, 740, INSTAGRAM);
+    await p.go('/'); const main = await p.ev(words);
+    await fillStep1(p, 'booked.qa@skyline.in', '9876500154', 'Amit Shah'); await pay(p, 'ok');
+    await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000); await bookFirst(p);
+    check(S, 'booked, step 3 not filled in yet', await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-3'`, 10000), await step(p));
+    // The link on WhatsApp opens a new tab of the same browser
+    const q = await newPage(360, 740, INSTAGRAM, p);
+    await q.send('Page.bringToFront'); await early(q, video('/videos/briefing-v6-540.mp4'));
+    await q.go('/booked'); await sleep(2500);
+    check(S, 'stays on /booked, no pop-up', await q.ev(`location.pathname==='/booked' && !document.querySelector('.modal-backdrop.active')`), await q.ev(`location.href`));
+    check(S, 'plays the booked leads’ video, not the main one', await q.waitFor(`!${V}.paused && /briefing-v6-540/.test(${V}.currentSrc) && /briefing-v6-poster/.test(${V}.poster)`, 6000), await q.ev(`[${V}.currentSrc,${V}.poster]`));
+    const booked = await q.ev(words);
+    check(S, 'the same words as the main page', main.length > 500 && booked === main);
+    check(S, 'search engines are told not to list it', (await fetch(BASE + '/booked')).headers.get('x-robots-tag') === 'noindex' && !(await fetch(BASE + '/')).headers.get('x-robots-tag'));
+    await q.shot('Z8-booked-360');
+    await q.ev(`window.__same=true;true`); await q.send('Page.reload', {}); await sleep(3500);
+    check(S, 'a reload stays there too', await q.ev(`!window.__same && location.pathname==='/booked'`));
+    await q.ev(`document.querySelector('.js-open-modal').click();true`);
+    check(S, 'the button goes to their thank-you page, never to paying again', await q.waitFor(`location.pathname==='/thank-you'`, 8000), await q.ev(`location.href`));
+    check(S, 'no page errors', !p.errors.length && !q.errors.length, p.errors.concat(q.errors));
+    await q.close(); await p.close();
+    const n = await newPage(360, 740, INSTAGRAM); await early(n, video(''));
+    await n.go('/booked');
+    check(S, 'no address set yet: "Video coming soon", never the main video', await n.waitFor(`!document.getElementById('sales-placeholder').hidden && document.getElementById('sales-placeholder').offsetHeight>10 && ${V}.hidden && !${V}.currentSrc`, 5000), await n.ev(`[${V}.hidden,${V}.currentSrc]`));
+    await n.shot('Z8-not-set-360');
+    await n.close();
+  }
+
   const failed = results.filter(r => !r.ok);
   fs.writeFileSync(`${OUT}/results.json`, JSON.stringify(results, null, 1));
   console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
