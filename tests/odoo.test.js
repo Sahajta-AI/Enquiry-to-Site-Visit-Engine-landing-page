@@ -1604,6 +1604,36 @@ const signalsMod = require(path.join(tmp, 'lib', 'odoosignals.js'));
 const daysAgo = (d) => new Date(Date.now() - d * 86400000).toISOString().slice(0, 19).replace('T', ' ');
 const jobsQueued = async () => (await Promise.all(queued.map(id => store.get('job:' + id)))).filter(Boolean);
 
+test('Repeat tests (29 Dec): a late cancel of the earlier test call leaves the new call\'s reminders and stage alone; a new test is never "call already booked"', async () => {
+  const tester = 'tester@example.com';
+  const old = inDays(2, 10).toISOString();
+  for (const [auto, stage, open] of [[true, 'Call Scheduled', true], [false, 'Replied', false]]) {
+    v2on();
+    const visit = uuid();
+    await sendLead(leadBody({ email: tester, lead_event_id: visit }));
+    if (auto) await store.set('testcancel:bk-old', 1);
+    await hook('BOOKING_CREATED', 'bk-old', tester, old); await settle();
+    await hook('BOOKING_CREATED', 'bk-new', tester, inDays(3, 10).toISOString(), { metadata: { lead_event_id: visit, paid: 'yes' } }); await settle();
+    const callReminders = () => acts.filter(x => !x.done && /After the call/.test(x.summary)).length;
+    assert.strictEqual(callReminders(), 1);
+    await hook('BOOKING_CANCELLED', 'bk-old', tester, old, { cancellationReason: 'x', organizer: { email: 'shubhang@sahajta.com' } }); await settle();
+    assert.strictEqual(stageName(leads[0].stage_id), stage, 'cancelled by us: ' + auto);
+    assert.strictEqual(callReminders(), open ? 1 : 0);
+  }
+  // the form filled again while a call is still on
+  for (const [email, kind] of [[tester, 'again'], ['person' + (++n) + '@example.com', 'again-booked']]) {
+    v2on();
+    await sendLead(leadBody({ email }));
+    await hook('BOOKING_CREATED', 'bk-o', email, old); await settle();
+    calByEmail[email] = [{ uid: 'bk-o', status: 'accepted', start: old, createdAt: new Date().toISOString(), metadata: { lead_event_id: 'old' }, attendees: [{ email }] }];
+    calBookings['bk-o'] = calByEmail[email][0];
+    const id = uuid();
+    await sendLead(leadBody({ email, lead_event_id: id })); await settle();
+    assert.strictEqual(((await store.get('odoovisit:' + id)) || {}).kind, kind, email);
+    assert.strictEqual(acts.some(x => /Check why they filled/.test(x.summary)), kind === 'again-booked');
+  }
+});
+
 test('V2 Test bookings: a TEST_EMAILS booking is cancelled 1 hour later ("Cancelled by: you", no rebook reminder); a real booking never is', async () => {
   v2on();
   const tester = 'tester@example.com';

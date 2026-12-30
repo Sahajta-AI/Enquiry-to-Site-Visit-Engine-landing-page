@@ -2418,6 +2418,39 @@ test('Repeat tests (29 Dec): a TEST_EMAILS address pays and books again and agai
   } finally { delete process.env.ODOO_V2; for (const k of Object.keys(calAttendee)) delete calAttendee[k]; }
 });
 
+test('Repeat tests (29 Dec): nothing more goes out about an older test payment; a test never takes the place of a real payment on the same number; a call that is still on is cancelled at booking', async () => {
+  const me = { email: 'tester@example.com', whatsapp_number: '9822233381' };
+  const cfgLib = require(path.join(tmp, 'lib', 'config.js')), isTest = cfgLib.isTest;
+  try {
+    // older payments: the built-in emails, then a plan set in Claude
+    await withPlan(null, async () => {
+      const a = step1(me), b = step1(me);
+      await payNow(a); await rawPost('/api/lead', b); await payNow(b); await lafter._idle();
+      assert.strictEqual(await lpay.runRecovery(a.lead_event_id, 1), 'skipped:another-sequence');
+      assert.strictEqual(await lpay.runRecovery(b.lead_event_id, 1), 'sent');
+    });
+    await withPlan({ unbooked: trk([em('pick', 5)]) }, async () => {
+      const a = await paidPerson(me.email, me.whatsapp_number);
+      await rawPost('/api/lead', step1(me)); await lafter._idle();
+      await play(100);
+      assert.strictEqual(mailsTo(me.email).filter(e => e.subject === 'About pick').length, 0);
+      assert.ok(!(await store.get('unbookedseq:' + a)) || (await store.get('unbookedseq:' + a)).stopped === 'another-sequence');
+    });
+    reset();
+    process.env.ODOO_V2 = 'on';
+    cfgLib.isTest = (e) => String(e || '').toLowerCase() === 'tester@example.com'; // as on production
+    await payNow(step1({ email: 'realpayer@example.com', whatsapp_number: me.whatsapp_number }));
+    const c = step1(me);
+    await payNow(c);
+    assert.strictEqual((await payOrder(step1({ email: 'realpayer2@example.com', whatsapp_number: me.whatsapp_number }))).body.code, 'already-paid');
+    // the earlier test call was booked after this visit started
+    calAttendee['bk-late'] = me.email;
+    calByEmail[me.email] = [{ uid: 'bk-late', createdAt: new Date().toISOString(), start: new Date(Date.now() + 2 * 86400000).toISOString(), get status() { return calStatus['bk-late'] || 'accepted'; }, metadata: { lead_event_id: 'other-visit' } }];
+    assert.strictEqual((await rawPost('/api/submit-lead', slotFor({ lead_event_id: c.lead_event_id }))).status, 200);
+    assert.deepStrictEqual(calCancels.map(x => x.uid), ['bk-late']);
+  } finally { cfgLib.isTest = isTest; delete process.env.ODOO_V2; for (const k of Object.keys(calAttendee)) delete calAttendee[k]; }
+});
+
 test('Repeat tests (29 Dec): the unpaid emails start again for each new test and stop for the one before; a real person still gets one sequence', async () => {
   reset();
   const unpaid = require(path.join(tmp, 'lib', 'unpaid.js'));
