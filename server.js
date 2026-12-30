@@ -21,6 +21,7 @@ const lodooleads = require('./lib/odooleads');
 const lodoosignals = require('./lib/odoosignals');
 const lemailcheck = require('./lib/emailcheck');
 const lpayments = require('./lib/payments');
+const ltestbookings = require('./lib/testbookings');
 
 // Load environment variables from .env if present
 const envPath = path.join(__dirname, '.env');
@@ -929,6 +930,7 @@ app.post('/api/submit-lead', async (req, res) => {
     // can't be checked in time, they book as normal: this check never blocks on its own failure.
     let existing = null;
     let check = null;
+    await ltestbookings.cancelEarlier(leadEventId, email);
     try { check = await lcal.bookingCheck(email, whatsapp_number, startDt.getTime(), { maxWaitMs: 4000 }); } catch (e) { /* book as normal */ }
     if (check && check.errors.length) console.warn('⚠️ [Upcoming call check]:', logsafe.safe(check.errors.join('; ')));
     if (check) existing = check.existing;

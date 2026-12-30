@@ -65,6 +65,7 @@ const calEventType = {};   // uid -> event type id, when not the test event
 const rescheduleCalls = []; const takenStarts = []; const refuseStarts = []; let noNewUid = false;
 const calStart = {};       // uid -> start time, when it differs from the webhook's
 const calMeta = {};        // uid -> the booking's metadata in Cal.com's own record
+const calAttendee = {};    // uid -> who booked it, in Cal.com's own record
 const calNoMeet = new Set(); // uids whose booking has no Meet link
 const calByEmail = {};     // email -> [{createdAt,start,status}]
 const calUpcoming = [];    // the event's upcoming bookings (the one-call-per-person check)
@@ -116,7 +117,7 @@ global.fetch = async (url, opts) => {
   if (/api\.cal\.com\/v2\/bookings\/[^?]+$/.test(url) && (opts.method || 'GET') === 'GET') {
     const uid = decodeURIComponent(url.split('/').pop());
     if (calDown.has(uid)) return json({ error: 'down' }, 503);
-    return json({ data: { status: calStatus[uid] || 'accepted', start: calStart[uid] || '2027-11-10T10:35:00.000Z', meetingUrl: calNoMeet.has(uid) ? '' : 'https://meet.google.com/live-link', eventTypeId: calEventType[uid] || 7785231, ...(calMeta[uid] ? { metadata: calMeta[uid] } : {}), ...(calMovedTo[uid] ? { rescheduledToUid: calMovedTo[uid] } : {}), ...(uid === 'bk-move' ? { attendees: [{ email: 'move@example.com' }] } : {}),
+    return json({ data: { status: calStatus[uid] || 'accepted', start: calStart[uid] || '2027-11-10T10:35:00.000Z', meetingUrl: calNoMeet.has(uid) ? '' : 'https://meet.google.com/live-link', eventTypeId: calEventType[uid] || 7785231, ...(calMeta[uid] ? { metadata: calMeta[uid] } : {}), ...(calMovedTo[uid] ? { rescheduledToUid: calMovedTo[uid] } : {}), ...(uid === 'bk-move' ? { attendees: [{ email: 'move@example.com' }] } : {}), ...(calAttendee[uid] ? { attendees: [{ email: calAttendee[uid] }] } : {}),
       // Fee flow 13 (6 Dec): who moved or cancelled it, as Cal.com's own record says (calWho), and the host
       rescheduledByEmail: (calWho[uid] || {}).moved || '', cancelledByEmail: (calWho[uid] || {}).cancelled || '', hosts: [{ email: 'shubhang@sahajta.com' }] } });
   }
@@ -2365,9 +2366,76 @@ test('Fee flow 05 points 10 + 13 (4 Dec): the "already paid" email goes at most 
     await payNow(step1({ email: 'tester@example.com', whatsapp_number: '9822233374' }));
     const real = await payOrder(step1({ email: 'real-person@example.com', whatsapp_number: '9822233374' }));
     assert.ok(real.body.checkout, 'not blocked by the test payment');
-    // and a test try from that number is still told "already paid"
-    assert.strictEqual((await payOrder(step1({ email: 'tester@example.com', whatsapp_number: '9822233374' }))).body.code, 'already-paid');
+    // and the tester can pay again (Shubhang, 29 Dec: the same email and number for every test)
+    assert.ok((await payOrder(step1({ email: 'tester@example.com', whatsapp_number: '9822233374' }))).body.checkout, 'a new test');
   } finally { cfgLib.isTest = realIsTest; }
+});
+
+test('Repeat tests (29 Dec): a TEST_EMAILS address pays and books again and again with the same email and number; its earlier test call is cancelled, a real call on that number never is', async () => {
+  reset();
+  process.env.ODOO_V2 = 'on';
+  const me = { email: 'Tester@example.com', whatsapp_number: '9822233376' };
+  const upcoming = (uid, email, visit) => { calAttendee[uid] = email; return { uid, createdAt: new Date().toISOString(), start: new Date(Date.now() + 2 * 86400000).toISOString(), status: 'accepted', metadata: { lead_event_id: visit } }; };
+  try {
+    // someone else's real call and real unused payment carry the same number
+    calUpcoming.push(Object.assign(upcoming('bk-real', 'real@example.com', 'x'), { attendees: [{ email: 'real@example.com' }], bookingFieldsResponses: { notes: 'WhatsApp: +91 98222 33376' } }));
+    const real = step1({ email: 'real@example.com', whatsapp_number: me.whatsapp_number });
+    await store.set('pay:' + real.lead_event_id, { leadEventId: real.lead_event_id, status: 'paid', paymentId: 'pay_real', paidAt: Date.now(), name: 'Real', email: real.email, phone: real.whatsapp_number });
+    for (const k of ['paidemail:real@example.com', 'paidphone:919822233376']) await store.set(k, { id: real.lead_event_id });
+
+    let last = null;
+    for (let i = 1; i <= 3; i++) {
+      const b = step1(me);
+      assert.strictEqual((await rawPost('/api/lead', b)).status, 200);
+      const { v } = await payNow(b);
+      assert.strictEqual(v.status, 'paid', 'test ' + i + ' pays');
+      if (last) assert.ok(calCancels.some(c => c.uid === last.uid && c.reason === 'Test booking, cancelled for the next test'), 'the call before is cancelled');
+      calByEmail['tester@example.com'] = last ? [Object.assign(last, { status: 'cancelled' })] : [];
+      const r = await rawPost('/api/submit-lead', slotFor({ lead_event_id: b.lead_event_id }));
+      assert.strictEqual(r.status, 200, 'test ' + i + ' books');
+      last = upcoming('bk-resume-' + calBookingPosts.length, 'tester@example.com', b.lead_event_id);
+      calByEmail['tester@example.com'] = [last];
+      // the same visit sent again keeps its own call and payment
+      await rawPost('/api/lead', b);
+      await lafter._idle();
+      assert.ok(!calCancels.some(c => c.uid === last.uid), 'its own call stays');
+      assert.strictEqual((await payOrder(b)).body.code, 'already-booked');
+    }
+    assert.strictEqual(calBookingPosts.length, 3);
+    assert.deepStrictEqual(calCancels.map(c => c.uid), ['bk-resume-1', 'bk-resume-2']);
+    assert.ok(!sent.some(e => /Tried to book again|They may have paid twice|Already paid/.test(e.subject)));
+
+    // paid with no time, then a new test: a new payment, not "already paid"
+    await payNow(step1(me));
+    assert.ok((await payOrder(step1(me))).body.checkout);
+
+    // the real person is as before: their payment is still theirs, and their call is untouched
+    assert.strictEqual((await payOrder(step1({ email: 'real@example.com', whatsapp_number: '9822233377' }))).body.code, 'already-paid');
+    // any other address with an upcoming call is stopped as before
+    calByEmail['other@example.com'] = [upcoming('bk-other', 'other@example.com', 'y')];
+    assert.strictEqual((await payOrder(step1({ email: 'other@example.com', whatsapp_number: '9822233378' }))).body.code, 'already-booked');
+    assert.ok(!calCancels.some(c => c.uid === 'bk-real' || c.uid === 'bk-other'));
+  } finally { delete process.env.ODOO_V2; for (const k of Object.keys(calAttendee)) delete calAttendee[k]; }
+});
+
+test('Repeat tests (29 Dec): the unpaid emails start again for each new test and stop for the one before; a real person still gets one sequence', async () => {
+  reset();
+  const unpaid = require(path.join(tmp, 'lib', 'unpaid.js'));
+  const step = async (over) => { const b = step1(over); await rawPost('/api/lead', b); await lafter._idle(); return b.lead_event_id; };
+  const me = { email: 'tester@example.com', whatsapp_number: '9822233379' };
+  const one = await step(me);
+  assert.strictEqual(await unpaid.run(one, 1), 'sent');
+  const two = await step(me);
+  assert.strictEqual(await unpaid.run(one, 2), 'stopped:another-sequence');
+  assert.strictEqual(await unpaid.run(two, 1), 'sent');
+  const three = await step(me), four = await step(me); // two started before the first email was due
+  assert.strictEqual(await unpaid.run(three, 1), 'stopped:another-sequence');
+  store.del('unpaidday:' + require(path.join(tmp, 'lib', 'time.js')).istDay());
+  assert.strictEqual(await unpaid.run(four, 1), 'sent');
+  const real = { email: 'realseq@example.com', whatsapp_number: '9822233380' };
+  store.del('unpaidday:' + require(path.join(tmp, 'lib', 'time.js')).istDay());
+  assert.strictEqual(await unpaid.run(await step(real), 1), 'sent');
+  assert.strictEqual(await unpaid.run(await step(real), 1), 'skipped:another-sequence');
 });
 
 test('Fee flow 06 card (4 Dec): two payments on one visit at the same moment: one counts, the other alerts "Charged twice"; an old carry-over record (ref) can\'t book or see the payment', async () => {
