@@ -926,6 +926,10 @@ test('4 the Odoo calls use JSON-2, named arguments, and nothing is ever deleted'
 
 // ---------------- ODOO_V2 (Notion "Odoo 0" to "Odoo 4"): only with the switch on ----------------
 const v2on = () => { reset(); process.env.ODOO_V2 = '1'; };
+// The two reminders WhatsApp covers now are off as built (30 Dec): on again, for the tests of their dates and notes
+const EVENING = 'WhatsApp: personal message (evening before the call)';
+const CALL_DAY = 'WhatsApp: call-day reminder';
+const bothOn = () => store.set('odoo:reminders', { set: { 'evening-before': { on: true }, 'call-day': { on: true } } });
 const companies = () => partners.filter(x => x.is_company);
 const people = () => partners.filter(x => !x.is_company);
 
@@ -1169,7 +1173,7 @@ const titlesOf = (id) => openActs(id).map(x => x.summary).sort();
 const dayOf = (d) => new Date(d.getTime() + 5.5 * 3600000).toISOString().slice(0, 10);
 
 test('V2 Odoo 8: a booked call: one "Call booked" note with the details, the 3 reminders, old follow-ups removed (never Done) with one note', async () => {
-  v2on();
+  v2on(); await bothOn();
   process.env.NEW_TRACKING = 'on';
   const b = leadBody({ whatsapp_number: '9860606060' });
   await sendLead(b);
@@ -1206,7 +1210,7 @@ test('V2 Odoo 8: a booked call: one "Call booked" note with the details, the 3 r
 });
 
 test('V2 Odoo 8: an organic lead (no ad) gets the same reminders; the Source line says Website', async () => {
-  v2on();
+  v2on(); await bothOn();
   const b = leadBody({ whatsapp_number: '9870707070', sv_attrib: {} });
   await sendLead(b);
   await hook('BOOKING_CREATED', 'bk-v3b', b.email, inDays(3, 10).toISOString(), { responses: { notes: { value: BOOK_NOTES } } });
@@ -1217,7 +1221,7 @@ test('V2 Odoo 8: an organic lead (no ad) gets the same reminders; the Source lin
 });
 
 test('V2 Odoo 8: reminder timing: booked the evening before (after 8 pm) or on the call day skips reminder 1; on the call day, "as soon as you see this"', async () => {
-  v2on();
+  v2on(); await bothOn();
   leads.push({ id: 90, name: '[TEST] T', active: true, stage_id: 3, [SVC]: [WC] });
   const lead = { id: 90, user_id: [7, 'Shubhang Sethi'] };
   const start = new Date('2026-11-27T10:05:00.000Z'); // Fri 27 Nov, 3:35 pm IST
@@ -1234,7 +1238,7 @@ test('V2 Odoo 8: reminder timing: booked the evening before (after 8 pm) or on t
 });
 
 test('V2 Odoo 9: a moved call: one "Call moved: old → new" note; the reminders follow the new time; one Shubhang marked Done is made again', async () => {
-  v2on();
+  v2on(); await bothOn();
   const b = leadBody({ whatsapp_number: '9880808080' });
   await sendLead(b);
   const first = inDays(3, 10); const later = inDays(5, 6);
@@ -1255,7 +1259,7 @@ test('V2 Odoo 9: a moved call: one "Call moved: old → new" note; the reminders
 });
 
 test('V2 Odoo 11: a cancelled call: one note (by them / by you, reason when given), call reminders removed, back to Replied, revenue kept, one rebook reminder', async () => {
-  v2on();
+  v2on(); await bothOn();
   const b = leadBody({ whatsapp_number: '9890909090' });
   await sendLead(b);
   await bookV2('bk-v3d', b.email, inDays(3, 10).toISOString());
@@ -1394,6 +1398,7 @@ test('V2 Odoo 7: left without booking, nudges off: one "Filled the form, didn\'t
   const b = leadBody({ whatsapp_number: '9823232323' });
   await sendLead(b);
   const l = leads[0];
+  await store.set('followover:unbooked:' + b.lead_event_id, 1); // their follow-ups are finished (still going: the test "Reminders after the follow-ups")
   assert.strictEqual(await signal('didnt_book', b.lead_event_id), 'noted');
   const n = notesStarting(l.id, 'Filled the form, didn&#39;t book');
   assert.strictEqual(n.length, 1);
@@ -1518,6 +1523,7 @@ test('V2 Odoo 13: fills the form again: no note now; didn\'t book -> "Filled the
   const b = leadBody({ email, whatsapp_number: '9878787878' });
   await sendLead(b);
   assert.strictEqual(notes.length, 0, 'no note when the form is sent again');
+  await store.set('followover:unbooked:' + b.lead_event_id, 1); // their follow-ups are finished
   assert.strictEqual(await signal('didnt_book', b.lead_event_id), 'noted-again');
   const nn = notesStarting(110, 'Filled the form again, didn&#39;t book');
   assert.strictEqual(nn.length, 1);
@@ -1703,7 +1709,7 @@ test('V2 Odoo 12: the 8 am safety net gives "Next step: plan what\'s next for th
 });
 
 test('Go-live catch-up: the preview only reads; hand-set leads, other services, old and Won leads are never written; only the named leads get only what they miss, once', async () => {
-  v2on();
+  v2on(); await bothOn();
   const catchup = require(path.join(tmp, 'lib', 'catchup.js'));
   const recent = daysAgo(1);
   const callAt = new Date(Date.now() + 3 * 86400000);
@@ -1761,7 +1767,7 @@ test('Go-live catch-up: the preview only reads; hand-set leads, other services, 
 });
 
 test('V2 SMS/Call (Shubhang, 23 Nov): "SMS/Call: …" reminders count as our "WhatsApp: …" ones: moved, never doubled, removed on cancel and Lost; new ones keep "SMS/Call:"; any other title untouched', async () => {
-  v2on();
+  v2on(); await bothOn();
   const b = leadBody({ whatsapp_number: '9870707070' });
   await sendLead(b);
   const first = inDays(3, 10); const later = inDays(5, 6);
@@ -2664,9 +2670,294 @@ test('Fee flow 17 point 13: a state Odoo can\'t find (GSTIN for Ladakh, no such 
   } finally { delete process.env.RAZORPAY_KEY_ID; delete process.env.VERCEL_ENV; }
 });
 
+test('Reminder switches (30 Dec): a booked or moved call makes no WhatsApp reminders; copies from before go when it moves; "After the call" follows; a lead not on WhatsApp keeps both; cancel as before', async () => {
+  v2on();
+  const AFTER = 'After the call: update the stage';
+  const b = leadBody({ whatsapp_number: '9811131415' });
+  await sendLead(b);
+  const first = inDays(3, 10); const later = inDays(5, 6);
+  await bookV2('bk-sw1', b.email, first.toISOString());
+  await settle();
+  const l = leads[0];
+  assert.deepStrictEqual(titlesOf(l.id), [AFTER]);
+  for (const summary of [EVENING, CALL_DAY]) acts.push({ id: ++seq, res_model: 'crm.lead', res_id: l.id, summary, date_deadline: dayOf(first), done: false }); // booked before the change
+  const move = (uid, from, was, to) => hook('BOOKING_RESCHEDULED', uid, b.email, to.toISOString(), { rescheduleUid: from, rescheduleStartTime: was.toISOString(), metadata: adMeta(uid), responses: { notes: { value: BOOK_NOTES } } });
+  await move('bk-sw2', 'bk-sw1', first, later);
+  await settle();
+  assert.deepStrictEqual(titlesOf(l.id), [AFTER]);
+  assert.strictEqual(openActs(l.id)[0].date_deadline, dayOf(later), 'it follows the moved call');
+
+  acts.push({ id: ++seq, res_model: 'crm.lead', res_id: l.id, summary: 'SMS/Call: call-day reminder', date_deadline: dayOf(later), done: false }); // not on WhatsApp
+  await move('bk-sw3', 'bk-sw2', later, first);
+  await settle();
+  assert.deepStrictEqual(titlesOf(l.id), [AFTER, 'SMS/Call: call-day reminder', 'SMS/Call: personal message (evening before the call)']);
+  assert.strictEqual(openActs(l.id).find(x => x.summary === 'SMS/Call: call-day reminder').date_deadline, dayOf(first));
+
+  acts.push({ id: ++seq, res_model: 'crm.lead', res_id: l.id, summary: CALL_DAY, date_deadline: dayOf(first), done: false }); // an old copy
+  await hook('BOOKING_CANCELLED', 'bk-sw3', b.email, first.toISOString(), { cancelledBy: b.email, organizer: { email: 'shubhang@sahajta.com' } });
+  await settle();
+  assert.deepStrictEqual(titlesOf(l.id), ['WhatsApp: get the call rebooked'], 'all call reminders gone, the old copy too');
+  assert.ok(!acts.some(x => x.done), 'none marked Done');
+});
+
+// Asks /api/reminders as the inbox does
+const askReminders = async (body, secret) => {
+  const raw = JSON.stringify(body);
+  const r = await rawPost('/api/reminders', raw, { 'x-sahajta-signature': crypto.createHmac('sha256', secret || 'inboxsec').update(raw).digest('hex') });
+  return { status: r.status, body: await r.json() };
+};
+const withInbox = async (fn) => { v2on(); process.env.SITE_SHARED_SECRET = 'inboxsec'; try { await fn(); } finally { delete process.env.SITE_SHARED_SECRET; } };
+const reminderOf = (r, id) => r.body.reminders.find(x => x.id === id);
+const change = async (change, over) => { const r = await askReminders(Object.assign({ action: 'change', by: 'Test', change }, over)); assert.strictEqual(r.status, 200, r.body.error); return r; };
+const LEAD91 = { id: 91, user_id: [7, 'Shubhang Sethi'] };
+const lead91 = (over) => leads.push(Object.assign({ id: 91, name: '[TEST] T', active: true, stage_id: 3, [SVC]: [WC] }, over));
+
+test('Reminders from Claude (30 Dec): signed; lists every reminder; each one goes off and on; a wrong change is refused and saves nothing; a store that is down changes nothing', async () => {
+  await withInbox(async () => {
+    const AFTER = 'After the call: update the stage';
+    assert.strictEqual((await askReminders({}, 'wrong')).status, 401);
+    const all = await askReminders({ action: 'show' });
+    assert.deepStrictEqual(all.body.reminders.filter(x => !x.on).map(x => x.title).sort(), [CALL_DAY, EVENING].sort());
+    assert.deepStrictEqual(all.body.reminders.filter(x => 'onNotOnWhatsapp' in x).map(x => [x.title, x.onNotOnWhatsapp]), [[EVENING, true], [CALL_DAY, true]]);
+    for (const x of all.body.reminders) assert.ok(x.id && x.title && x.starts && x.due && Number.isInteger(x.days), x.id);
+    const listed = all.body.reminders.map(x => x.title);
+    assert.deepStrictEqual(odoo.OUR_REMINDERS.filter(x => !x.startsWith('SMS/Call: ') && !listed.includes(x)), ['Personal message the evening before the call', 'WhatsApp follow-up', 'Get the call booked'], 'only the ones of before ODOO_V2, which are not made any more');
+
+    for (const bad of [{ id: 'nope', on: true }, { id: 'after-call', on: 'no' }, { id: 'after-call', onNotOnWhatsapp: true }, { id: 'after-call', colour: 'red' }, { id: 'after-call', title: ' ' }, { id: 'after-call', title: CALL_DAY },
+      { id: 'after-call', title: 'SMS/Call: x' }, { id: 'call-day', title: 'Send it' }, { id: 'reply', days: -1 }, { id: 'reply', days: 1.5 }, { id: 'evening-before', days: -31 }, { id: 'reply', note: 'Hi {link}' }, { id: 'payment-pending', note: 'Hi {name}' }, null]) {
+      assert.strictEqual((await askReminders({ action: 'change', change: [bad] })).status, 400, JSON.stringify(bad));
+    }
+    for (const bad of [{ action: 'change' }, { action: 'x' }, { action: 'change', add: { event: 'rain', title: 'T' } }, { action: 'change', remove: 'after-call' }, { action: 'restore', version: 1 }, { action: 'test', id: 'nope' }]) {
+      assert.strictEqual((await askReminders(bad)).status, 400, JSON.stringify(bad));
+    }
+    assert.strictEqual(await store.get('odoo:reminders'), null, 'nothing saved');
+
+    await change([{ id: 'after-call', on: false }, { id: 'next-step', on: false }, { id: 'call-day', on: true }]);
+    lead91();
+    await ol._ensureCallReminders(LEAD91, inDays(3, 10), new Date());
+    assert.deepStrictEqual(titlesOf(91), [CALL_DAY]);
+    assert.strictEqual((await signalsMod.dailySafetyNet({ tests: true })).result, 'switched-off');
+    await change([{ id: 'after-call', on: true }]);
+    await ol._ensureCallReminders(LEAD91, inDays(3, 10), new Date());
+    assert.deepStrictEqual(titlesOf(91), [AFTER, CALL_DAY]);
+
+    acts = [];
+    const get = store.get;
+    store.get = async (key) => { if (key === 'odoo:reminders') throw new Error('store down'); return get(key); };
+    try { await ol._ensureCallReminders(LEAD91, inDays(3, 10), new Date()); } finally { store.get = get; }
+    assert.deepStrictEqual(titlesOf(91), [AFTER], 'as built');
+  });
+});
+
+test('Reminders from Claude: a new title, note and days; one with the old title is found, moved and renamed, and removed; going back to an earlier version', async () => {
+  await withInbox(async () => {
+    lead91({ stage_id: 1, email_from: 'l91@example.com' });
+    const p = { email: 'l91@example.com', phone: '', test: true };
+    await ol.followUpsOver(p, 'unpaid', 'https://wa.me/1?text=hi');
+    assert.deepStrictEqual(openActs(91).map(x => [x.summary, x.date_deadline]), [['Payment pending: WhatsApp them', isoDay(1)]]);
+    assert.match(openActs(91)[0].note, /https:\/\/wa\.me\/1\?text=hi/);
+    await change([{ id: 'payment-pending', title: 'Not paid: call them', note: 'Say hello. {link}', days: 3 }]);
+    await ol.followUpsOver(p, 'unpaid', 'https://wa.me/1?text=hi');
+    assert.deepStrictEqual(openActs(91).map(x => [x.summary, x.date_deadline, x.note]), [['Not paid: call them', isoDay(3), '<p>Say hello. https://wa.me/1?text=hi</p>']], 'the open one moved, not a second one');
+    acts.push({ id: ++seq, res_model: 'crm.lead', res_id: 91, summary: 'Payment pending: WhatsApp them', date_deadline: isoDay(0), done: false });
+    const r = await change([{ id: 'payment-pending', title: 'Third title' }]);
+    await ol.replyToThem(p, 'by email');
+    assert.deepStrictEqual(titlesOf(91), ['Reply to them'], 'all old titles are gone');
+
+    // the title it had cannot go to another one; back to an earlier version; the built-in ones
+    assert.strictEqual((await askReminders({ action: 'change', change: [{ id: 'reply', title: 'Not paid: call them' }] })).status, 400);
+    assert.deepStrictEqual(r.body.versions.map(v => [v.version, v.change, v.changedBy]), [[1, 'payment-pending: title', 'Test'], [2, 'payment-pending: title, note, days', 'Test']]);
+    const back = await askReminders({ action: 'restore', version: 1, by: 'Test' });
+    assert.strictEqual(reminderOf(back, 'payment-pending').title, 'Not paid: call them');
+    const built = await askReminders({ action: 'restore', version: 'built_in' });
+    assert.deepStrictEqual([reminderOf(built, 'payment-pending').title, reminderOf(built, 'payment-pending').days], ['Payment pending: WhatsApp them', 1]);
+    acts.push({ id: ++seq, res_model: 'crm.lead', res_id: 91, summary: 'Third title', date_deadline: isoDay(0), done: false });
+    await ol.noFollowUpReminders(p);
+    assert.deepStrictEqual(titlesOf(91), [], 'also with a title from before going back');
+  });
+});
+
+test('Reminders from Claude: one he adds: made at its event, follows a moved call, goes on a cancel, also after he removed it; a test makes one on a [TEST] lead only', async () => {
+  await withInbox(async () => {
+    const add = async (x) => { const r = await change([], { add: x }); return r.body.reminders.at(-1).id; };
+    const ids = [await add({ event: 'call_over', title: 'Read their website', days: -2 }), await add({ event: 'call_booked', title: 'Say thanks', days: 1 }), await add({ event: 'call_cancelled', title: 'Ask why' }),
+      await add({ event: 'follow_ups_finished', title: 'Try a phone call', days: 2, note: 'Or here: {link}' }), await add({ event: 'replied', title: 'Tell the team' }), await add({ event: 'not_paid', title: 'Look at the lead' })];
+    assert.deepStrictEqual(ids, ['own-1', 'own-2', 'own-3', 'own-4', 'own-5', 'own-6']);
+    const AFTER = 'After the call: update the stage';
+    const b = leadBody({ whatsapp_number: '9811141516' });
+    await sendLead(b);
+    const l = leads[0], p = { email: b.email, phone: b.whatsapp_number, test: true };
+    acts = [];
+    await ol.stillWaiting(p, 'not_paid', 'LINK');
+    await ol.followUpsOver(p, 'unpaid', 'LINK');
+    assert.deepStrictEqual(titlesOf(l.id), ['Look at the lead', 'Payment pending: WhatsApp them', 'Try a phone call']);
+    assert.strictEqual(openActs(l.id).find(x => x.summary === 'Try a phone call').note, '<p>Or here: LINK</p>');
+    await ol.replyToThem(p, 'on WhatsApp');
+    assert.deepStrictEqual(titlesOf(l.id), ['Reply to them', 'Tell the team']);
+    acts = [];
+    const first = inDays(6, 10), later = inDays(9, 10);
+    await bookV2('bk-own1', b.email, first.toISOString()); await settle();
+    const day = (title) => (openActs(l.id).find(x => x.summary === title) || {}).date_deadline;
+    assert.deepStrictEqual(titlesOf(l.id), [AFTER, 'Read their website', 'Say thanks']);
+    assert.deepStrictEqual([day('Read their website'), day('Say thanks')], [dayOf(inDays(4, 10)), isoDay(1)]);
+    await hook('BOOKING_RESCHEDULED', 'bk-own2', b.email, later.toISOString(), { rescheduleUid: 'bk-own1', rescheduleStartTime: first.toISOString(), metadata: adMeta('bk-own2'), responses: { notes: { value: BOOK_NOTES } } }); await settle();
+    assert.strictEqual(day('Read their website'), dayOf(inDays(7, 10)), 'it follows the call');
+    await change([], { remove: 'own-1' });
+    assert.strictEqual(await add({ event: 'call_moved', title: 'New one' }), 'own-7', 'a number is never used twice');
+    await hook('BOOKING_CANCELLED', 'bk-own2', b.email, later.toISOString(), { cancelledBy: b.email, organizer: { email: 'shubhang@sahajta.com' } }); await settle();
+    assert.deepStrictEqual(titlesOf(l.id), ['Ask why', 'WhatsApp: get the call rebooked']);
+    await bookV2('bk-own3', b.email, first.toISOString()); await settle();
+    assert.deepStrictEqual(titlesOf(l.id), [AFTER, 'Say thanks']);
+
+    // a test, also of one that is off
+    acts = [];
+    leads.push({ id: 900, name: 'Real Homes – Warm-Chain System', active: true, stage_id: 1, [SVC]: [WC] });
+    assert.strictEqual((await askReminders({ action: 'test', id: 'call-day', lead: 900 })).status, 400, 'never on a real lead');
+    const r = await askReminders({ action: 'test', id: 'call-day' });
+    assert.deepStrictEqual([r.status, r.body.lead.id, r.body.title, titlesOf(l.id), openActs(900).length], [200, l.id, CALL_DAY, [CALL_DAY], 0]);
+  });
+});
+
+test('Reminders after the follow-ups (30 Dec): never pays; pays and picks no time; replies in the middle and after the last one; STOP; a bounce; paying and booking take them away; the 8 am check waits', async () => {
+  const followups = require(path.join(tmp, 'lib', 'followups.js'));
+  const PEND = 'Payment pending: WhatsApp them', DIDNT = 'WhatsApp: follow up (didn\'t book)', REPLY = 'Reply to them', NEXT = 'Next step: plan what\'s next for this lead';
+  const t0 = Date.now() - 3 * 86400000;
+  let k = 0;
+  // One open lead with a sequence of this track; its first email is t<id>
+  const person = async (track) => {
+    const id = uuid(), no = 300 + (++k), email = `seq${no}@example.com`, phone = '98222' + String(10000 + no);
+    leads.push({ id: no, name: '[TEST] Seq', active: true, stage_id: 1, email_from: email, phone, [SVC]: [WC] });
+    const one = { p1: { gmailId: 'm' + no, threadId: 't' + no } };
+    threadsFake['t' + no] = [{ id: 'm' + no }];
+    if (track === 'unpaid') await store.set('unpaidseq:' + id, { leadEventId: id, plan: true, startedAt: t0, lead: { name: 'Mira Shah', email, phone }, code: 'c'.repeat(22), sent: { 'p:a': one.p1 } });
+    else {
+      await store.set('pay:' + id, { leadEventId: id, status: 'paid', paymentId: 'pay_' + no, orderId: 'o' + no, paidAt: t0, name: 'Mira Shah', email, phone, test: true });
+      await store.set('unbookedsent:' + id, { 'p:mail1': one.p1 });
+    }
+    await followups.follow(track, id, { email, phone }, Date.now(), t0);
+    return { id, no, email, phone, p: { email, phone, test: true }, days: () => openActs(no).map(x => [x.summary, x.date_deadline]) };
+  };
+  await withInbox(async () => {
+    for (const [track, title] of [['unpaid', PEND], ['unbooked', DIDNT]]) {
+      const a = await person(track);
+      assert.ok(await store.get('odoowait:' + a.email), 'the 8 am check waits');
+      assert.strictEqual(await followups.over(track, a.id), 'reminder');
+      assert.deepStrictEqual(a.days(), [[title, isoDay(1)]], 'due the next day');
+      assert.match(openActs(a.no)[0].note, /https:\/\/wa\.me\/91/);
+      assert.strictEqual(await store.get('odoowait:' + a.email), null, 'the 8 am check looks at them again');
+      // a reply after the last one, by email: one reminder, due today, in place of "nobody answered"; the same reply twice: once
+      threadsFake['t' + a.no].push({ id: 'm9' + a.no, from: a.email });
+      assert.strictEqual(await followups.heard(track, a.id), 'heard:replied');
+      assert.deepStrictEqual(a.days(), [[REPLY, isoDay(0)]]);
+      assert.match(openActs(a.no)[0].note, /They replied by email\./);
+      acts = [];
+      await followups.heard(track, a.id);
+      assert.deepStrictEqual(a.days(), [], 'he marked it done: not again for the same reply');
+      threadsFake['t' + a.no].push({ id: 'm8' + a.no, from: 'Shubhang <' + require(path.join(tmp, 'lib', 'config.js')).senderEmail() + '>' });
+      await followups.heard(track, a.id);
+      threadsFake['t' + a.no].push({ id: 'm7' + a.no, from: a.email });
+      await followups.heard(track, a.id);
+      assert.deepStrictEqual(a.days(), [[REPLY, isoDay(0)]], 'they wrote again');
+
+      // in the middle, on WhatsApp: /api/follow-ups/stop -> the queue -> the reminder; no "nobody answered" later
+      const b = await person(track);
+      const raw = JSON.stringify({ event: 'stop_follow_ups', phone: '+91' + b.phone, reason: 'replied', at: new Date().toISOString() });
+      const before = queued.length;
+      assert.strictEqual((await rawPost('/api/follow-ups/stop', raw, { 'x-sahajta-signature': crypto.createHmac('sha256', 'inboxsec').update(raw).digest('hex') })).status, 200);
+      const jobs = await Promise.all(queued.slice(before).map(id => store.get('job:' + id)));
+      assert.deepStrictEqual(jobs.map(j => [j.kind, j.payload]), [['followup-heard', { key: b.id, track }]]);
+      await tasksMod.runJob(jobs[0]);
+      assert.deepStrictEqual(b.days(), [[REPLY, isoDay(0)]]);
+      assert.match(openActs(b.no)[0].note, /They replied on WhatsApp\./);
+      assert.strictEqual(await followups.over(track, b.id), 'heard:replied');
+      assert.deepStrictEqual(b.days(), [[REPLY, isoDay(0)]]);
+
+      // any other WhatsApp message (/api/follow-ups/wrote): the same reminder, and it stops no email
+      const w = await person(track);
+      const rawW = JSON.stringify({ phone: '+91' + w.phone, sent_at: new Date().toISOString() });
+      assert.strictEqual((await rawPost('/api/follow-ups/wrote', rawW, { 'x-sahajta-signature': 'wrong' })).status, 401);
+      const n0 = queued.length;
+      assert.deepStrictEqual(await (await rawPost('/api/follow-ups/wrote', rawW, { 'x-sahajta-signature': crypto.createHmac('sha256', 'inboxsec').update(rawW).digest('hex') })).json(), { ok: true, matched: true });
+      assert.strictEqual(await followups.told(w.phone, t0), null, 'nothing stops');
+      await tasksMod.runJob(await store.get('job:' + queued[n0]));
+      assert.deepStrictEqual(w.days(), [[REPLY, isoDay(0)]]);
+      assert.strictEqual(await followups.over(track, w.id), 'heard:replied');
+      assert.deepStrictEqual(w.days(), [[REPLY, isoDay(0)]]);
+      assert.ok(await store.get('odoowait:' + w.email), 'follow-ups still go: the 8 am check waits');
+
+      // STOP: none of them, and no "Next step"
+      const c = await person(track);
+      await followups.over(track, c.id);
+      await store.set('followstop:' + '91' + c.phone, { at: Date.now() }); await store.set('followstop:+91' + c.phone, { at: Date.now() }); await store.set('followstop:' + c.phone, { at: Date.now() });
+      assert.strictEqual(await followups.heard(track, c.id), 'heard:stop');
+      assert.deepStrictEqual(c.days(), []);
+      assert.ok(await store.get('odoowait:' + c.email));
+
+      // the email bounced: only the reminder that exists today
+      const d = await person(track);
+      threadsFake['t' + d.no].push(Object.assign({ id: 'm6' + d.no }, BOUNCE));
+      assert.strictEqual(await followups.over(track, d.id), 'heard:bounced');
+      assert.deepStrictEqual(d.days(), [['WhatsApp: email bounced, ask for the right email', isoDay(0)]]);
+    }
+
+    // paying closes "Payment pending" as before and takes "Next step" away; booking takes the rest
+    const e = await person('unpaid');
+    await followups.over('unpaid', e.id);
+    acts.push({ id: ++seq, res_model: 'crm.lead', res_id: e.no, summary: NEXT, date_deadline: isoDay(0), done: false });
+    await ol.onPaid(e.p, { paymentId: 'pay_e', amount: 29900, base: 25338, paidAt: Date.now() });
+    assert.deepStrictEqual(e.days(), []);
+    assert.ok(acts.some(x => x.res_id === e.no && x.summary === PEND && x.done));
+    for (const summary of [PEND, DIDNT, NEXT]) acts.push({ id: ++seq, res_model: 'crm.lead', res_id: e.no, summary, date_deadline: isoDay(0), done: false });
+    await bookV2('bk-seq', e.email, inDays(3, 10).toISOString()); await settle();
+    assert.deepStrictEqual(titlesOf(e.no), ['After the call: update the stage']);
+
+    // "paid and left": the note now, the reminder after the follow-ups; when they are over, the reminder at once
+    const f = await person('unbooked');
+    assert.strictEqual(await followups.remindAtOnce(f.id), false);
+    await store.set(`payrec:${f.id}:2`, 1);
+    assert.strictEqual(await followups.remindAtOnce(f.id), true, 'the last email went before this change was live');
+  });
+});
+
+test('Not on WhatsApp: the only sign is an open "SMS/Call: follow up" that booking removes: they still get both "SMS/Call: " call reminders, also after a cancel and a new booking', async () => {
+  await withInbox(async () => {
+    lead91({ stage_id: 1, email_from: 'l91@example.com' });
+    acts.push({ id: ++seq, res_model: 'crm.lead', res_id: 91, summary: 'SMS/Call: follow up (didn\'t book)', date_deadline: isoDay(0), done: false });
+    const both = ['After the call: update the stage', 'SMS/Call: call-day reminder', 'SMS/Call: personal message (evening before the call)'];
+    await bookV2('bk-sms1', 'l91@example.com', inDays(3, 10).toISOString()); await settle();
+    assert.deepStrictEqual(titlesOf(91).sort(), both);
+    acts = [];
+    await bookV2('bk-sms2', 'l91@example.com', inDays(4, 10).toISOString()); await settle();
+    assert.deepStrictEqual(titlesOf(91).sort(), both, 'none open any more');
+  });
+});
+
+test('They pay or book while the last check runs: no reminder is left on the lead; two changes at once: one is asked to try again', async () => {
+  await withInbox(async () => {
+    lead91({ stage_id: 1, email_from: 'l91@example.com' });
+    assert.strictEqual(await ol.followUpsOver({ email: 'l91@example.com', phone: '', test: true }, 'unpaid', 'LINK', async () => false), 'done');
+    assert.deepStrictEqual(titlesOf(91), []);
+    const rem = require(path.join(tmp, 'lib', 'reminders.js'));
+    const two = await Promise.all([1, 2].map(days => rem.update({ action: 'change', change: [{ id: 'payment-pending', days }] })));
+    assert.deepStrictEqual(two.map(r => r.status).sort(), [200, 409]);
+    assert.strictEqual((await rem.update({ action: 'change', change: [{ id: 'payment-pending', days: 3 }] })).status, 200);
+  });
+});
+
+test('Paid and left while the follow-ups still go: the note now, no reminder yet', async () => {
+  v2on();
+  const b = leadBody({ whatsapp_number: '9823232399' });
+  await sendLead(b);
+  acts = [];
+  assert.strictEqual(await signal('didnt_book', b.lead_event_id), 'noted');
+  assert.strictEqual(notesStarting(leads[0].id, 'Filled the form, didn&#39;t book').length, 1);
+  assert.deepStrictEqual(titlesOf(leads[0].id), []);
+});
+
 test('"Move the call" (28 Dec): one note, the old time\'s reminders gone, the stage stays Call Scheduled, no "get the call rebooked"; the cancel webhook adds nothing; the new booking works as usual; Odoo down: tried again', async () => {
   for (const isV2 of [true, false]) {
     if (isV2) v2on(); else reset();
+    await bothOn();
     process.env.SITE_SHARED_SECRET = 'inboxsec';
     try {
       const b = leadBody({ whatsapp_number: '9811121314' });

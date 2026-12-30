@@ -59,7 +59,9 @@ const calMovedTo = {};     // uid -> the booking it was moved to, in Cal.com's o
 const metaCalls = [];      // events sent to Meta
 let calMode = 'ok';        // 'ok' | 'refuse' | 'timeout'
 let slotsMode = 'ok';      // 'ok' | 'fail'
+let inboxList = []; // the newest messages in the fake Gmail inbox; null: Gmail is down
 const threads = {};        // threadId -> message ids
+const mailAt = {};         // message id -> when it came
 const calStatus = {};      // uid -> status
 const calEventType = {};   // uid -> event type id, when not the test event
 const rescheduleCalls = []; const takenStarts = []; const refuseStarts = []; let noNewUid = false;
@@ -105,13 +107,14 @@ global.fetch = async (url, opts) => {
     if (gmailLateReply) { gmailLateReply = false; throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); } // sent, but the answer came too late
     return json({ id, threadId });
   }
+  if (/\/messages\?labelIds=INBOX/.test(url)) return inboxList ? json({ messages: inboxList }) : json({ error: 'down' }, 503);
   if (/\/messages\/m\d+\?format=metadata/.test(url)) {
     const id = url.match(/messages\/(m\d+)/)[1];
     return json({ payload: { headers: [{ name: 'Message-ID', value: `<${id}@mail.gmail.com>` }] } });
   }
   if (/\/threads\/t\d+/.test(url)) {
     const tid = url.match(/threads\/(t\d+)/)[1];
-    return json({ messages: (threads[tid] || []).map(id => ({ id })) });
+    return json({ messages: (threads[tid] || []).map(id => ({ id, internalDate: mailAt[id] ? String(Date.parse(mailAt[id])) : undefined })) });
   }
   if (/api\.cal\.com\/v2\/bookings\/[^?]+$/.test(url) && (opts.method || 'GET') === 'GET') {
     const uid = decodeURIComponent(url.split('/').pop());
@@ -2616,7 +2619,8 @@ test('Fee flow 07 (4 Dec night): the "already paid" email and the 5-minute "Pick
   assert.strictEqual(published.length, before + 1, 'tried once more');
   gmailFailures = 1;
   assert.strictEqual(await payments.runRecovery(c.lead_event_id, 2, 1), 'not-sent');
-  assert.strictEqual(published.length, before + 1, 'no third try');
+  const after = await Promise.all(published.slice(before).map(async p => (await store.get('job:' + p.jobId)).kind));
+  assert.deepStrictEqual(after, ['pay-recovery', 'followup-over'], 'no third try; it is Shubhang\'s turn now');
   const alerts = sent.filter(e => e.subject === 'The “Pick your time” reminder could not be sent');
   assert.strictEqual(alerts.length, 2);
   assert.ok(/wa\.me\//.test(alerts[0].text));
@@ -4662,7 +4666,7 @@ async function play(untilMin, from) {
     if (!job) { next.ran = true; continue; }
     await atTime(new Date(next.notBefore * 1000 + 1000).toISOString(), async () => {
       next.ran = true;
-      if (!/^(followup|unpaid|unpaid-reminder|pay-recovery)$/.test(job.kind)) return;
+      if (!/^(followup|unpaid|unpaid-reminder|pay-recovery|followup-over|followup-heard)$/.test(job.kind)) return;
       let r;
       try { r = await tasksLib.runJob(job); } catch (e) { r = 'thrown: ' + e.message; }
       await lafter._idle();
@@ -4675,15 +4679,21 @@ const tasksLib = require(path.join(tmp, 'lib', 'tasks.js'));
 async function withPlan(plan, fn) {
   reset();
   const odl = require(path.join(tmp, 'lib', 'odooleads.js'));
-  const real = [odl.notePerson, odl.paymentPendingReminder, process.env.NUDGE_DAILY_LIMIT];
-  const notes = [], pending = [];
+  const NAMES = ['notePerson', 'paymentPendingReminder', 'followUpsOver', 'stillWaiting', 'replyToThem', 'noFollowUpReminders'];
+  const real = NAMES.map(n => odl[n]), limit = process.env.NUDGE_DAILY_LIMIT;
+  const notes = [], pending = [], over = [], still = [], replies = [], cleared = [];
+  const now = () => new Date(Date.now()).toISOString();
+  odl.followUpsOver = async (p, track, link) => { assert.match(link, /^https:\/\/wa\.me\/91\d{10}\?text=/); over.push([p.email, track, now()]); return 'done'; };
+  odl.stillWaiting = async (p, event) => { still.push([p.email, event]); return 'done'; };
+  odl.replyToThem = async (p, how) => { replies.push([p.email, how]); return 'done'; };
+  odl.noFollowUpReminders = async (p, bounced) => { cleared.push([p.email, bounced ? 'bounce' : 'all']); return 'done'; };
   odl.notePerson = async (p, html) => { notes.push(html); return 'noted'; };
   odl.paymentPendingReminder = async (p) => { pending.push([p.email, new Date(Date.now()).toISOString()]); return 'done'; };
   process.env.SITE_SHARED_SECRET = 'inboxsec';
   process.env.NUDGE_DAILY_LIMIT = '50';
   fuPlan = plan;
-  try { await fn({ notes, pending }); } finally {
-    [odl.notePerson, odl.paymentPendingReminder] = real; process.env.NUDGE_DAILY_LIMIT = real[2];
+  try { await fn({ notes, pending, over, still, replies, cleared }); } finally {
+    NAMES.forEach((n, i) => { odl[n] = real[i]; }); process.env.NUDGE_DAILY_LIMIT = limit;
     delete process.env.SITE_SHARED_SECRET; fuPlan = null;
   }
 }
@@ -4725,10 +4735,14 @@ test('Follow-ups, no plan: exactly the emails of before, at the same times, no W
       assert.strictEqual(fuSends.length, 0);
       if (!secret) assert.strictEqual(fuPlanReads, 0, 'never asked');
       const same = (s) => s.replace(/(\?|%3F)[up](=|%3D)[A-Za-z0-9_-]{22}/g, '?LINK').replace(/m\d+@/g, 'm@');
-      runs.push(JSON.stringify([sent.map(e => [e.to, e.subject, same(e.text), same(e.html)]), v.notes.map(same), v.pending,
+      runs.push(JSON.stringify([sent.map(e => [e.to, e.subject, same(e.text), same(e.html)]), v.notes.map(same), v.pending, v.over, v.still,
         published.map(p => p.notBefore - Date.parse(DAY1) / 1000), (await store.get('unpaidseq:' + a)).stopped, await store.get('unbookedseq:' + b)]));
       assert.strictEqual(mailsTo('np1@example.com').length, 4);
       assert.strictEqual(mailsTo('np2@example.com').length, 2);
+      // Shubhang's reminder: once, right after the last built-in email of each (30 Dec), nothing at 24 hours
+      assert.deepStrictEqual(v.pending, []);
+      assert.deepStrictEqual(v.over.map(x => x.slice(0, 2)), [['np2@example.com', 'unbooked'], ['np1@example.com', 'unpaid']]);
+      assert.deepStrictEqual(v.still.sort(), [['np1@example.com', 'not_paid'], ['np2@example.com', 'paid_no_time']]);
     });
   }
   for (const r of runs) assert.strictEqual(r, runs[0]);
@@ -4760,7 +4774,7 @@ test('Follow-ups: the built-in texts copied into a plan go out at the same times
   }
 });
 
-test('Follow-ups, unpaid with a plan: emails and WhatsApp in the order of time, with the pay link, the button line and the thread; "Payment pending" as before', async () => {
+test('Follow-ups, unpaid with a plan: emails and WhatsApp in the order of time, with the pay link, the button line and the thread; "Payment pending" after the last one', async () => {
   await withPlan({ unpaid: trk([wa('w1', 10), em('late', 600, { subject: 'Re: Your call' }), em('first', 20, { subject: 'Your call, {first_name}' }), em('off', 30, { on: false }), em('mid', 300, { subject: 'Your call' })], { minGapMinutes: 60 }), unbooked: null }, async (v) => {
     const id = await unpaidPerson('un1@example.com', '9833300005');
     const log = await play(5000);
@@ -4772,7 +4786,9 @@ test('Follow-ups, unpaid with a plan: emails and WhatsApp in the order of time, 
     assert.deepStrictEqual(m.map(e => e.subject), ['Your call, Mira', 'Your call', 'Re: Your call']);
     assert.strictEqual(m[0].text, `Hi Mira, first\n\n${link}\n\nor open ${link} now`);
     assert.ok(m[0].html.includes(`<a href="${link}">Book your call</a>`) && m[0].html.includes(`or open <a href="${link}">${link}</a> now`));
-    assert.deepStrictEqual(v.pending, [['un1@example.com', plus(1455).replace('00.000Z', '01.000Z')]]);
+    assert.deepStrictEqual(v.pending, []);
+    assert.deepStrictEqual(v.over.map(x => [x[0], x[1], Math.round((Date.parse(x[2]) - Date.parse(DAY1)) / 60000)]), [['un1@example.com', 'unpaid', 600]]);
+    assert.deepStrictEqual(v.still, [['un1@example.com', 'not_paid']]);
     assert.deepStrictEqual(await (await rawPost('/api/pay/followup', { code: link.split('?u=')[1] })).json(), { ok: true, firstName: 'Mira', lead_event_id: id });
   });
 });
@@ -5000,7 +5016,230 @@ test('Follow-ups: a reply or a bounce under any of the plan\'s emails stops both
     assert.strictEqual(fuSends.length, 0);
     assert.deepStrictEqual(v.notes, ['Replied to the unpaid follow-up: the messages stopped. Read their reply.']);
     assert.deepStrictEqual(await play(5000), []);
-    assert.deepStrictEqual(v.pending, [], 'they replied: no "Payment pending"');
+    assert.deepStrictEqual([v.pending, v.over], [[], []], 'they replied: no "Payment pending"');
+  });
+});
+
+test('Shubhang\'s reminders never hold a customer\'s message back: the store fails for all their keys, Odoo is down: the same emails and WhatsApp messages go', async () => {
+  const real = store.set, get = store.get;
+  const bad = (key) => /^(followphone|followthread|followwrote|odoowait|unbookedsent)/.test(key);
+  for (const plan of [null, { unpaid: trk([em('a', 10), wa('b', 20)]), unbooked: trk([em('x', 10), wa('y', 20)]) }]) {
+    await withPlan(plan, async () => {
+      const odl = require(path.join(tmp, 'lib', 'odooleads.js'));
+      odl.stillWaiting = odl.followUpsOver = odl.replyToThem = async () => { throw new Error('Odoo is down'); };
+      store.set = async (key, ...a) => { if (bad(key)) throw new Error('store'); return real(key, ...a); };
+      store.get = async (key) => { if (bad(key)) throw new Error('store'); return get(key); };
+      try {
+        await unpaidPerson('dn1@example.com', '9833300061');
+        await paidPerson('dn2@example.com', '9833300062');
+        await play(4000);
+      } finally { store.set = real; store.get = get; }
+      assert.deepStrictEqual([mailsTo('dn1@example.com').length, mailsTo('dn2@example.com').length, fuSends.length], plan ? [1, 1, 2] : [4, 2, 0]);
+    });
+  }
+});
+
+test('Replies by email are found in Gmail every 15 minutes, also after the last follow-up and for the built-in emails; each message is looked at once; WhatsApp too', async () => {
+  for (const plan of [null, { unpaid: trk([em('a', 10)]), unbooked: trk([em('x', 10)]) }]) {
+    await withPlan(plan, async (v) => {
+      await unpaidPerson('gm1@example.com', '9833300051');
+      await paidPerson('gm2@example.com', '9833300052');
+      await play(4000);
+      assert.strictEqual(v.over.length, 2);
+      const late = plus(4100);
+      await atTime(late, async () => {
+        inboxList = [{ id: 'm1', threadId: 'another' }];
+        assert.strictEqual(await fu.readInbox(), 0);
+        for (const [i, to] of ['gm1@example.com', 'gm2@example.com'].entries()) {
+          const t = mailsTo(to)[0].threadId;
+          threads[t].push('m777' + i);
+          inboxList.unshift({ id: 'm777' + i, threadId: t });
+        }
+        assert.strictEqual(await fu.readInbox(), 2);
+        assert.strictEqual(await fu.readInbox(), 0, 'seen');
+      });
+      await play(4200);
+      assert.deepStrictEqual(v.replies.sort(), [['gm1@example.com', 'by email'], ['gm2@example.com', 'by email']]);
+      inboxList = null;
+      await assert.rejects(fu.readInbox());
+      inboxList = [];
+    });
+  }
+  // any WhatsApp message in the middle: the reminder; the built-in emails go on, as before; none after the last one
+  await withPlan(null, async (v) => {
+    await unpaidPerson('gm3@example.com', '9833300053');
+    await paidPerson('gm4@example.com', '9833300054');
+    await play(20);
+    await atTime(plus(30), async () => { await fu.wrote({ phone: '+919833300053', sent_at: plus(30) }); await fu.wrote({ phone: '+919833300054', sent_at: plus(30) }); });
+    await play(4000);
+    assert.deepStrictEqual(v.replies.sort(), [['gm3@example.com', 'on WhatsApp'], ['gm4@example.com', 'on WhatsApp']]);
+    assert.deepStrictEqual([v.over, v.pending, v.still], [[], [], []]);
+    assert.deepStrictEqual([mailsTo('gm3@example.com').length, mailsTo('gm4@example.com').length], [4, 2]);
+  });
+});
+
+test('Reminders after the follow-ups, when something fails: an email or the queue at the last one, the store after the 5-minute email, Cal.com, a "wrote" at the STOP address', async () => {
+  const at = (min, fn) => atTime(plus(min), fn);
+  // the queue is down just after the last email; Gmail stops half way at an earlier one: one reminder in both cases
+  await withPlan(null, async (v) => {
+    const id = await unpaidPerson('ff1@example.com', '9833300071');
+    await play(47 * 60);
+    await at(48 * 60 + 15, async () => {
+      publishDown = true;
+      try { await assert.rejects(unpaidJs.run(id, 4)); } finally { publishDown = false; }
+      assert.strictEqual(await unpaidJs.run(id, 4), 'sent');
+    });
+    await play(9000);
+    assert.deepStrictEqual([mailsTo('ff1@example.com').length, v.over.map(x => x[0])], [4, ['ff1@example.com']]);
+  });
+  await withPlan(null, async (v) => {
+    const id = await unpaidPerson('ff2@example.com', '9833300072');
+    await play(20);
+    await store.set(`unpaidsend:${id}:2`, 1); // claimed, never sent
+    await play(9000);
+    assert.deepStrictEqual([mailsTo('ff2@example.com').length, v.over.map(x => x[0]), v.still.length], [1, ['ff2@example.com'], 1]);
+  });
+  // the store fails once right after the 5-minute email: the 24-hour one still goes, and Shubhang gets his email
+  await withPlan(null, async () => {
+    const id = await paidPerson('ff3@example.com', '9833300073');
+    const get = store.get;
+    let failed = 0;
+    store.get = async (k) => { if (k === 'pay:' + id && mailsTo('ff3@example.com').length && !failed++) throw new Error('store'); return get(k); };
+    try { await play(20); } finally { store.get = get; }
+    await play(4000);
+    assert.strictEqual(mailsTo('ff3@example.com').length, 2);
+    assert.ok(sent.some(e => e.subject === 'Paid but didn’t pick a time'));
+  });
+  // an older inbox sends "wrote" to /stop: the emails go on, and he gets "Reply to them"
+  await withPlan(null, async (v) => {
+    const id = await unpaidPerson('ff4@example.com', '9833300074');
+    await play(20);
+    await at(30, () => stopIt('+919833300074', { reason: 'wrote', sent_at: plus(30) }));
+    await play(9000);
+    assert.strictEqual((await store.get('unpaidseq:' + id)).stopped, undefined);
+    assert.deepStrictEqual([mailsTo('ff4@example.com').length, v.replies, v.over], [4, [['ff4@example.com', 'on WhatsApp']], []]);
+  });
+  // Cal.com gives no answer when they write, and there is an old "booked" mark: asked again an hour later
+  await withPlan(null, async (v) => {
+    await unpaidPerson('ff7@example.com', '9833300077');
+    await play(20);
+    await store.set('booked:ff7@example.com', 1);
+    await at(30, async () => { calUpcomingDown = true; await fu.wrote({ phone: '+919833300077', sent_at: plus(30) }); });
+    await play(40);
+    assert.deepStrictEqual(v.replies, []);
+    calUpcomingDown = false;
+    await play(100);
+    assert.deepStrictEqual(v.replies, [['ff7@example.com', 'on WhatsApp']]);
+  });
+  // ... no answer from it for 12 hours, and they said STOP: still no reminder
+  await withPlan(null, async (v) => {
+    await unpaidPerson('ff9@example.com', '9833300079');
+    await play(20);
+    await store.set('booked:ff9@example.com', 1);
+    calUpcomingDown = true;
+    await at(30, () => stopIt('+919833300079', { sent_at: plus(30) }));
+    try { await play(9000); } finally { calUpcomingDown = false; }
+    assert.deepStrictEqual([v.over, v.pending, v.replies, v.cleared.map(x => x[1])], [[], [], [], ['all']]);
+  });
+  // the queue never answers: the first email still goes. It answers "no" for a while: the reminder still comes
+  await withPlan(null, async (v) => {
+    const id = await unpaidPerson('ff10@example.com', '9833300080');
+    const sched = require(path.join(tmp, 'lib', 'scheduler.js'));
+    const real = sched.schedule;
+    sched.schedule = () => new Promise(() => {});
+    try {
+      await at(15, async () => { unpaidJs.run(id, 1); for (let i = 0; i < 200 && !mailsTo('ff10@example.com').length; i++) await new Promise(r => setImmediate(r)); });
+    } finally { sched.schedule = real; }
+    assert.strictEqual(mailsTo('ff10@example.com').length, 1);
+    await play(9000);
+    assert.deepStrictEqual(v.over.map(x => x[0]), ['ff10@example.com']);
+  });
+  // in the middle of a plan when this change went live (no number saved): a message after the last one still counts
+  await withPlan({ unpaid: trk([em('a', 10), em('b', 600)]) }, async (v) => {
+    await unpaidPerson('ff8@example.com', '9833300078');
+    await play(20);
+    await store.del('followphone:' + require(path.join(tmp, 'lib', 'cal.js')).normPhone('9833300078'));
+    await play(1000);
+    await at(1100, () => fu.wrote({ phone: '+919833300078', sent_at: plus(1100) }));
+    await play(1200);
+    assert.deepStrictEqual([v.over.length, v.replies], [1, [['ff8@example.com', 'on WhatsApp']]]);
+  });
+  // day 9 after the form: a reply still makes the reminder. The 5-minute email went, then the plan is switched off
+  await withPlan(null, async (v) => {
+    await unpaidPerson('ff5@example.com', '9833300075');
+    await paidPerson('ff6@example.com', '9833300076');
+    await play(20);
+    fuPlan = { unbooked: trk([em('x', 5)], { on: false }) };
+    await play(9 * 1440);
+    assert.deepStrictEqual(v.over.map(x => x[0]).sort(), ['ff5@example.com', 'ff6@example.com']);
+    await at(9 * 1440 + 10, () => fu.wrote({ phone: '+919833300075', sent_at: plus(9 * 1440 + 10) }));
+    await play(9 * 1440 + 20);
+    assert.deepStrictEqual(v.replies, [['ff5@example.com', 'on WhatsApp']]);
+  });
+});
+
+test('Reminders: someone who paid answers the unpaid emails, or fills the form again: "Reply to them" once, never "no reply"', async () => {
+  const pays = async (id, email, phone) => {
+    const key = require(path.join(tmp, 'lib', 'cal.js')).normPhone(phone);
+    await store.set('paidemail:' + email, { id }); await store.set('paidphone:' + key, { id });
+  };
+  // paid, no time, then the form again: a WhatsApp message counts for the payment
+  await withPlan(null, async (v) => {
+    const id = await paidPerson('pp1@example.com', '9833300081');
+    await play(20);
+    await pays(id, 'pp1@example.com', '9833300081');
+    await unpaidPerson('pp1@example.com', '9833300081', plus(30));
+    await atTime(plus(35), () => fu.wrote({ phone: '+919833300081', sent_at: plus(35) }));
+    await play(37);
+    assert.deepStrictEqual(v.replies, [['pp1@example.com', 'on WhatsApp']]);
+    await play(9000);
+    assert.deepStrictEqual([v.replies.length, v.over], [1, []]);
+  });
+  // an answer to the unpaid email after paying; one from before it does not count again
+  await withPlan(null, async (v) => {
+    const a = await unpaidPerson('pp2@example.com', '9833300082');
+    await play(20);
+    const id = await paidPerson('pp2@example.com', '9833300082', plus(30));
+    await pays(id, 'pp2@example.com', '9833300082');
+    const th = mailsTo('pp2@example.com')[0].threadId;
+    await atTime(plus(50), async () => {
+      threads[th].push('m88801');
+      mailAt.m88801 = plus(50);
+      await fu.heard('unpaid', a);
+      await fu.heard('unpaid', a);
+      await store.set(`payrec:${id}:2`, 1);
+      assert.strictEqual(await fu.remindAtOnce(id), false, 'they answered: no "didn\'t book" when they leave the page');
+      await store.del(`payrec:${id}:2`);
+    });
+    assert.deepStrictEqual(v.replies, [['pp2@example.com', 'by email']]);
+    await play(9000);
+    assert.deepStrictEqual([v.replies.length, v.over], [1, []]);
+  });
+  // answered, then paid, then we read the inbox: "Reply to them"; and "didn't book" at the end, as nobody wrote since
+  await withPlan(null, async (v) => {
+    const a = await unpaidPerson('pp3@example.com', '9833300083');
+    await play(20);
+    threads[mailsTo('pp3@example.com')[0].threadId].push('m88802');
+    mailAt.m88802 = plus(30);
+    const id = await paidPerson('pp3@example.com', '9833300083', plus(35));
+    await pays(id, 'pp3@example.com', '9833300083');
+    await atTime(plus(40), () => fu.heard('unpaid', a));
+    assert.deepStrictEqual(v.replies, [['pp3@example.com', 'by email']]);
+    await play(9000);
+    assert.deepStrictEqual([v.replies.length, v.over.map(x => x[1])], [1, ['unbooked']]);
+  });
+  // a reply by email ended the emails: the 8 am check looks at them again; a WhatsApp message in the middle: not yet
+  await withPlan(null, async () => {
+    await unpaidPerson('pp4@example.com', '9833300084');
+    await unpaidPerson('pp5@example.com', '9833300085');
+    await play(20);
+    threads[mailsTo('pp4@example.com')[0].threadId].push('m88803');
+    await atTime(plus(30), () => fu.wrote({ phone: '+919833300085', sent_at: plus(30) }));
+    await play(600);
+    await atTime(plus(600), async () => {
+      assert.strictEqual(await store.get('odoowait:pp4@example.com'), null);
+      assert.ok(await store.get('odoowait:pp5@example.com'));
+    });
   });
 });
 
@@ -5015,7 +5254,7 @@ test('Follow-ups: a plan set half way: it goes on after the last built-in email,
     assert.deepStrictEqual(m.map(e => e.subject), ['One step left: book your call', 'About c', 'About d']);
     assert.deepStrictEqual(fuSends.map(s => s.step), ['w2', 'y']);
     assert.strictEqual(mailsTo('hw2@example.com').length, 1);
-    assert.strictEqual(v.pending.length, 1);
+    assert.deepStrictEqual([v.pending.length, v.over.map(x => x[0]).sort()], [0, ['hw1@example.com', 'hw2@example.com']]);
     assert.strictEqual(m.length + mailsTo('hw2@example.com').length, 4);
   });
   // one that is due at once: its job can't come before its token is saved
@@ -5061,7 +5300,7 @@ test('Follow-ups: a change of the plan counts from the next message on; the inbo
     fuPlan.unpaid.on = true;
     await play(5000);
     assert.deepStrictEqual(mailsTo('ch3@example.com').map(e => e.subject), ['About b']);
-    assert.strictEqual(v.pending.length, 1, '"Payment pending" does not depend on the plan');
+    assert.deepStrictEqual([v.pending.length, v.over.length], [0, 1], 'on again before the 24 hours: after the last one');
   });
 });
 
@@ -5110,7 +5349,7 @@ test('Follow-ups: one sequence per person, the daily limit, and a broken part of
     assert.strictEqual(mailsTo('one1@example.com').length, 1);
     assert.strictEqual(mailsTo('other@example.com').length, 0);
     assert.strictEqual(fuSends.length, 1);
-    assert.strictEqual(v.pending.length, 1);
+    assert.deepStrictEqual([v.pending.length, v.over.length], [0, 1]);
   });
   await withPlan(plan, async (v) => {
     process.env.NUDGE_DAILY_LIMIT = '1';
@@ -5118,7 +5357,7 @@ test('Follow-ups: one sequence per person, the daily limit, and a broken part of
     await unpaidPerson('lim2@example.com', '9833300039', plus(1));
     await play(5000);
     assert.strictEqual(mailsTo('lim2@example.com').length + fuSends.filter(s => s.lead.email === 'lim2@example.com').length, 0);
-    assert.strictEqual(v.pending.length, 2, 'he is still told to WhatsApp both');
+    assert.deepStrictEqual([v.pending.map(x => x[0]), v.over.map(x => x[0])], [['lim2@example.com'], ['lim1@example.com']], 'he is still told to WhatsApp both');
     assert.ok(sent.some(e => e.subject === 'Unpaid follow-up: daily limit reached'));
   });
   await withPlan({ unpaid: trk([em('a', 10), em('a', 20), em('BAD ID', 30), em('no-text', 40, { text: '' }), wa('no-tpl', 50, { template: '' }), em('z', 0), wa('ok', 60)]) }, async () => {

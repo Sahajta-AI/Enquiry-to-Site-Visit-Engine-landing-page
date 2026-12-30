@@ -738,6 +738,34 @@ app.post('/api/follow-ups/stop', async (req, res) => {
   }
 });
 
+// They wrote on WhatsApp (signed like the route above): stops nothing, only makes Shubhang's "Reply to them" reminder.
+// Its own route: a site without it answers 404, and never takes it for a STOP
+app.post('/api/follow-ups/wrote', async (req, res) => {
+  const secret = process.env.SITE_SHARED_SECRET;
+  if (!secret) return res.status(503).json({ ok: false, error: 'SITE_SHARED_SECRET is not set' });
+  if (!lwebhook.verifySignature(req.rawBody || '', req.headers['x-sahajta-signature'], secret)) return res.status(401).json({ ok: false });
+  try {
+    res.json(await require('./lib/followups').wrote(req.body || {}));
+  } catch (err) {
+    console.error('❌ [/api/follow-ups/wrote]:', logsafe.safe(err.message));
+    res.status(503).json({ ok: false, code: 'try-again' });
+  }
+});
+
+// Shubhang reads and changes the Odoo reminders in Claude (from the WhatsApp inbox, signed like the route above)
+app.post('/api/reminders', async (req, res) => {
+  const secret = process.env.SITE_SHARED_SECRET;
+  if (!secret) return res.status(503).json({ ok: false, error: 'SITE_SHARED_SECRET is not set' });
+  if (!lwebhook.verifySignature(req.rawBody || '', req.headers['x-sahajta-signature'], secret)) return res.status(401).json({ ok: false });
+  try {
+    const out = await require('./lib/reminders').update(req.body || {});
+    res.status(out.status).json(out.body);
+  } catch (err) {
+    console.error('❌ [/api/reminders]:', logsafe.safe(err.message));
+    res.status(503).json({ ok: false, code: 'try-again' });
+  }
+});
+
 // Shubhang moves a call (from the WhatsApp inbox, signed like the route above): the call is taken off his calendar and the
 // answer has the link to pick a new time with the same payment
 app.post('/api/bookings/release', async (req, res) => {
