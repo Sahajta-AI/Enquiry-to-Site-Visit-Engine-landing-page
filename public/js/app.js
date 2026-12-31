@@ -1438,7 +1438,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // The booking details stay in this browser's session memory, never in the page address
     const fullName = (resume && resume.firstName) || (result && result.lead && result.lead.name) || wizardState.name || '';
     const booked = {
-      firstName: String(fullName).trim().split(/\s+/)[0] || '',
+      firstName: firstNameOf(fullName),
       slotDate: payload.slotDate,
       slotTime: payload.slotTime,
       timezone: payload.timezone,
@@ -1463,6 +1463,14 @@ document.addEventListener('DOMContentLoaded', () => {
     bookedWhen = dd.length === 3 ? niceSlot(new Date(dd[0], dd[1] - 1, dd[2]), payload.slotTime) : '';
     bookedName = booked.firstName;
     goToStep('3');
+  }
+
+  // "Dr Shekhar" -> "Shekhar"; a title with no name right after it stays. The same rule as firstName in lib/emails.js,
+  // without \p{L}: an old in-app browser that does not know it would not run this file at all
+  function firstNameOf(name) {
+    const n = String(name || '').trim();
+    const rest = n.replace(/^(?:(?:dr|mr|mrs|ms|er|ca|adv|prof)(?:\.\s*|\s+))+/i, '');
+    return (/^[A-Za-z\u00C0-\u1FFF\u2C00-\uD7FF\uF900-\uFFEF]/.test(rest) ? rest : n).split(/\s+/)[0];
   }
 
   // 7. Step 3: company details

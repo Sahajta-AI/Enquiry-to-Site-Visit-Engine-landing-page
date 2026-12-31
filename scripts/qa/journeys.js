@@ -778,7 +778,7 @@ async function rzpHook(body, eventId) { const raw = JSON.stringify(body); return
     const email = 'newform.qa@skyline.in';
     const noSideways = `document.querySelector('.modal-body').scrollWidth<=document.querySelector('.modal-body').clientWidth && document.documentElement.scrollWidth<=innerWidth`;
     const barAt = () => p.ev(`+(/translateX\\((-?[0-9.]+)%/.exec(document.querySelector('.sf-fill').style.transform)||[])[1]+100`);
-    await p.go('/'); await fillStep1(p, email, '9876500097', 'Amit Shah');
+    await p.go('/'); await fillStep1(p, email, '9876500097', 'Dr Amit Shah');
     await pay(p, 'ok');
     await p.waitFor(`(document.querySelector('.wizard-step.active')||{}).id==='wizard-step-2'`, 10000);
     await bookFirst(p);

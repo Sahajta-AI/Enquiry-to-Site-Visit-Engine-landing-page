@@ -480,6 +480,11 @@ test('Step 3 State box (21 Dec): the browser\'s state list and cities are the se
 });
 
 test('first name in the emails: a leading title is skipped, as in the WhatsApp inbox', () => {
+  // The thank-you page's own copy in public/js/app.js follows the same rule (Shubhang, 31 Dec)
+  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'js', 'app.js'), 'utf8').match(/function firstNameOf\(name\) \{[\s\S]*?\n  \}/);
+  assert.ok(src, 'firstNameOf is in app.js');
+  const page = new Function(src[0] + '; return firstNameOf;')();
+  for (const n of ['Dr Shekhar', 'dr. Shekhar Rao', 'Dr.Shekhar', 'Prof. Dr. Shekhar Rao', '  Er  Shekhar ', 'Drishti Rao', 'Camila', 'Dr', 'Mr & Mrs Rao', 'Dr डॉली', 'Émile Roy', 'Dr Émile', '', undefined]) assert.strictEqual(page(n), emails.firstName(n), 'page and emails agree: ' + n);
   for (const n of ['Dr Shekhar', 'dr. Shekhar Rao', 'Dr.Shekhar', 'Prof. Dr. Shekhar Rao', 'CA Shekhar', '  Er  Shekhar ', 'Mrs Shekhar', 'Adv. Shekhar']) assert.strictEqual(emails.firstName(n), 'Shekhar', n);
   for (const [n, want] of [['Drishti Rao', 'Drishti'], ['Camila', 'Camila'], ['Dr', 'Dr'], ['Mr & Mrs Rao', 'Mr'], ['Dr डॉली', 'डॉली'], ['', ''], [undefined, '']]) assert.strictEqual(emails.firstName(n), want, String(n));
 });
